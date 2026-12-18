@@ -25,7 +25,7 @@ pub(super) struct Chrome {
     pub side_new: LabelButton,
     pub side_new_rule: Panel,
     pub sidestrip: Panel,
-    pub side_fill: Panel,
+    pub side_scroll: ScrollView,
     /// Which strip the tab panels currently live in (true = sidebar).
     pub tabs_in_sidebar: Cell<bool>,
     pub new_tab: LabelButton,
@@ -82,9 +82,10 @@ impl Chrome {
         self.new_tab.set_enabled_text_colors(TEXT_MUTED);
         self.new_tab.set_text_color(ButtonState::HOVERED, TEXT);
         // The bars themselves, their hairlines and the page backdrop.
-        for p in [&self.titlebar, &self.tabbar, &self.status, &self.sidebar, &self.sidestrip, &self.side_fill] {
+        for p in [&self.titlebar, &self.tabbar, &self.status, &self.sidebar, &self.sidestrip] {
             p.set_background_color(SURFACE);
         }
+        self.side_scroll.set_background_color(SURFACE);
         for p in [&self.side_rule, &self.side_new_rule] {
             p.set_background_color(BORDER);
         }
@@ -224,12 +225,13 @@ impl Dim {
         let side_new_rule = panel_create(Some(&mut SizedPanel::new(1, 1, false))).expect("rule");
         let sidestrip = panel_create(None).expect("sidestrip");
         box_layout(&sidestrip, false, AxisAlignment::STRETCH, 0, insets(0, 0, 0, 0));
-        let side_fill = panel_create(None).expect("side fill");
+        // The tab list scrolls when there are more tabs than fit.
+        let side_scroll = scroll_view_create(None).expect("side scroll");
+        side_scroll.set_content_view(Some(&mut sidestrip.view()));
         add(&sidebar, &side_new);
         add(&sidebar, &side_new_rule);
-        add(&sidebar, &sidestrip);
-        add(&sidebar, &side_fill);
-        sbl.set_flex_for_view(Some(&mut side_fill.view()), 1);
+        sidebar.add_child_view(Some(&mut View::from(&side_scroll)));
+        sbl.set_flex_for_view(Some(&mut View::from(&side_scroll)), 1);
         sidebar.set_visible(0);
         let side_rule = panel_create(Some(&mut SizedPanel::new(1, 1, false))).expect("side rule");
         side_rule.set_visible(0);
@@ -330,7 +332,7 @@ impl Dim {
             side_new,
             side_new_rule,
             sidestrip,
-            side_fill,
+            side_scroll,
             tabs_in_sidebar: Cell::new(false),
             new_tab,
             plus_cell,
@@ -388,6 +390,7 @@ impl Dim {
                 if let Some(t) = self.tab_mut(id) {
                     t.title = title;
                 }
+                self.sync_favicon(id);
                 self.refresh_tab(id);
                 self.mru.push(id);
                 ids.push(id);

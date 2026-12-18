@@ -48,6 +48,8 @@ impl Dim {
         c.sidebar.set_visible(sidebar as i32);
         c.side_rule.set_visible(sidebar as i32);
         c.paint_static();
+        c.sidestrip.invalidate_layout();
+        c.side_scroll.invalidate_layout();
         c.sidebar.invalidate_layout();
         c.body.invalidate_layout();
         c.body.layout();

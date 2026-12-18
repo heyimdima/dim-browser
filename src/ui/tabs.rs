@@ -563,8 +563,15 @@ impl Dim {
         if origin == t.icon_origin {
             return;
         }
-        let cached = self.favicons.get(&origin).cloned();
         let host = t.browser.as_ref().and_then(|b| b.host());
+        let mut cached = self.favicons.get(&origin).cloned();
+        if cached.is_none() {
+            // Seen in an earlier session: load it from disk once.
+            if let Some(icon) = load_icon(&self.data_dir, &origin) {
+                self.favicons.insert(origin.clone(), icon.clone());
+                cached = Some(icon);
+            }
+        }
         let Some(t) = self.tab_mut(id) else { return };
         t.icon_origin = origin.clone();
         t.favicon_url.clear();
@@ -622,6 +629,7 @@ impl Dim {
         t.icon_btn.set_image(ButtonState::NORMAL, Some(&mut icon));
         let origin = t.icon_origin.clone();
         if !origin.is_empty() {
+            save_icon(&self.data_dir, &origin, &icon);
             self.favicons.insert(origin, icon);
         }
         if let Some(t) = self.tab_mut(id) {
@@ -700,6 +708,35 @@ fn tab_set_bg(t: &Tab, bg: u32, indicator: bool, chip: Option<u32>) {
         b.set_background_color(bg);
     }
     t.close_btn.set_background_color(chip.unwrap_or(bg));
+}
+
+/// Site icons persist as small PNGs in `<data>/icons/`, named by a hash of
+/// the origin, so restored tabs show their icon before the page loads.
+fn icon_path(dir: &std::path::Path, origin: &str) -> std::path::PathBuf {
+    // FNV-1a: stable across runs (unlike std's randomized hasher).
+    let hash = origin.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    dir.join("icons").join(format!("{hash:016x}.png"))
+}
+
+fn save_icon(dir: &std::path::Path, origin: &str, icon: &Image) {
+    let (mut w, mut h) = (0, 0);
+    let Some(png) = icon.as_png(2.0, 1, Some(&mut w), Some(&mut h)) else { return };
+    let mut bytes = vec![0u8; png.size()];
+    png.data(Some(&mut bytes), 0);
+    let path = icon_path(dir, origin);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, bytes);
+}
+
+fn load_icon(dir: &std::path::Path, origin: &str) -> Option<Image> {
+    if origin.is_empty() {
+        return None;
+    }
+    let bytes = std::fs::read(icon_path(dir, origin)).ok()?;
+    let icon = image_create()?;
+    (icon.add_png(2.0, Some(&bytes)) != 0).then_some(icon)
 }
 
 /// A 16pt icon (crisp on retina when the source is 32px).

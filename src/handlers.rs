@@ -451,6 +451,9 @@ const MENU_OPEN_LINK: i32 = 26500;
 const MENU_COPY_LINK: i32 = 26501;
 const MENU_INSPECT: i32 = 26502;
 const MENU_COPY_URL: i32 = 26503;
+const MENU_SEARCH: i32 = 26504;
+const MENU_OPEN_IMAGE: i32 = 26505;
+const MENU_COPY_IMAGE: i32 = 26506;
 
 wrap_context_menu_handler! {
     struct DimContextMenuHandler;
@@ -468,6 +471,20 @@ wrap_context_menu_handler! {
                 model.insert_item_at(0, MENU_OPEN_LINK, Some(&CefString::from("Open Link in New Tab")));
                 model.insert_item_at(1, MENU_COPY_LINK, Some(&CefString::from("Copy Link Address")));
                 model.insert_separator_at(2);
+            }
+            let selection = us(&params.selection_text());
+            let selection = selection.trim();
+            if !selection.is_empty() {
+                let label = format!(
+                    "Search {} for “{}”",
+                    crate::omnibox::search_name(),
+                    crate::palette::truncate(selection, 30)
+                );
+                model.add_item(MENU_SEARCH, Some(&CefString::from(label.as_str())));
+            }
+            if params.has_image_contents() != 0 && !us(&params.source_url()).is_empty() {
+                model.add_item(MENU_OPEN_IMAGE, Some(&CefString::from("Open Image in New Tab")));
+                model.add_item(MENU_COPY_IMAGE, Some(&CefString::from("Copy Image Address")));
             }
             model.add_separator();
             model.add_item(MENU_COPY_URL, Some(&CefString::from("Copy Page URL")));
@@ -491,6 +508,21 @@ wrap_context_menu_handler! {
                 MENU_COPY_LINK => {
                     #[cfg(target_os = "macos")]
                     crate::mac::set_clipboard(&us(&params.link_url()));
+                    1
+                }
+                MENU_SEARCH => {
+                    let query = us(&params.selection_text());
+                    let url = crate::omnibox::Input::Search(query.trim().to_string()).to_url();
+                    dispatch(Action::OpenUrl { url, foreground: true });
+                    1
+                }
+                MENU_OPEN_IMAGE => {
+                    dispatch(Action::OpenUrl { url: us(&params.source_url()), foreground: true });
+                    1
+                }
+                MENU_COPY_IMAGE => {
+                    #[cfg(target_os = "macos")]
+                    crate::mac::set_clipboard(&us(&params.source_url()));
                     1
                 }
                 MENU_COPY_URL => {
