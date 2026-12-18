@@ -31,6 +31,7 @@ const TAB_H: f64 = 34.0;
 const STATUS_H: f64 = 28.0;
 const PILL_H: f64 = 26.0;
 const SIDE_ROW_H: f64 = 30.0;
+const SIDEBAR_W: i32 = 280;
 const TAB_MAX_W: f64 = 220.0;
 const PALETTE_W: f64 = 640.0;
 const INPUT_H: f64 = 46.0;
@@ -305,7 +306,11 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     mark("start");
     let data_dir = store::data_dir();
     let _ = std::fs::create_dir_all(&data_dir);
-    let config = Config::load(&data_dir);
+    let mut config = Config::load(&data_dir);
+    // 220 was the old default width; this build's default is wider.
+    if config.sidebar_width == 220 {
+        config.sidebar_width = SIDEBAR_W;
+    }
     omnibox::set_search_url(&config.search_url);
     let session = Session::load(&data_dir);
     let handler = Handler::new(mtm);
@@ -410,7 +415,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     side_peek.addSubview(&peek_fx);
     // Dark tint so tab titles stay readable over a bright page.
     let peek_tint = NSView::new(mtm);
-    set_bg(&peek_tint, &rgb(BG, 0.50));
+    set_bg(&peek_tint, &rgb(BG, 0.60));
     peek_tint.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
     side_peek.addSubview(&peek_tint);
     root.addSubview(&side_peek);
