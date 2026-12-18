@@ -32,6 +32,39 @@ const STATUS_H: f64 = 28.0;
 const PILL_H: f64 = 26.0;
 const SIDE_ROW_H: f64 = 30.0;
 const SIDEBAR_W: i32 = 280;
+const SPACE_COLORS: &[(&str, u32)] = &[
+    ("Blue", 0x74A7FF),
+    ("Red", 0xF2777A),
+    ("Orange", 0xF99157),
+    ("Yellow", 0xFFCC66),
+    ("Green", 0x99CC99),
+    ("Teal", 0x66CCCC),
+    ("Purple", 0xCC99CC),
+    ("Gray", 0xA0A8B8),
+];
+
+/// A named, colored group of tabs (Work, Personal, …).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct SpaceDef {
+    name: String,
+    color: u32,
+}
+
+/// `spaces.json`: the spaces, plus which space each saved tab is in
+/// (same order as the session's tabs).
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct SpacesFile {
+    spaces: Vec<SpaceDef>,
+    active: usize,
+    tab_spaces: Vec<usize>,
+}
+
+struct SpaceChip {
+    chip: Retained<DimView>,
+    dot: Retained<NSView>,
+    name: Retained<NSTextField>,
+}
 const TAB_MAX_W: f64 = 220.0;
 const PALETTE_W: f64 = 640.0;
 const INPUT_H: f64 = 46.0;
@@ -75,6 +108,9 @@ pub fn download_target(suggested: &str) -> std::path::PathBuf {
 
 pub enum Event {
     Download(usize, Download),
+    Context(Role, u32),
+    Scroll { dx: f64, began: bool, gesture: bool, momentum: bool },
+    SpaceMenu(isize),
     /// The compiled block list is ready (None: compile failed).
     Rules(Option<Retained<WKContentRuleList>>),
     Blocked(usize),
@@ -135,6 +171,8 @@ struct Tab {
     zoom: f64,
     /// Requests the blocker stopped on the current page.
     blocked: u32,
+    /// Index of the space this tab belongs to.
+    space: usize,
     /// This tab as extensions see it.
     ext: Retained<ExtTab>,
     view: TabView,
@@ -177,6 +215,20 @@ pub struct App {
     side_new_icon: Retained<NSImageView>,
     side_new_text: Retained<NSTextField>,
     side_rule: Retained<NSView>,
+    spaces: Vec<SpaceDef>,
+    /// The space on screen.
+    space: usize,
+    /// Tab last shown in each space (space index -> tab id).
+    space_last: HashMap<usize, u32>,
+    spacebar: Retained<DimView>,
+    space_chips: Vec<SpaceChip>,
+    space_add: Retained<DimView>,
+    space_add_icon: Retained<NSImageView>,
+    /// Mouse is over the top bar: show names instead of dots.
+    spaces_hover: bool,
+    swipe: f64,
+    swiped: bool,
+    last_wheel: Instant,
     side_edge: Retained<DimView>,
     side_peek: Retained<DimView>,
     /// The hidden sidebar is floating over the page (mouse at the edge).
@@ -367,6 +419,15 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     title.setAlignment(NSTextAlignment::Center);
     root.addSubview(&title);
 
+    title.setHidden(true);
+    let spacebar = DimView::new(mtm, Role::SpaceBar, 0);
+    root.addSubview(&spacebar);
+    let space_add = DimView::new(mtm, Role::SpaceAdd, 0);
+    set_radius(&space_add, 6.0);
+    let space_add_icon = symbol(mtm, "plus", 9.5, &rgb(MUTED, 1.0));
+    space_add.addSubview(&space_add_icon);
+    spacebar.addSubview(&space_add);
+
     let tabbar = DimView::new(mtm, Role::None, 0);
     root.addSubview(&tabbar);
     let plus = DimView::new(mtm, Role::NewTab, 0);
@@ -463,6 +524,17 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         side_new_icon,
         side_new_text,
         side_rule,
+        spaces: Vec::new(),
+        space: 0,
+        space_last: HashMap::new(),
+        spacebar,
+        space_chips: Vec::new(),
+        space_add,
+        space_add_icon,
+        spaces_hover: false,
+        swipe: 0.0,
+        swiped: false,
+        last_wheel: Instant::now(),
         side_edge,
         side_peek,
         peeking: false,
@@ -533,9 +605,17 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
 
     // Restore the session; only the active tab loads now.
     let cli: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect();
+    let saved: SpacesFile = std::fs::read(app_state.data_dir.join("spaces.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    app_state.spaces = saved.spaces.clone();
+    if app_state.spaces.is_empty() {
+        app_state.spaces.push(SpaceDef { name: "Home".into(), color: SPACE_COLORS[0].1 });
+    }
+    app_state.space = saved.active.min(app_state.spaces.len() - 1);
+    app_state.rebuild_space_chips();
     for (i, url) in session.urls.iter().enumerate() {
         let title = session.titles.get(i).cloned().unwrap_or_default();
-        app_state.add_tab(None, Some((url.clone(), title)), true);
+        let t = app_state.add_tab(None, Some((url.clone(), title)), true);
+        app_state.tabs[t].space = saved.tab_spaces.get(i).copied().unwrap_or(0).min(app_state.spaces.len() - 1);
     }
     for arg in &cli {
         let url = omnibox::classify(arg).to_url();
@@ -546,7 +626,12 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         app_state.show_start_page();
     } else if cli.is_empty() {
         let i = session.active.min(app_state.tabs.len() - 1);
+        let want = app_state.space;
         app_state.activate(i);
+        // The saved space wins if the saved tab was in another one.
+        if app_state.space != want {
+            app_state.switch_space(want);
+        }
     }
     app_state.layout();
     mark("tabs created");
@@ -760,6 +845,7 @@ impl App {
             failed: None,
             zoom: 1.0,
             blocked: 0,
+            space: self.space,
             view: TabView { pill, icon, title, hint, close, close_icon },
         });
         self.sync_ext();
@@ -806,6 +892,8 @@ impl App {
         }
         let previous = self.tabs.get(self.active).filter(|_| self.active != i).map(|t| ExtTab::proto(&t.ext));
         self.active = i;
+        self.space = self.tabs[i].space;
+        self.space_last.insert(self.space, self.tabs[i].id);
         self.sync_ext();
         unsafe { self.ext_controller.didActivateTab_previousActiveTab(&ExtTab::proto(&self.tabs[i].ext), previous.as_deref()) };
         if let Some(url) = self.tabs[i].pending.take() {
@@ -849,10 +937,26 @@ impl App {
             self.window.close();
             return;
         }
-        let next = if i < self.active { self.active - 1 } else { self.active.min(self.tabs.len() - 1) };
+        let was_active = i == self.active;
+        let current = if i < self.active { self.active - 1 } else { self.active.min(self.tabs.len() - 1) };
         // The old active view is gone or unchanged; force a clean activate.
         self.active = usize::MAX;
-        self.activate(next);
+        if !was_active {
+            self.activate(current);
+        } else {
+            // Stay in this space: the neighbour to the right, else the left.
+            let here: Vec<usize> = (0..self.tabs.len()).filter(|&t| self.tabs[t].space == tab.space).collect();
+            match here.iter().copied().find(|&t| t >= i).or(here.last().copied()) {
+                Some(next) => self.activate(next),
+                None => {
+                    // Last tab of the space: leave a fresh one in its place.
+                    self.space = tab.space;
+                    let t = self.insert_tab(None);
+                    self.activate(t);
+                    self.show_start_page();
+                }
+            }
+        }
         self.layout();
     }
 
@@ -886,6 +990,10 @@ impl App {
     pub fn handle(&mut self, ev: Event) {
         match ev {
             Event::Click(role, arg) => self.click(role, arg),
+            Event::Context(Role::Space, i) => self.space_context_menu(i as usize),
+            Event::Context(..) => {}
+            Event::Scroll { dx, began, gesture, momentum } => self.space_scroll(dx, began, gesture, momentum),
+            Event::SpaceMenu(tag) => self.space_menu_action(tag),
             Event::Rules(rules) => {
                 self.rules = rules;
                 self.apply_rules();
@@ -1011,6 +1119,9 @@ impl App {
             Role::Address => self.run(Command::Palette(PaletteMode::Navigate)),
             Role::PaletteHint => self.run(Command::Palette(PaletteMode::All)),
             Role::Scrim => self.close_palette(),
+            Role::Space => self.switch_space(arg as usize),
+            Role::SpaceAdd => self.new_space(""),
+            Role::SpaceBar => {}
             Role::ExtAction => {
                 if let Some((_, ctx)) = self.extensions.get(arg as usize) {
                     let tab = self.tabs.get(self.active).map(|t| ExtTab::proto(&t.ext));
@@ -1044,6 +1155,11 @@ impl App {
             Role::Back => set_bg(&self.back.0, &white(if inside { 0.08 } else { 0.0 })),
             Role::Forward => set_bg(&self.forward.0, &white(if inside { 0.08 } else { 0.0 })),
             Role::Reload => set_bg(&self.reload.0, &white(if inside { 0.08 } else { 0.0 })),
+            Role::SpaceBar => {
+                self.spaces_hover = inside;
+                self.layout_spaces();
+            }
+            Role::SpaceAdd => set_bg(&self.space_add, &white(if inside { 0.12 } else { 0.0 })),
             Role::SideEdge if inside => {
                 self.peeking = true;
                 self.layout();
@@ -1454,29 +1570,44 @@ impl App {
                     self.layout();
                 }
             }
-            Command::NextTab if n > 0 => self.activate((self.active + 1) % n),
-            Command::PrevTab if n > 0 => self.activate((self.active + n - 1) % n),
-            Command::SelectTab(i) => self.activate(i),
-            Command::SelectLastTab if n > 0 => self.activate(n - 1),
-            Command::MoveTabLeft if self.active > 0 => {
-                self.tabs.swap(self.active, self.active - 1);
-                self.active -= 1;
-                self.layout();
-            }
-            Command::MoveTabRight if self.active + 1 < n => {
-                self.tabs.swap(self.active, self.active + 1);
-                self.active += 1;
-                self.layout();
+            // Tab commands act on the tabs of the current space.
+            Command::NextTab | Command::PrevTab | Command::SelectTab(_) | Command::SelectLastTab | Command::MoveTabLeft | Command::MoveTabRight if n > 0 => {
+                let here = self.visible();
+                let pos = here.iter().position(|&t| t == self.active).unwrap_or(0);
+                let m = here.len().max(1);
+                match cmd {
+                    Command::NextTab => self.activate(here[(pos + 1) % m]),
+                    Command::PrevTab => self.activate(here[(pos + m - 1) % m]),
+                    Command::SelectTab(i) => {
+                        if let Some(&t) = here.get(i) {
+                            self.activate(t);
+                        }
+                    }
+                    Command::SelectLastTab => self.activate(here[m - 1]),
+                    Command::MoveTabLeft if pos > 0 => {
+                        self.tabs.swap(here[pos], here[pos - 1]);
+                        self.active = here[pos - 1];
+                        self.layout();
+                    }
+                    Command::MoveTabRight if pos + 1 < m => {
+                        self.tabs.swap(here[pos], here[pos + 1]);
+                        self.active = here[pos + 1];
+                        self.layout();
+                    }
+                    _ => {}
+                }
             }
             Command::CloseOtherTabs => {
                 let keep = self.tabs.get(self.active).map(|t| t.id);
-                while let Some(i) = self.tabs.iter().position(|t| Some(t.id) != keep) {
+                let space = self.space;
+                while let Some(i) = self.tabs.iter().position(|t| t.space == space && Some(t.id) != keep) {
                     self.close_tab(i);
                 }
             }
             Command::CloseTabsToRight => {
-                while self.tabs.len() > self.active + 1 {
-                    self.close_tab(self.tabs.len() - 1);
+                let space = self.space;
+                while let Some(i) = self.tabs.iter().rposition(|t| t.space == space).filter(|&i| i > self.active) {
+                    self.close_tab(i);
                 }
             }
             Command::Reload | Command::HardReload => {
@@ -1598,7 +1729,7 @@ impl App {
                 self.history.save();
                 NSApplication::sharedApplication(self.mtm).terminate(None);
             }
-            Command::NextTab | Command::PrevTab | Command::SelectLastTab | Command::MoveTabLeft | Command::MoveTabRight => {}
+            Command::NextTab | Command::PrevTab | Command::SelectTab(_) | Command::SelectLastTab | Command::MoveTabLeft | Command::MoveTabRight => {}
             _ => self.set_notice("not in the WebKit prototype yet"),
         }
     }
@@ -1741,8 +1872,9 @@ impl App {
         let (w, h) = (size.width, size.height);
         let fullscreen = self.window.styleMask().contains(NSWindowStyleMask::FullScreen);
         let top = if fullscreen { 0.0 } else { self.title_h };
-        self.title.setHidden(fullscreen);
-        place(&self.title, 90.0, top / 2.0, w - 180.0);
+        self.spacebar.setHidden(fullscreen);
+        self.spacebar.setFrame(rect(84.0, 0.0, w - 84.0, top));
+        self.layout_spaces();
         let vertical = self.config.vertical_tabs;
         // The sidebar is either docked (the page makes room) or, when
         // hidden, floats over the page while the mouse is at the left edge.
@@ -1780,7 +1912,7 @@ impl App {
         self.status.setFrame(rect(0.0, h - STATUS_H, w, STATUS_H));
 
         // Tabs.
-        let n = self.tabs.len().max(1) as f64;
+        let n = self.visible().len().max(1) as f64;
         let avail = w - 16.0 - 32.0;
         let (pill_w, ph) = if vertical {
             ((panel_w - 16.0).max(40.0), SIDE_ROW_H)
@@ -1790,8 +1922,15 @@ impl App {
         let y = ((TAB_H - PILL_H) / 2.0).floor();
         let mut x = 8.0;
         let mut row_y = 8.0 + SIDE_ROW_H + 6.0;
-        for (i, tab) in self.tabs.iter().enumerate() {
+        let mut shown = 0;
+        for tab in self.tabs.iter() {
             let v = &tab.view;
+            v.pill.setHidden(tab.space != self.space);
+            if tab.space != self.space {
+                continue;
+            }
+            let i = shown;
+            shown += 1;
             if vertical {
                 v.pill.setFrame(rect(8.0, row_y, pill_w, ph));
                 row_y += ph + 2.0;
@@ -1958,7 +2097,7 @@ impl App {
             } else if let Some(ms) = tab.load_ms {
                 parts.push(if ms >= 1000 { format!("{:.2} s", ms as f64 / 1000.0) } else { format!("{ms} ms") });
             }
-            let n = self.tabs.len();
+            let n = self.tabs.iter().filter(|t| t.space == self.space).count();
             parts.push(format!("{n} tab{}", if n == 1 { "" } else { "s" }));
         }
         set_text(&self.info, &parts.join("  ·  "));
@@ -1982,6 +2121,222 @@ impl App {
             bounds: Some([f.origin.x as i32, f.origin.y as i32, f.size.width as i32, f.size.height as i32]),
         };
         session.save(&self.data_dir);
+        let file = SpacesFile {
+            spaces: self.spaces.clone(),
+            active: self.space,
+            tab_spaces: self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.space).collect(),
+        };
+        if let Ok(bytes) = serde_json::to_vec_pretty(&file) {
+            let _ = std::fs::write(self.data_dir.join("spaces.json"), bytes);
+        }
+    }
+
+    // ---- spaces -----------------------------------------------------------
+
+    /// Indices of the tabs in the current space, in order.
+    fn visible(&self) -> Vec<usize> {
+        (0..self.tabs.len()).filter(|&t| self.tabs[t].space == self.space).collect()
+    }
+
+    fn rebuild_space_chips(&mut self) {
+        for c in self.space_chips.drain(..) {
+            c.chip.removeFromSuperview();
+        }
+        for (i, s) in self.spaces.iter().enumerate() {
+            let chip = DimView::new(self.mtm, Role::Space, i as u32);
+            let dot = NSView::new(self.mtm);
+            dot.setWantsLayer(true);
+            let name = label(self.mtm, &s.name, &font(11.5, false, true), &rgb(TEXT, 1.0));
+            chip.addSubview(&dot);
+            chip.addSubview(&name);
+            self.spacebar.addSubview(&chip);
+            self.space_chips.push(SpaceChip { chip, dot, name });
+        }
+    }
+
+    /// Dots when idle; named chips (and a +) while the mouse is on the bar.
+    fn layout_spaces(&self) {
+        let bar = self.spacebar.bounds().size;
+        let open = self.spaces_hover;
+        let h = if open { 20.0 } else { 14.0 };
+        let widths: Vec<f64> = self.space_chips.iter().map(|c| if open { 8.0 + 8.0 + 6.0 + c.name.fittingSize().width.ceil() + 8.0 } else { 14.0 }).collect();
+        let gap = if open { 4.0 } else { 3.0 };
+        let add_w = if open { 22.0 + gap } else { 0.0 };
+        let total: f64 = widths.iter().sum::<f64>() + gap * (widths.len().saturating_sub(1)) as f64 + add_w;
+        // Centred on the window, not on the bar (which starts after the
+        // traffic lights).
+        let window_w = bar.width + 84.0;
+        let mut x = ((window_w - total) / 2.0 - 84.0).max(4.0).round();
+        let y = ((bar.height - h) / 2.0).round();
+        for (i, c) in self.space_chips.iter().enumerate() {
+            let active = i == self.space;
+            let color = self.spaces.get(i).map(|s| s.color).unwrap_or(MUTED);
+            c.chip.setFrame(rect(x, y, widths[i], h));
+            set_radius(&c.chip, h / 2.0);
+            set_bg(&c.chip, &white(if open && active { 0.12 } else { 0.0 }));
+            let d = if open || !active { 8.0 } else { 10.0 };
+            c.dot.setFrame(rect(if open { 8.0 } else { (14.0 - d) / 2.0 }, (h - d) / 2.0, d, d));
+            set_radius(&c.dot, d / 2.0);
+            // The current space is lit; the others are dimmed.
+            set_bg(&c.dot, &rgb(color, if active { 1.0 } else if open { 0.75 } else { 0.32 }));
+            c.name.setHidden(!open);
+            c.name.setTextColor(Some(&rgb(if active { TEXT } else { MUTED }, 1.0)));
+            place(&c.name, 22.0, h / 2.0, widths[i] - 28.0);
+            x += widths[i] + gap;
+        }
+        self.space_add.setHidden(!open);
+        self.space_add.setFrame(rect(x, y, 22.0, h));
+        self.space_add_icon.setFrame(rect(0.0, 0.0, 22.0, h));
+    }
+
+    fn switch_space(&mut self, i: usize) {
+        if i >= self.spaces.len() || i == self.space {
+            return;
+        }
+        self.space = i;
+        let last = self.space_last.get(&i).and_then(|id| self.index_of(*id)).filter(|&t| self.tabs[t].space == i);
+        match last.or_else(|| self.tabs.iter().position(|t| t.space == i)) {
+            Some(t) => self.activate(t),
+            None => {
+                // An empty space starts with a fresh tab.
+                let t = self.insert_tab(None);
+                self.activate(t);
+                self.show_start_page();
+            }
+        }
+        self.layout();
+        self.save_session();
+    }
+
+    fn new_space(&mut self, name: &str) {
+        let color = SPACE_COLORS[self.spaces.len() % SPACE_COLORS.len()].1;
+        let name = if name.trim().is_empty() { format!("Space {}", self.spaces.len() + 1) } else { name.trim().to_string() };
+        self.spaces.push(SpaceDef { name, color });
+        self.rebuild_space_chips();
+        self.switch_space(self.spaces.len() - 1);
+    }
+
+    fn delete_space(&mut self, i: usize) {
+        if self.spaces.len() < 2 || i >= self.spaces.len() {
+            return;
+        }
+        // Its tabs move to the neighbouring space rather than being closed.
+        let to = if i == 0 { 0 } else { i - 1 };
+        for tab in &mut self.tabs {
+            if tab.space == i {
+                tab.space = to;
+            } else if tab.space > i {
+                tab.space -= 1;
+            }
+        }
+        self.spaces.remove(i);
+        self.space_last.clear();
+        self.space = self.tabs.get(self.active).map(|t| t.space).unwrap_or(0);
+        self.rebuild_space_chips();
+        self.layout();
+        self.save_session();
+    }
+
+    fn rename_space(&mut self, i: usize, name: &str) {
+        if let (Some(s), false) = (self.spaces.get_mut(i), name.trim().is_empty()) {
+            s.name = name.trim().to_string();
+            if let Some(c) = self.space_chips.get(i) {
+                set_text(&c.name, &s.name);
+            }
+            self.layout_spaces();
+            self.save_session();
+        }
+    }
+
+    /// Right-click on a space: rename, recolor, delete.
+    fn space_context_menu(&mut self, i: usize) {
+        let Some(chip) = self.space_chips.get(i).map(|c| c.chip.clone()) else { return };
+        let mtm = self.mtm;
+        let menu = NSMenu::new(mtm);
+        let add = |title: &str, code: isize, image: Option<Retained<NSImage>>, on: bool| {
+            let it = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &ns(title), Some(sel!(spaceMenu:)), ns_string!("")) };
+            unsafe { it.setTarget(Some(&self.handler)) };
+            it.setTag(((i as isize) << 8) | code);
+            it.setImage(image.as_deref());
+            it.setState(if on { 1 } else { 0 });
+            menu.addItem(&it);
+        };
+        add("Rename…", 0, None, false);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        for (c, (name, color)) in SPACE_COLORS.iter().enumerate() {
+            let swatch = NSImage::imageWithSystemSymbolName_accessibilityDescription(ns_string!("circle.fill"), None).and_then(|img| {
+                let colors = NSArray::from_retained_slice(&[rgb(*color, 1.0)]);
+                img.imageWithSymbolConfiguration(&NSImageSymbolConfiguration::configurationWithPaletteColors(&colors))
+            });
+            add(name, 10 + c as isize, swatch, self.spaces[i].color == *color);
+        }
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        add("New Space", 2, None, false);
+        if self.spaces.len() > 1 {
+            add("Delete Space", 1, None, false);
+        }
+        menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, chip.bounds().size.height + 6.0), Some(&chip));
+    }
+
+    fn space_menu_action(&mut self, tag: isize) {
+        let (i, code) = ((tag >> 8) as usize, tag & 0xFF);
+        match code {
+            0 => {
+                let Some(current) = self.spaces.get(i).map(|s| s.name.clone()) else { return };
+                let alert = NSAlert::new(self.mtm);
+                alert.setMessageText(ns_string!("Rename Space"));
+                alert.addButtonWithTitle(ns_string!("Rename"));
+                alert.addButtonWithTitle(ns_string!("Cancel"));
+                let field = NSTextField::textFieldWithString(&ns(&current), self.mtm);
+                field.setFrame(rect(0.0, 0.0, 240.0, 24.0));
+                alert.setAccessoryView(Some(&field));
+                alert.window().setInitialFirstResponder(Some(&field));
+                if alert.runModal() == NSAlertFirstButtonReturn {
+                    self.rename_space(i, &field.stringValue().to_string());
+                }
+            }
+            1 => self.delete_space(i),
+            2 => self.new_space(""),
+            3 => self.switch_space((self.space + 1) % self.spaces.len()),
+            4 => self.switch_space((self.space + self.spaces.len() - 1) % self.spaces.len()),
+            c if c >= 10 => {
+                if let (Some(s), Some(color)) = (self.spaces.get_mut(i), SPACE_COLORS.get((c - 10) as usize)) {
+                    s.color = color.1;
+                    self.layout_spaces();
+                    self.save_session();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// One switch per swipe: accumulate until it is clearly horizontal.
+    fn space_scroll(&mut self, dx: f64, began: bool, gesture: bool, momentum: bool) {
+        if momentum || self.spaces.len() < 2 {
+            return;
+        }
+        if gesture {
+            if began {
+                self.swipe = 0.0;
+                self.swiped = false;
+            }
+            self.swipe += dx;
+            if self.swiped || self.swipe.abs() < 36.0 {
+                return;
+            }
+            self.swiped = true;
+        } else {
+            // A mouse wheel has no gesture: one step per notch, rate-limited.
+            if dx.abs() < 1.0 || self.last_wheel.elapsed().as_millis() < 250 {
+                return;
+            }
+            self.last_wheel = Instant::now();
+            self.swipe = dx;
+        }
+        let n = self.spaces.len();
+        // Fingers moving left (negative) bring in the next space.
+        let next = if self.swipe < 0.0 { (self.space + 1).min(n - 1) } else { self.space.saturating_sub(1) };
+        self.switch_space(next);
     }
 
     // ---- control socket -------------------------------------------------
@@ -2057,6 +2412,41 @@ impl App {
                     None => r#"{"ok":false,"error":"unknown target"}"#.into(),
                 }
             }
+            "space" => {
+                let mut parts = rest.splitn(3, ' ');
+                let (what, a1, a2) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                let index: usize = a1.parse().unwrap_or(0);
+                match what {
+                    "new" => self.new_space(&format!("{a1} {a2}")),
+                    "switch" => self.switch_space(index),
+                    "rename" => self.rename_space(index, a2),
+                    "delete" => self.delete_space(index),
+                    "color" => self.space_menu_action(((index as isize) << 8) | (10 + a2.parse::<isize>().unwrap_or(0))),
+                    "hover" => self.hover(Role::SpaceBar, 0, a1 != "off"),
+                    "swipe" => {
+                        let dx: f64 = a1.parse().unwrap_or(0.0);
+                        self.space_scroll(dx / 2.0, true, true, false);
+                        self.space_scroll(dx / 2.0, false, true, false);
+                    }
+                    _ => {}
+                }
+                ok
+            }
+            "hit" => {
+                // Which view would a real click at (x, y from top-left) reach?
+                let mut it = rest.split(' ').filter_map(|v| v.parse::<f64>().ok());
+                let (x, y) = (it.next().unwrap_or(0.0), it.next().unwrap_or(0.0));
+                let h = self.window.frame().size.height;
+                let top = unsafe { self.root.superview() };
+                let hit = top.and_then(|t| t.hitTest(NSPoint::new(x, h - y)));
+                match hit {
+                    Some(v) => {
+                        let role = v.downcast_ref::<DimView>().map(|d| format!("{:?} {}", d.role(), d.arg())).unwrap_or_default();
+                        format!(r#"{{"ok":true,"class":{},"role":{}}}"#, json(&v.class().name().to_string_lossy()), json(&role))
+                    }
+                    None => r#"{"ok":true,"class":null}"#.into(),
+                }
+            }
             "peek" | "unpeek" => {
                 if verb == "peek" {
                     self.hover(Role::SideEdge, 0, true);
@@ -2112,13 +2502,14 @@ impl App {
             .map(|(i, t)| {
                 let f = t.view.pill.frame();
                 format!(
-                    r#"{{"id":{},"title":{},"url":{},"active":{},"loading":{},"sleeping":{},"blocked":{},"icon":{},"x":{},"w":{},"close_visible":{}}}"#,
+                    r#"{{"id":{},"title":{},"url":{},"active":{},"loading":{},"sleeping":{},"space":{},"blocked":{},"icon":{},"x":{},"w":{},"close_visible":{}}}"#,
                     t.id,
                     json(&t.title),
                     json(&t.url),
                     i == self.active,
                     t.loading,
                     t.pending.is_some(),
+                    t.space,
                     t.blocked,
                     self.icons.contains_key(&t.icon_url),
                     f.origin.x,
@@ -2132,7 +2523,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"extensions":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"extensions":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.palette.open,
             self.palette.mode,
@@ -2145,6 +2536,9 @@ impl App {
             self.config.block_trackers,
             self.full.len(),
             self.full_building,
+            self.space,
+            self.spaces_hover,
+            serde_json::to_string(&self.spaces).unwrap_or_else(|_| "[]".into()),
             self.config.vertical_tabs,
             !self.sidebar.isHidden(),
             !self.side_peek.isHidden(),

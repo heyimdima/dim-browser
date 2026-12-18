@@ -28,6 +28,11 @@ pub enum Role {
     SideEdge,
     /// Backdrop of the sidebar while it floats over the page.
     SidePeek,
+    /// The top bar holding the spaces (drags the window, tracks hover).
+    SpaceBar,
+    /// One space's dot/chip (index).
+    Space,
+    SpaceAdd,
 }
 
 pub struct ViewIvars {
@@ -53,7 +58,7 @@ define_class!(
 
         #[unsafe(method(mouseDownCanMoveWindow))]
         fn can_move_window(&self) -> bool {
-            false
+            self.role() == Role::SpaceBar
         }
 
         #[unsafe(method(acceptsFirstMouse:))]
@@ -81,11 +86,35 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            if self.role() == Role::None {
+            if matches!(self.role(), Role::None | Role::SpaceBar) {
                 let _: () = unsafe { msg_send![super(self), mouseDown: event] };
                 return;
             }
             dispatch(Event::Click(self.role(), self.arg()));
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, event: &NSEvent) {
+            if self.role() == Role::Space {
+                dispatch(Event::Context(self.role(), self.arg()));
+            } else {
+                let _: () = unsafe { msg_send![super(self), rightMouseDown: event] };
+            }
+        }
+
+        // Two-finger horizontal swipes over the top bar switch spaces.
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            if matches!(self.role(), Role::SpaceBar | Role::Space | Role::SpaceAdd) {
+                dispatch(Event::Scroll {
+                    dx: event.scrollingDeltaX(),
+                    began: event.phase().contains(NSEventPhase::Began),
+                    gesture: !event.phase().is_empty(),
+                    momentum: !event.momentumPhase().is_empty(),
+                });
+            } else {
+                let _: () = unsafe { msg_send![super(self), scrollWheel: event] };
+            }
         }
 
         #[unsafe(method(otherMouseDown:))]

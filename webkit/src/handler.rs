@@ -32,6 +32,11 @@ define_class!(
             }
         }
 
+        #[unsafe(method(spaceMenu:))]
+        fn space_menu(&self, sender: &NSMenuItem) {
+            dispatch(Event::SpaceMenu(sender.tag()));
+        }
+
         #[unsafe(method(toggleBlocker:))]
         fn toggle_blocker(&self, _sender: &NSMenuItem) {
             dispatch(Event::ToggleBlocker);

@@ -149,6 +149,15 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication, handler: &Handler) {
         target.addItem(&it);
     }
 
+    // Spaces: tags match `App::space_menu_action` (index << 8 | code).
+    let spaces = submenu(mtm, &bar, "Spaces");
+    for (title, key, mods, tag) in [("Next Space", "]", CMD | CTRL, 0xFF00 | 3), ("Previous Space", "[", CMD | CTRL, 0xFF00 | 4), ("New Space", "", 0, 0xFF00 | 2)] {
+        let it = item(mtm, title, Some(sel!(spaceMenu:)), key, mods);
+        unsafe { it.setTarget(Some(handler)) };
+        it.setTag(tag);
+        spaces.addItem(&it);
+    }
+
     let window = submenu(mtm, &bar, "Window");
     window.addItem(&item(mtm, "Minimize", Some(sel!(performMiniaturize:)), "m", CMD));
     window.addItem(&item(mtm, "Zoom", Some(sel!(performZoom:)), "", 0));
