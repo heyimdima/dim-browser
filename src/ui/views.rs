@@ -542,7 +542,7 @@ fn html_escape(s: &str) -> String {
 
 /// The start page: recent sites (keys 1–9 open them) and the essentials.
 /// `recent` is (title, url), most relevant first.
-pub(super) fn start_page_url(recent: &[(String, String)]) -> String {
+pub(super) fn start_page_url(recent: &[(String, String)], bookmarks: &[(String, String)]) -> String {
     let mut items = String::new();
     for (i, (title, url)) in recent.iter().take(9).enumerate() {
         let host = crate::omnibox::display_url(url);
@@ -555,11 +555,25 @@ pub(super) fn start_page_url(recent: &[(String, String)]) -> String {
             h = html_escape(&crate::palette::truncate(&host, 40)),
         ));
     }
-    let recent_block = if items.is_empty() {
+    let mut recent_block = if items.is_empty() {
         String::new()
     } else {
         format!(r#"<section><h2>recent</h2><nav>{items}</nav></section>"#)
     };
+    if !bookmarks.is_empty() {
+        let mut marks = String::new();
+        for (title, url) in bookmarks {
+            let host = crate::omnibox::display_url(url);
+            let title = if title.is_empty() { host.clone() } else { title.clone() };
+            marks.push_str(&format!(
+                r#"<a href="{u}"><kbd>★</kbd><span class=t>{t}</span><span class=h>{h}</span></a>"#,
+                u = html_escape(url),
+                t = html_escape(&crate::palette::truncate(&title, 60)),
+                h = html_escape(&crate::palette::truncate(&host, 40)),
+            ));
+        }
+        recent_block = format!(r#"<section><h2>bookmarks</h2><nav>{marks}</nav></section>{recent_block}"#);
+    }
     let html = format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><title>Dim</title>
 <style>

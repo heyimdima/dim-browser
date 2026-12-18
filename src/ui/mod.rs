@@ -20,7 +20,7 @@ mod window;
 
 use crate::{
     commands::Command,
-    store::{self, Config, History},
+    store::{self, Bookmarks, Config, History},
 };
 use cef::*;
 use std::{
@@ -98,14 +98,20 @@ pub enum Action {
     Relayout,
     /// The OS/Chromium theme changed: repaint everything from scratch.
     Repaint,
-    /// Transient message for the status line (e.g. download progress).
-    Notice(String),
     NoticeExpired(u64),
+    Download { name: String, path: String, state: DownloadState },
     Control { req: String, reply: mpsc::Sender<String> },
     Quit,
     ForceQuit,
     ExitFullscreen,
     Tick,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadState {
+    Progress(i32),
+    Done,
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -326,6 +332,9 @@ pub struct Dim {
     data_dir: PathBuf,
     config: Config,
     history: History,
+    bookmarks: Bookmarks,
+    /// Finished downloads this session: (file name, full path), newest first.
+    downloads: Vec<(String, String)>,
     window: Option<Window>,
     chrome: Option<Chrome>,
     palette: Option<PaletteUi>,
@@ -367,6 +376,8 @@ impl Dim {
             sleep_after: std::time::Duration::from_secs(config.sleep_after_minutes * 60),
             config,
             history: History::load(&data_dir),
+            bookmarks: Bookmarks::load(&data_dir),
+            downloads: Vec::new(),
             data_dir,
             window: None,
             chrome: None,
@@ -583,7 +594,20 @@ impl Dim {
                 self.relayout();
             }
             Action::Repaint => self.repaint_all(),
-            Action::Notice(text) => self.set_notice(text),
+            Action::Download { name, path, state } => {
+                let folder = path.rsplit('/').nth(1).unwrap_or("Downloads").to_string();
+                match state {
+                    DownloadState::Progress(pct) => self.set_notice(format!("Downloading {name}  {pct}%")),
+                    DownloadState::Failed => self.set_notice(format!("Download failed: {name}")),
+                    DownloadState::Done => {
+                        // Newest first; findable from the palette.
+                        self.downloads.retain(|(_, p)| *p != path);
+                        self.downloads.insert(0, (name.clone(), path));
+                        self.downloads.truncate(50);
+                        self.set_notice(format!("Downloaded {name} → {folder}"));
+                    }
+                }
+            }
             Action::NoticeExpired(seq) => {
                 if seq == self.notice_seq {
                     self.notice.clear();
@@ -663,7 +687,9 @@ impl Dim {
         let mut v: Vec<&crate::store::Visit> = self.history.entries().iter().collect();
         v.sort_by(|a, b| b.rank(t).total_cmp(&a.rank(t)));
         let recent: Vec<(String, String)> = v.into_iter().take(9).map(|e| (e.title.clone(), e.url.clone())).collect();
-        views::start_page_url(&recent)
+        let marks: Vec<(String, String)> =
+            self.bookmarks.items().iter().take(12).map(|b| (b.title.clone(), b.url.clone())).collect();
+        views::start_page_url(&recent, &marks)
     }
 
     /// Forget what's on screen and redraw (theme changes reset view colors).

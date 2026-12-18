@@ -144,6 +144,13 @@ impl History {
         }
     }
 
+    /// Forget everything (and write the empty history to disk).
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.index.clear();
+        self.save();
+    }
+
     pub fn entries(&self) -> &[Visit] {
         &self.entries
     }
@@ -239,5 +246,50 @@ impl Config {
         if let Ok(bytes) = serde_json::to_vec_pretty(self) {
             write_atomic(&Self::path(dir), &bytes);
         }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub url: String,
+    pub title: String,
+}
+
+/// Bookmarks (`bookmarks.json`), in the order they were added.
+pub struct Bookmarks {
+    path: PathBuf,
+    items: Vec<Bookmark>,
+}
+
+impl Bookmarks {
+    pub fn load(dir: &Path) -> Self {
+        let path = dir.join("bookmarks.json");
+        let items = fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        Self { path, items }
+    }
+
+    pub fn items(&self) -> &[Bookmark] {
+        &self.items
+    }
+
+    pub fn contains(&self, url: &str) -> bool {
+        self.items.iter().any(|b| b.url == url)
+    }
+
+    /// Add or remove; returns true if the page is bookmarked afterwards.
+    pub fn toggle(&mut self, url: &str, title: &str) -> bool {
+        let had = self.contains(url);
+        if had {
+            self.items.retain(|b| b.url != url);
+        } else {
+            self.items.push(Bookmark { url: url.to_string(), title: title.to_string() });
+        }
+        if let Ok(bytes) = serde_json::to_vec_pretty(&self.items) {
+            write_atomic(&self.path, &bytes);
+        }
+        !had
     }
 }

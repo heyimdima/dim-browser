@@ -166,6 +166,8 @@ pub fn setup_menu() {
     submenu(mtm, &bar, "Dim", vec![
         item(mtm, "About Dim", sel!(orderFrontStandardAboutPanel:), "", none),
         sep(),
+        cmd_item("Settings…", C::OpenSettings, ",", cmd_),
+        sep(),
         item(mtm, "Hide Dim", sel!(hide:), "h", cmd_),
         item(mtm, "Hide Others", sel!(hideOtherApplications:), "h", cmd_ | opt),
         item(mtm, "Show All", sel!(unhideAllApplications:), "", none),
@@ -179,7 +181,7 @@ pub fn setup_menu() {
         sep(),
         cmd_item("Close Tab", C::CloseTab, "w", cmd_),
         cmd_item("Reopen Closed Tab", C::ReopenClosedTab, "t", cmd_ | shift),
-        cmd_item("Duplicate Tab", C::DuplicateTab, "d", cmd_),
+        cmd_item("Duplicate Tab", C::DuplicateTab, "", none),
         sep(),
         cmd_item("Print…", C::Print, "p", cmd_),
     ]);
@@ -216,6 +218,10 @@ pub fn setup_menu() {
     submenu(mtm, &bar, "History", vec![
         cmd_item("Back", C::Back, "[", cmd_),
         cmd_item("Forward", C::Forward, "]", cmd_),
+        sep(),
+        cmd_item("Bookmark This Page", C::ToggleBookmark, "d", cmd_),
+        cmd_item("Show Downloads Folder", C::ShowDownloads, "l", cmd_ | opt),
+        cmd_item("Clear Browsing History", C::ClearHistory, "", none),
     ]);
     submenu(mtm, &bar, "Tab", vec![
         cmd_item("Next Tab", C::NextTab, "\t", ctrl),

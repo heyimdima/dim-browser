@@ -565,15 +565,14 @@ wrap_permission_handler! {
 }
 
 /// Pick a free path in ~/Downloads ("file.zip", "file (1).zip", ...).
+pub fn download_dir() -> std::path::PathBuf {
+    std::env::var_os("DIM_DOWNLOAD_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| {
+        std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default().join("Downloads")
+    })
+}
+
 fn download_path(name: &str) -> std::path::PathBuf {
-    let dir = std::env::var_os("DIM_DOWNLOAD_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::var_os("HOME")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_default()
-                .join("Downloads")
-        });
+    let dir = download_dir();
     let name = if name.is_empty() { "download" } else { name };
     let candidate = dir.join(name);
     if !candidate.exists() {
@@ -628,15 +627,14 @@ wrap_download_handler! {
             if name.is_empty() {
                 return;
             }
-            let folder = path.rsplit('/').nth(1).unwrap_or("Downloads").to_string();
-            let text = if item.is_complete() != 0 {
-                format!("Downloaded {name} → {folder}")
+            let state = if item.is_complete() != 0 {
+                ui::DownloadState::Done
             } else if item.is_canceled() != 0 || item.is_interrupted() != 0 {
-                format!("Download failed: {name}")
+                ui::DownloadState::Failed
             } else {
-                format!("Downloading {name}  {}%", item.percent_complete().max(0))
+                ui::DownloadState::Progress(item.percent_complete().max(0))
             };
-            dispatch(Action::Notice(text));
+            dispatch(Action::Download { name, path, state });
         }
     }
 }

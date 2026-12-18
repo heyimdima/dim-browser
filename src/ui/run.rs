@@ -105,6 +105,33 @@ impl Dim {
                 }
                 self.refresh_status();
             }
+            Command::ToggleBookmark => {
+                let page = self.active_tab().filter(|t| t.url.starts_with("http")).map(|t| (t.url.clone(), t.display_title()));
+                match page {
+                    Some((url, title)) => {
+                        let on = self.bookmarks.toggle(&url, &title);
+                        self.set_notice(if on { "bookmarked ★" } else { "bookmark removed" });
+                    }
+                    None => self.set_notice("only web pages can be bookmarked"),
+                }
+            }
+            Command::ShowDownloads => {
+                let dir = crate::handlers::download_dir();
+                open_with_system(&[&dir.to_string_lossy()]);
+            }
+            Command::ClearHistory => {
+                self.history.clear();
+                self.recently_closed.clear();
+                self.set_notice("browsing history cleared");
+            }
+            Command::OpenSettings => {
+                // Make sure the file exists with every key, then open it in
+                // the default text editor.
+                self.config.save(&self.data_dir);
+                let path = crate::store::Config::path(&self.data_dir);
+                open_with_system(&["-t", &path.to_string_lossy()]);
+                self.set_notice("settings apply after restarting Dim");
+            }
             Command::DevTools => self.toggle_devtools(),
             Command::Print => {
                 if let Some(h) = host {
@@ -222,6 +249,11 @@ document.getElementById('e').textContent = {text} + " (" + {code} + ")";
         text = js_string(text),
         code = code,
     )
+}
+
+/// Hand something to macOS `open` (reveal a file, open a folder or editor).
+pub(super) fn open_with_system(args: &[&str]) {
+    let _ = std::process::Command::new("open").args(args).spawn();
 }
 
 /// "840 ms", "1.24 s"

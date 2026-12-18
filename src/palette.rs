@@ -5,7 +5,7 @@ use crate::{
     commands::{Command, PaletteMode},
     fuzzy::Query,
     omnibox::{self, Input},
-    store::Visit,
+    store::{Bookmark, Visit},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -13,6 +13,8 @@ pub enum Action {
     Command(Command),
     SwitchTab(u32),
     Open(String),
+    /// Show a downloaded file in Finder.
+    Reveal(String),
 }
 
 #[derive(Clone, Debug)]
@@ -20,25 +22,25 @@ pub struct Item {
     pub action: Action,
     pub title: String,
     pub detail: String,
+    /// A bookmarked page (shown with ★).
+    pub starred: bool,
 }
 
 impl Item {
     pub fn icon(&self) -> &'static str {
         match self.action {
+            _ if self.starred => "★",
             Action::Command(_) => "›",
             Action::SwitchTab(_) => "⇥",
             Action::Open(_) => "↗",
+            Action::Reveal(_) => "↓",
         }
     }
 
     /// One palette row for a monospace font `cols` wide:
     /// "› Title ........................ detail"
     pub fn label(&self, cols: usize) -> String {
-        let icon = match self.action {
-            Action::Command(_) => "›",
-            Action::SwitchTab(_) => "⇥",
-            Action::Open(_) => "↗",
-        };
+        let icon = self.icon();
         let detail = truncate(&self.detail, (cols / 2).saturating_sub(4));
         let room = cols.saturating_sub(4 + detail.chars().count() + 2);
         let title = truncate(&self.title, room.max(8));
@@ -66,14 +68,18 @@ pub struct TabInfo<'a> {
     pub url: &'a str,
 }
 
-pub fn build(
-    mode: PaletteMode,
-    text: &str,
-    tabs: &[TabInfo],
-    history: &[Visit],
-    limit: usize,
-    now: u64,
-) -> Vec<Item> {
+/// Everything the palette can suggest from.
+#[derive(Default)]
+pub struct Sources<'a> {
+    pub tabs: &'a [TabInfo<'a>],
+    pub history: &'a [Visit],
+    pub bookmarks: &'a [Bookmark],
+    /// (file name, full path) of finished downloads, newest first.
+    pub downloads: &'a [(String, String)],
+}
+
+pub fn build(mode: PaletteMode, text: &str, src: &Sources, limit: usize, now: u64) -> Vec<Item> {
+    let Sources { tabs, history, bookmarks, downloads } = *src;
     if mode == PaletteMode::Find {
         return Vec::new();
     }
@@ -91,6 +97,7 @@ pub fn build(
             action: Action::Open(input.to_url()),
             title,
             detail: String::new(),
+            starred: false,
         }
     });
     let direct_first = matches!(mode, PaletteMode::Navigate | PaletteMode::NewTab)
@@ -108,6 +115,7 @@ pub fn build(
                         action: Action::SwitchTab(t.id),
                         title: if t.title.is_empty() { "Untitled".into() } else { t.title.into() },
                         detail: omnibox::display_url(t.url),
+                        starred: false,
                     },
                 ));
             }
@@ -121,6 +129,7 @@ pub fn build(
                         action: Action::Command(*cmd),
                         title: (*title).into(),
                         detail: (*keys).into(),
+                        starred: false,
                     },
                 ));
             }
@@ -147,6 +156,37 @@ pub fn build(
                             v.title.clone()
                         },
                         detail: omnibox::display_url(&v.url),
+                        starred: false,
+                    },
+                ));
+            }
+        }
+        // Bookmarks outrank plain history.
+        for b in bookmarks.iter().filter(|b| !open.contains(b.url.as_str())) {
+            let hay = format!("{} {}", b.title, omnibox::display_url(&b.url));
+            if let Some(s) = query.score(&hay) {
+                scored.push((
+                    s as f64 + 28.0,
+                    Item {
+                        action: Action::Open(b.url.clone()),
+                        title: if b.title.is_empty() { omnibox::display_url(&b.url) } else { b.title.clone() },
+                        detail: omnibox::display_url(&b.url),
+                        starred: true,
+                    },
+                ));
+            }
+        }
+    }
+    if mode == PaletteMode::All && !query.is_empty() {
+        for (name, path) in downloads {
+            if let Some(s) = query.score(&format!("{name} download")) {
+                scored.push((
+                    s as f64 + 10.0,
+                    Item {
+                        action: Action::Reveal(path.clone()),
+                        title: name.clone(),
+                        detail: "show in Finder".into(),
+                        starred: false,
                     },
                 ));
             }
@@ -184,17 +224,32 @@ pub fn build(
 mod tests {
     use super::*;
 
+    fn src<'a>(tabs: &'a [TabInfo<'a>], history: &'a [Visit]) -> Sources<'a> {
+        Sources { tabs, history, ..Default::default() }
+    }
+
+    #[test]
+    fn bookmarks_outrank_history_and_are_starred() {
+        let h = vec![Visit { url: "https://docs.rs/".into(), title: "Docs.rs".into(), visits: 1, last: 0 }];
+        let b = vec![Bookmark { url: "https://docs.rs/".into(), title: "Docs.rs".into() }];
+        let s = Sources { history: &h, bookmarks: &b, ..Default::default() };
+        let items = build(PaletteMode::All, "docs", &s, 9, 0);
+        let hits: Vec<_> = items.iter().filter(|i| i.title == "Docs.rs").collect();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].starred);
+    }
+
     #[test]
     fn all_mode_finds_commands_and_tabs() {
         let tabs = [TabInfo { id: 7, title: "Zed — The editor", url: "https://zed.dev/" }];
-        let items = build(PaletteMode::All, "reload", &tabs, &[], 9, 0);
+        let items = build(PaletteMode::All, "reload", &src(&tabs, &[]), 9, 0);
         assert_eq!(items[0].action, Action::Command(Command::Reload));
         // Search fallback is still reachable.
         assert!(matches!(items.last().unwrap().action, Action::Open(_)));
         // Rows are padded so details line up on the right.
         assert_eq!(items[0].label(40).chars().count(), 40);
 
-        let items = build(PaletteMode::All, "zed", &tabs, &[], 9, 0);
+        let items = build(PaletteMode::All, "zed", &src(&tabs, &[]), 9, 0);
         assert_eq!(items[0].action, Action::SwitchTab(7));
     }
 
@@ -202,21 +257,21 @@ mod tests {
     fn open_tab_hides_duplicate_history() {
         let tabs = [TabInfo { id: 1, title: "GitHub", url: "https://github.com/" }];
         let h = vec![Visit { url: "https://github.com/".into(), title: "GitHub".into(), visits: 9, last: 0 }];
-        let items = build(PaletteMode::All, "github", &tabs, &h, 9, 0);
+        let items = build(PaletteMode::All, "github", &src(&tabs, &h), 9, 0);
         assert_eq!(items.iter().filter(|i| i.title == "GitHub").count(), 1);
         assert_eq!(items[0].action, Action::SwitchTab(1));
     }
 
     #[test]
     fn url_first_in_navigate_mode() {
-        let items = build(PaletteMode::Navigate, "news.ycombinator.com", &[], &[], 9, 0);
+        let items = build(PaletteMode::Navigate, "news.ycombinator.com", &Sources::default(), 9, 0);
         assert_eq!(items[0].action, Action::Open("https://news.ycombinator.com".into()));
     }
 
     #[test]
     fn history_is_deduped() {
         let h = vec![Visit { url: "https://a.com".into(), title: "A".into(), visits: 3, last: 0 }];
-        let items = build(PaletteMode::NewTab, "a.com", &[], &h, 9, 0);
+        let items = build(PaletteMode::NewTab, "a.com", &src(&[], &h), 9, 0);
         assert_eq!(items.len(), 1);
     }
 }

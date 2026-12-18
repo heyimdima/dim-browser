@@ -246,7 +246,13 @@ impl Dim {
             .collect();
         let Some(p) = self.palette.as_ref() else { return };
         let text = us(&p.input.text());
-        let items = palette::build(p.mode, &text, &tabs, self.history.entries(), PALETTE_ROWS, now());
+        let src = palette::Sources {
+            tabs: &tabs,
+            history: self.history.entries(),
+            bookmarks: self.bookmarks.items(),
+            downloads: &self.downloads,
+        };
+        let items = palette::build(p.mode, &text, &src, PALETTE_ROWS, now());
         let p = self.palette.as_mut().expect("palette");
         p.items = items;
         p.selected = p.selected.min(p.items.len().saturating_sub(1));
@@ -367,6 +373,10 @@ impl Dim {
                 self.run(c);
             }
             palette::Action::SwitchTab(id) => self.activate(id),
+            palette::Action::Reveal(path) => {
+                super::run::open_with_system(&["-R", &path]);
+                self.focus_page();
+            }
             palette::Action::Open(url) => {
                 let on_blank = self.active_tab().is_none_or(|t| is_start_page(&t.url) || t.url.is_empty());
                 let new_tab = match mode {

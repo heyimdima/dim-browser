@@ -507,6 +507,9 @@ impl Dim {
         } else if let Some(ms) = t.load_ms.filter(|_| !is_start_page(&t.url)) {
             info.push(super::run::human_ms(ms));
         }
+        if self.bookmarks.contains(&t.url) {
+            info.push("★".to_string());
+        }
         if t.cache_disabled {
             info.push("cache off".to_string());
         }

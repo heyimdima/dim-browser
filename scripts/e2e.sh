@@ -206,6 +206,24 @@ $D click 140 $((h-14)) >/dev/null; settle 0.5
 check "clicking the url opens the address palette" "s['palette']['open'] and s['palette']['mode']=='Navigate'"
 $D key esc >/dev/null; settle 0.3
 
+echo "bookmarks + history"
+$D open https://example.com/?mark >/dev/null; $D wait 10 >/dev/null; settle 0.5
+$D cmd toggle-bookmark >/dev/null; settle 0.4
+check "bookmarking shows a star in the status line" "'★' in s['status']['info']"
+$D cmd palette >/dev/null; settle 0.3; $D type "mark" >/dev/null; settle 0.4
+check "bookmark is a palette command" "any('Bookmark This Page' in i for i in s['palette']['items'])"
+$D key esc >/dev/null; settle 0.2
+$D cmd new-tab >/dev/null; settle 0.3; $D type "example" >/dev/null; settle 0.4
+check "bookmarks are starred in suggestions" "any(i.startswith('★') for i in s['palette']['items'])"
+$D key esc >/dev/null; settle 0.2
+python3 -c "import json; b=json.load(open('$DIM_DATA_DIR/bookmarks.json')); assert b[0]['url']=='https://example.com/?mark', b" && { pass=$((pass+1)); echo "  ok   bookmark saved to disk"; } || { fail=$((fail+1)); echo "  FAIL bookmark saved to disk"; }
+$D cmd toggle-bookmark >/dev/null; settle 0.4
+check "toggling again removes it" "'★' not in s['status']['info']"
+$D cmd clear-history >/dev/null; settle 0.3
+$D cmd new-tab >/dev/null; settle 0.3; $D type "example" >/dev/null; settle 0.4
+check "clear history empties suggestions" "len(s['palette']['items'])==1"
+$D key esc >/dev/null; settle 0.2
+
 echo "sidebar (vertical tabs)"
 $D cmd toggle-vertical-tabs >/dev/null; settle 0.8
 check "tabs move to a left sidebar" "s['layout']['vertical_tabs'] and s['layout']['sidebar_visible'] and not s['layout']['tabbar_visible'] and s['layout']['content'][0] > 200"
