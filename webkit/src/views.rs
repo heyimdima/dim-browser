@@ -24,6 +24,10 @@ pub enum Role {
     Row,
     /// An extension's toolbar button (index into the loaded extensions).
     ExtAction,
+    /// Thin strip at the window's left edge that reveals a hidden sidebar.
+    SideEdge,
+    /// Backdrop of the sidebar while it floats over the page.
+    SidePeek,
 }
 
 pub struct ViewIvars {

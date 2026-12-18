@@ -176,6 +176,10 @@ pub struct App {
     side_new_icon: Retained<NSImageView>,
     side_new_text: Retained<NSTextField>,
     side_rule: Retained<NSView>,
+    side_edge: Retained<DimView>,
+    side_peek: Retained<DimView>,
+    /// The hidden sidebar is floating over the page (mouse at the edge).
+    peeking: bool,
     /// Which container the tab pills currently sit in.
     pills_vertical: Option<bool>,
     rules: Option<Retained<WKContentRuleList>>,
@@ -375,7 +379,6 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     sidebar.setHidden(true);
     let strip = DimView::new(mtm, Role::None, 0);
     sidebar.setDocumentView(Some(&strip));
-    root.addSubview(&sidebar);
     let side_new = DimView::new(mtm, Role::NewTab, 0);
     set_radius(&side_new, 7.0);
     let side_new_icon = symbol(mtm, "plus", 11.0, &rgb(MUTED, 1.0));
@@ -385,7 +388,6 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     strip.addSubview(&side_new);
     let side_rule = NSView::new(mtm);
     set_bg(&side_rule, &white(0.06));
-    root.addSubview(&side_rule);
 
     let content = NSView::new(mtm);
     set_bg(&content, &rgb(BG, 1.0));
@@ -394,6 +396,26 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     set_bg(&progress, &rgb(ACCENT, 1.0));
     progress.setHidden(true);
     root.addSubview(&progress);
+    // The sidebar sits above the page so it can float over it when hidden.
+    let side_edge = DimView::new(mtm, Role::SideEdge, 0);
+    side_edge.setHidden(true);
+    root.addSubview(&side_edge);
+    let side_peek = DimView::new(mtm, Role::SidePeek, 0);
+    side_peek.setHidden(true);
+    let peek_fx = NSVisualEffectView::new(mtm);
+    peek_fx.setMaterial(NSVisualEffectMaterial::HUDWindow);
+    peek_fx.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
+    peek_fx.setState(NSVisualEffectState::Active);
+    peek_fx.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+    side_peek.addSubview(&peek_fx);
+    // Dark tint so tab titles stay readable over a bright page.
+    let peek_tint = NSView::new(mtm);
+    set_bg(&peek_tint, &rgb(BG, 0.78));
+    peek_tint.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+    side_peek.addSubview(&peek_tint);
+    root.addSubview(&side_peek);
+    root.addSubview(&sidebar);
+    root.addSubview(&side_rule);
 
     let status = DimView::new(mtm, Role::None, 0);
     root.addSubview(&status);
@@ -436,6 +458,9 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         side_new_icon,
         side_new_text,
         side_rule,
+        side_edge,
+        side_peek,
+        peeking: false,
         pills_vertical: None,
         rules: None,
         ext_controller: unsafe { WKWebExtensionController::new(mtm) },
@@ -991,7 +1016,7 @@ impl App {
                 self.palette.selected = arg as usize;
                 self.palette_key(Key::Enter(false));
             }
-            Role::None => {}
+            Role::None | Role::SideEdge | Role::SidePeek => {}
         }
     }
 
@@ -1014,6 +1039,14 @@ impl App {
             Role::Back => set_bg(&self.back.0, &white(if inside { 0.08 } else { 0.0 })),
             Role::Forward => set_bg(&self.forward.0, &white(if inside { 0.08 } else { 0.0 })),
             Role::Reload => set_bg(&self.reload.0, &white(if inside { 0.08 } else { 0.0 })),
+            Role::SideEdge if inside => {
+                self.peeking = true;
+                self.layout();
+            }
+            Role::SidePeek if !inside && self.peeking => {
+                self.peeking = false;
+                self.layout();
+            }
             Role::ExtAction => {
                 if let Some(b) = self.ext_buttons.get(arg as usize) {
                     set_bg(&b.0, &white(if inside { 0.10 } else { 0.0 }));
@@ -1521,6 +1554,7 @@ impl App {
                 self.layout();
             }
             Command::ToggleSidebar => {
+                self.peeking = false;
                 if self.config.vertical_tabs {
                     self.config.sidebar_visible = !self.config.sidebar_visible;
                 } else {
@@ -1705,17 +1739,26 @@ impl App {
         self.title.setHidden(fullscreen);
         place(&self.title, 90.0, top / 2.0, w - 180.0);
         let vertical = self.config.vertical_tabs;
-        let side_w = if vertical && self.config.sidebar_visible { (self.config.sidebar_width as f64).clamp(140.0, 420.0).min(w * 0.5) } else { 0.0 };
+        // The sidebar is either docked (the page makes room) or, when
+        // hidden, floats over the page while the mouse is at the left edge.
+        let panel_w = (self.config.sidebar_width as f64).clamp(140.0, 420.0).min(w * 0.5);
+        let docked = vertical && self.config.sidebar_visible;
+        let floating = vertical && !docked && self.peeking;
+        let side_w = if docked { panel_w } else { 0.0 };
         let tab_h = if vertical { 0.0 } else { TAB_H };
         self.tabbar.setHidden(vertical);
         self.tabbar.setFrame(rect(0.0, top, w, TAB_H));
         let content_y = top + tab_h;
         let content_h = h - content_y - STATUS_H;
         self.content.setFrame(rect(side_w, content_y, w - side_w, content_h));
-        self.sidebar.setHidden(side_w == 0.0);
-        self.sidebar.setFrame(rect(0.0, content_y, side_w, content_h));
-        self.side_rule.setHidden(side_w == 0.0);
-        self.side_rule.setFrame(rect(side_w - 1.0, content_y, 1.0, content_h));
+        self.sidebar.setHidden(!docked && !floating);
+        self.sidebar.setFrame(rect(0.0, content_y, panel_w, content_h));
+        self.side_rule.setHidden(!docked && !floating);
+        self.side_rule.setFrame(rect(panel_w - 1.0, content_y, 1.0, content_h));
+        self.side_peek.setHidden(!floating);
+        self.side_peek.setFrame(rect(0.0, content_y, panel_w, content_h));
+        self.side_edge.setHidden(!vertical || docked || floating);
+        self.side_edge.setFrame(rect(0.0, content_y, 5.0, content_h));
         if self.pills_vertical != Some(vertical) {
             self.pills_vertical = Some(vertical);
             for tab in &self.tabs {
@@ -1735,7 +1778,7 @@ impl App {
         let n = self.tabs.len().max(1) as f64;
         let avail = w - 16.0 - 32.0;
         let (pill_w, ph) = if vertical {
-            ((side_w - 16.0).max(40.0), SIDE_ROW_H)
+            ((panel_w - 16.0).max(40.0), SIDE_ROW_H)
         } else {
             (((avail - (n - 1.0) * 4.0) / n).clamp(36.0, TAB_MAX_W).floor(), PILL_H)
         };
@@ -1764,7 +1807,7 @@ impl App {
             self.side_new.setFrame(rect(8.0, 8.0, pill_w, SIDE_ROW_H));
             self.side_new_icon.setFrame(rect(8.0, (SIDE_ROW_H - 16.0) / 2.0, 16.0, 16.0));
             place(&self.side_new_text, 30.0, SIDE_ROW_H / 2.0, pill_w - 40.0);
-            self.strip.setFrame(rect(0.0, 0.0, side_w, (row_y + 8.0).max(content_h)));
+            self.strip.setFrame(rect(0.0, 0.0, panel_w, (row_y + 8.0).max(content_h)));
         }
 
         // Status line.
@@ -2006,6 +2049,14 @@ impl App {
                     None => r#"{"ok":false,"error":"unknown target"}"#.into(),
                 }
             }
+            "peek" | "unpeek" => {
+                if verb == "peek" {
+                    self.hover(Role::SideEdge, 0, true);
+                } else {
+                    self.hover(Role::SidePeek, 0, false);
+                }
+                ok
+            }
             "hover" | "unhover" => {
                 let index: usize = rest.parse().unwrap_or(0);
                 match self.tabs.get(index).map(|t| t.id) {
@@ -2073,7 +2124,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"extensions":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"layout":{{"vertical":{},"sidebar":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"extensions":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.palette.open,
             self.palette.mode,
@@ -2088,6 +2139,7 @@ impl App {
             self.full_building,
             self.config.vertical_tabs,
             !self.sidebar.isHidden(),
+            !self.side_peek.isHidden(),
             self.content.frame().origin.x,
             serde_json::to_string(&self.downloads).unwrap_or_else(|_| "[]".into()),
             json(&self.title.stringValue().to_string()),
