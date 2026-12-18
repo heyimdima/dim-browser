@@ -240,6 +240,10 @@ pub fn dispatch(ev: Event) {
     if DRAINING.get() {
         return;
     }
+    drain();
+}
+
+fn drain() {
     DRAINING.set(true);
     while let Some(ev) = QUEUE.with(|q| q.borrow_mut().pop_front()) {
         APP.with(|a| {
@@ -249,6 +253,21 @@ pub fn dispatch(ev: Event) {
         });
     }
     DRAINING.set(false);
+}
+
+/// Run `f` on the app state from a callback that must answer right away
+/// (WebKit asking for a new tab). Events raised meanwhile are queued and
+/// handled afterwards, exactly as inside `dispatch`. `None` if a handler
+/// is already running.
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    if DRAINING.get() {
+        return None;
+    }
+    DRAINING.set(true);
+    let out = APP.with(|a| a.borrow_mut().as_mut().map(f));
+    DRAINING.set(false);
+    drain();
+    out
 }
 
 fn now() -> u64 {
@@ -586,35 +605,33 @@ fn build_palette(mtm: MainThreadMarker, root: &DimView, handler: &Handler) -> Pa
 
 /// A page opened by `window.open` / target=_blank must use WebKit's config.
 pub fn popup_tab(config: &WKWebViewConfiguration) -> Option<Retained<WKWebView>> {
-    APP.with(|a| {
-        let mut guard = a.try_borrow_mut().ok()?;
-        let app = guard.as_mut()?;
+    with_app(|app| {
         let i = app.insert_tab(Some(config));
         app.activate(i);
         app.layout();
-        Some(app.tabs[i].web.clone())
+        app.tabs[i].web.clone()
     })
 }
 
 /// `tabs.create()` from an extension. `None` while a handler is running.
-pub fn extension_tab(url: Option<String>, active: bool) -> Option<Retained<objc2::runtime::ProtocolObject<dyn WKWebExtensionTab>>> {
-    APP.with(|a| {
-        let mut guard = a.try_borrow_mut().ok()?;
-        let app = guard.as_mut()?;
-        let i = app.add_tab(url.as_deref(), None, !active);
+pub fn extension_tab(url: Option<String>, active: bool, config: Option<Retained<WKWebViewConfiguration>>) -> Option<Retained<objc2::runtime::ProtocolObject<dyn WKWebExtensionTab>>> {
+    with_app(|app| {
+        let i = app.insert_tab(config.as_deref());
+        if let Some(url) = &url {
+            app.load(i, url);
+        }
+        if active {
+            app.activate(i);
+        }
         app.layout();
-        Some(ExtTab::proto(&app.tabs[i].ext))
+        ExtTab::proto(&app.tabs[i].ext)
     })
 }
 
 pub fn shutdown() {
-    APP.with(|a| {
-        if let Ok(mut guard) = a.try_borrow_mut() {
-            if let Some(app) = guard.as_mut() {
-                app.save_session();
-                app.history.save();
-            }
-        }
+    with_app(|app| {
+        app.save_session();
+        app.history.save();
     });
     control::remove_socket();
 }

@@ -217,10 +217,13 @@ define_class!(
 
         // tabs.create() from an extension.
         #[unsafe(method(webExtensionController:openNewTabUsingConfiguration:forExtensionContext:completionHandler:))]
-        fn ext_new_tab(&self, _c: &WKWebExtensionController, config: &WKWebExtensionTabConfiguration, _ctx: &WKWebExtensionContext, done: &DynBlock<dyn Fn(*mut ProtocolObject<dyn WKWebExtensionTab>, *mut NSError)>) {
+        fn ext_new_tab(&self, _c: &WKWebExtensionController, config: &WKWebExtensionTabConfiguration, ctx: &WKWebExtensionContext, done: &DynBlock<dyn Fn(*mut ProtocolObject<dyn WKWebExtensionTab>, *mut NSError)>) {
             let url = unsafe { config.url() }.and_then(|u| u.absoluteString()).map(|s| s.to_string());
             let active = unsafe { config.shouldBeActive() };
-            match app::extension_tab(url, active) {
+            // The extension's own pages only load in a web view it configured.
+            let own = url.as_deref().map(|u| u.starts_with("webkit-extension:")).unwrap_or(false);
+            let page_config = if own { unsafe { ctx.webViewConfiguration() } } else { None };
+            match app::extension_tab(url, active, page_config) {
                 Some(tab) => done.call((Retained::as_ptr(&tab) as *mut _, std::ptr::null_mut())),
                 None => done.call((std::ptr::null_mut(), std::ptr::null_mut())),
             }
