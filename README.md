@@ -288,6 +288,11 @@ icons are cached in memory per site.
 
 - Google may refuse to sign you in from embedded Chromium ("This browser may
   not be secure"). Searching works normally.
+- **Video:** the stock CEF engine build has no H.264, AAC or HEVC decoders
+  and no Widevine DRM. YouTube (VP9/AV1) plays; X/Twitter, Reddit,
+  Instagram, Twitch, most `.mp4` files and Netflix-style streaming do not.
+  H.264/AAC needs a CEF build compiled with `proprietary_codecs=true
+  ffmpeg_branding=Chrome`; Widevine needs a license from Google.
 - Not done yet:
   - a password manager and form autofill
   - Safe Browsing (phishing and malware warnings)
