@@ -194,6 +194,39 @@ define_class!(
         }
     }
 
+    unsafe impl WKWebExtensionControllerDelegate for Handler {
+        #[unsafe(method_id(webExtensionController:openWindowsForExtensionContext:))]
+        fn ext_windows(&self, _c: &WKWebExtensionController, _ctx: &WKWebExtensionContext) -> Retained<NSArray<ProtocolObject<dyn WKWebExtensionWindow>>> {
+            let windows: Vec<_> = crate::ext::window().iter().map(crate::ext::ExtWindow::proto).collect();
+            NSArray::from_retained_slice(&windows)
+        }
+
+        #[unsafe(method_id(webExtensionController:focusedWindowForExtensionContext:))]
+        fn ext_focused(&self, _c: &WKWebExtensionController, _ctx: &WKWebExtensionContext) -> Option<Retained<ProtocolObject<dyn WKWebExtensionWindow>>> {
+            crate::ext::window().as_ref().map(crate::ext::ExtWindow::proto)
+        }
+
+        // An extension's toolbar button was clicked and it has a popup.
+        #[unsafe(method(webExtensionController:presentPopupForAction:forExtensionContext:completionHandler:))]
+        fn ext_popup(&self, _c: &WKWebExtensionController, action: &WKWebExtensionAction, ctx: &WKWebExtensionContext, done: &DynBlock<dyn Fn(*mut NSError)>) {
+            if let (Some(action), Some(ctx)) = (unsafe { Retained::retain(action as *const _ as *mut WKWebExtensionAction) }, unsafe { Retained::retain(ctx as *const _ as *mut WKWebExtensionContext) }) {
+                dispatch(Event::ExtPopup(action, ctx));
+            }
+            done.call((std::ptr::null_mut(),));
+        }
+
+        // tabs.create() from an extension.
+        #[unsafe(method(webExtensionController:openNewTabUsingConfiguration:forExtensionContext:completionHandler:))]
+        fn ext_new_tab(&self, _c: &WKWebExtensionController, config: &WKWebExtensionTabConfiguration, _ctx: &WKWebExtensionContext, done: &DynBlock<dyn Fn(*mut ProtocolObject<dyn WKWebExtensionTab>, *mut NSError)>) {
+            let url = unsafe { config.url() }.and_then(|u| u.absoluteString()).map(|s| s.to_string());
+            let active = unsafe { config.shouldBeActive() };
+            match app::extension_tab(url, active) {
+                Some(tab) => done.call((Retained::as_ptr(&tab) as *mut _, std::ptr::null_mut())),
+                None => done.call((std::ptr::null_mut(), std::ptr::null_mut())),
+            }
+        }
+    }
+
     unsafe impl WKDownloadDelegate for Handler {
         #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
         fn download_destination(&self, download: &WKDownload, _response: &NSURLResponse, name: &NSString, done: &DynBlock<dyn Fn(*mut NSURL)>) {

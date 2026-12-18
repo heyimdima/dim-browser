@@ -33,3 +33,9 @@ panic = "abort"
 # Standalone on purpose: not part of the Chromium build, so it never
 # downloads or links CEF.
 [workspace]
+
+# WebKit hands back proxy objects (e.g. WKNSError) that answer messages by
+# forwarding. objc2's debug-only method lookup rejects those, so debug
+# builds behave like release here.
+[profile.dev.package.objc2]
+debug-assertions = false

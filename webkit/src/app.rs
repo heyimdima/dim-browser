@@ -6,7 +6,8 @@ use crate::handler::Handler;
 use crate::palette::{self, Item, Sources, TabInfo};
 use crate::store::{self, Bookmarks, Config, History, Session};
 use crate::views::*;
-use crate::{blocker, control, menu, omnibox};
+use crate::ext::{ExtTab, ExtWindow};
+use crate::{blocker, control, ext, menu, omnibox};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -76,6 +77,12 @@ pub enum Event {
     /// The compiled block list is ready (None: compile failed).
     Rules(Option<Retained<WKContentRuleList>>),
     Blocked(usize),
+    /// An extension asked to show or close a tab (tab id).
+    ExtActivate(u32),
+    ExtClose(u32),
+    ExtPopup(Retained<WKWebExtensionAction>, Retained<WKWebExtensionContext>),
+    /// A web extension finished parsing: (folder name, extension or error).
+    Extension(String, Result<Retained<WKWebExtension>, String>),
     /// The background conversion of the full filter lists finished.
     FullBuilt(Option<Vec<blocker::Chunk>>),
     /// One full-list chunk came back from WebKit (found or compiled).
@@ -127,6 +134,8 @@ struct Tab {
     zoom: f64,
     /// Requests the blocker stopped on the current page.
     blocked: u32,
+    /// This tab as extensions see it.
+    ext: Retained<ExtTab>,
     view: TabView,
 }
 
@@ -170,6 +179,11 @@ pub struct App {
     /// Which container the tab pills currently sit in.
     pills_vertical: Option<bool>,
     rules: Option<Retained<WKContentRuleList>>,
+    /// Runs web extensions (same format Safari uses) in every tab.
+    ext_controller: Retained<WKWebExtensionController>,
+    extensions: Vec<(String, Retained<WKWebExtensionContext>)>,
+    /// One status-line button per extension, same order.
+    ext_buttons: Vec<(Retained<DimView>, Retained<NSImageView>)>,
     /// The full filter lists; used instead of `rules` once present.
     full: Vec<Retained<WKContentRuleList>>,
     /// Chunks still on their way: (id, list), and how many we wait for.
@@ -405,6 +419,9 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         side_rule,
         pills_vertical: None,
         rules: None,
+        ext_controller: unsafe { WKWebExtensionController::new(mtm) },
+        extensions: Vec::new(),
+        ext_buttons: Vec::new(),
         full: Vec::new(),
         full_pending: Vec::new(),
         full_expected: 0,
@@ -442,7 +459,16 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         data_dir,
     };
 
+    // Extensions see one window; tell WebKit about it before any tab exists.
+    let ext_window = ExtWindow::new(mtm, &app_state.window, app_state.ephemeral);
+    ext::set_window(&ext_window);
+    unsafe {
+        app_state.ext_controller.setDelegate(Some(ProtocolObject::from_ref(&*app_state.handler)));
+        app_state.ext_controller.didOpenWindow(&ExtWindow::proto(&ext_window));
+        app_state.ext_controller.didFocusWindow(Some(&ExtWindow::proto(&ext_window)));
+    }
     app_state.load_rules();
+    app_state.load_extensions();
     app_state.load_full_rules();
 
     // Show the window first: creating the first web view is the slowest
@@ -570,6 +596,17 @@ pub fn popup_tab(config: &WKWebViewConfiguration) -> Option<Retained<WKWebView>>
     })
 }
 
+/// `tabs.create()` from an extension. `None` while a handler is running.
+pub fn extension_tab(url: Option<String>, active: bool) -> Option<Retained<objc2::runtime::ProtocolObject<dyn WKWebExtensionTab>>> {
+    APP.with(|a| {
+        let mut guard = a.try_borrow_mut().ok()?;
+        let app = guard.as_mut()?;
+        let i = app.add_tab(url.as_deref(), None, !active);
+        app.layout();
+        Some(ExtTab::proto(&app.tabs[i].ext))
+    })
+}
+
 pub fn shutdown() {
     APP.with(|a| {
         if let Ok(mut guard) = a.try_borrow_mut() {
@@ -592,6 +629,7 @@ impl App {
             if self.ephemeral {
                 config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(self.mtm));
             }
+            config.setWebExtensionController(Some(&self.ext_controller));
             let controller = config.userContentController();
             for list in self.active_rules() {
                 controller.addContentRuleList(&list);
@@ -659,8 +697,10 @@ impl App {
             self.tabbar.addSubview(&pill);
         }
 
+        let ext_tab = ExtTab::new(mtm, id, &web);
         self.tabs.push(Tab {
             id,
+            ext: ext_tab.clone(),
             web,
             title: String::new(),
             url: String::new(),
@@ -675,6 +715,8 @@ impl App {
             blocked: 0,
             view: TabView { pill, icon, title, hint, close, close_icon },
         });
+        self.sync_ext();
+        unsafe { self.ext_controller.didOpenTab(&ExtTab::proto(&ext_tab)) };
         self.tabs.len() - 1
     }
 
@@ -715,7 +757,10 @@ impl App {
                 old.web.removeFromSuperview();
             }
         }
+        let previous = self.tabs.get(self.active).filter(|_| self.active != i).map(|t| ExtTab::proto(&t.ext));
         self.active = i;
+        self.sync_ext();
+        unsafe { self.ext_controller.didActivateTab_previousActiveTab(&ExtTab::proto(&self.tabs[i].ext), previous.as_deref()) };
         if let Some(url) = self.tabs[i].pending.take() {
             self.load(i, &url);
         }
@@ -747,6 +792,8 @@ impl App {
         }
         tab.web.removeFromSuperview();
         tab.view.pill.removeFromSuperview();
+        self.sync_ext();
+        unsafe { self.ext_controller.didCloseTab_windowIsClosing(&ExtTab::proto(&tab.ext), self.tabs.is_empty()) };
         if self.hover_tab == Some(tab.id) {
             self.hover_tab = None;
         }
@@ -760,6 +807,13 @@ impl App {
         self.active = usize::MAX;
         self.activate(next);
         self.layout();
+    }
+
+    /// Keep the extension-facing window in step with the tab list.
+    fn sync_ext(&self) {
+        if let Some(w) = ext::window() {
+            w.sync(self.tabs.iter().map(|t| t.ext.clone()).collect(), self.active.min(self.tabs.len().saturating_sub(1)));
+        }
     }
 
     fn index_of(&self, id: u32) -> Option<usize> {
@@ -791,6 +845,31 @@ impl App {
             }
             Event::FullBuilt(chunks) => self.full_built(chunks),
             Event::FullRule { id, list, rules, fresh } => self.full_rule(id, list, rules, fresh),
+            Event::Extension(name, result) => self.extension_parsed(name, result),
+            Event::ExtActivate(id) => {
+                if let Some(i) = self.index_of(id) {
+                    self.activate(i);
+                }
+            }
+            Event::ExtPopup(action, ctx) => {
+                let index = self.extensions.iter().position(|e| Retained::as_ptr(&e.1) == Retained::as_ptr(&ctx));
+                if let (Some(i), Some(popover)) = (index, unsafe { action.popupPopover() }) {
+                    let button = &self.ext_buttons[i].0;
+                    if let (true, Some(web)) = (self.test, unsafe { action.popupWebView() }) {
+                        unsafe {
+                            if web.respondsToSelector(sel!(_setWindowOcclusionDetectionEnabled:)) {
+                                let _: () = msg_send![&*web, _setWindowOcclusionDetectionEnabled: false];
+                            }
+                        }
+                    }
+                    popover.showRelativeToRect_ofView_preferredEdge(button.bounds(), button, NSRectEdge::MinY);
+                }
+            }
+            Event::ExtClose(id) => {
+                if let Some(i) = self.index_of(id) {
+                    self.close_tab(i);
+                }
+            }
             Event::Blocked(ptr) => {
                 if let Some(i) = self.index_of_web(ptr) {
                     self.tabs[i].blocked += 1;
@@ -885,6 +964,12 @@ impl App {
             Role::Address => self.run(Command::Palette(PaletteMode::Navigate)),
             Role::PaletteHint => self.run(Command::Palette(PaletteMode::All)),
             Role::Scrim => self.close_palette(),
+            Role::ExtAction => {
+                if let Some((_, ctx)) = self.extensions.get(arg as usize) {
+                    let tab = self.tabs.get(self.active).map(|t| ExtTab::proto(&t.ext));
+                    unsafe { ctx.performActionForTab(tab.as_deref()) };
+                }
+            }
             Role::Row => {
                 self.palette.selected = arg as usize;
                 self.palette_key(Key::Enter(false));
@@ -912,6 +997,11 @@ impl App {
             Role::Back => set_bg(&self.back.0, &white(if inside { 0.08 } else { 0.0 })),
             Role::Forward => set_bg(&self.forward.0, &white(if inside { 0.08 } else { 0.0 })),
             Role::Reload => set_bg(&self.reload.0, &white(if inside { 0.08 } else { 0.0 })),
+            Role::ExtAction => {
+                if let Some(b) = self.ext_buttons.get(arg as usize) {
+                    set_bg(&b.0, &white(if inside { 0.10 } else { 0.0 }));
+                }
+            }
             Role::Address => set_bg(&self.address, &white(if inside { 0.05 } else { 0.0 })),
             Role::PaletteHint => set_bg(&self.hint, &white(if inside { 0.12 } else { 0.06 })),
             Role::Row => {
@@ -959,6 +1049,12 @@ impl App {
                 let (u, t) = (tab.url.clone(), tab.title.clone());
                 self.history.set_title(&u, &t);
             }
+        }
+        unsafe {
+            self.ext_controller.didChangeTabProperties_forTab(
+                WKWebExtensionTabChangedProperties::Title | WKWebExtensionTabChangedProperties::URL | WKWebExtensionTabChangedProperties::Loading,
+                &ExtTab::proto(&self.tabs[i].ext),
+            );
         }
         self.paint_tabs();
         if i == self.active {
@@ -1008,6 +1104,109 @@ impl App {
         self.tabs[i].url = shown;
         unsafe { self.tabs[i].web.loadHTMLString_baseURL(&ns(&html), None) };
         self.refresh();
+    }
+
+    // ---- extensions -------------------------------------------------------
+
+    /// Load every unpacked extension in `<data>/extensions/<name>/`, and
+    /// each Safari extension the user listed in `extensions/safari.txt`
+    /// (one path to an installed `.appex` per line).
+    fn load_extensions(&mut self) {
+        let dir = self.data_dir.join("extensions");
+        for line in std::fs::read_to_string(dir.join("safari.txt")).unwrap_or_default().lines() {
+            let path = line.trim();
+            if path.is_empty() || path.starts_with('#') {
+                continue;
+            }
+            let Some(bundle) = NSBundle::bundleWithPath(&ns(path)) else {
+                eprintln!("dimw: not a bundle: {path}");
+                continue;
+            };
+            let name = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let block = RcBlock::new(move |ext: *mut WKWebExtension, err: *mut NSError| {
+                let result = match unsafe { Retained::retain(ext) } {
+                    Some(ext) => Ok(ext),
+                    None => Err(unsafe { err.as_ref() }.map(|e| e.localizedDescription().to_string()).unwrap_or_default()),
+                };
+                dispatch(Event::Extension(name.clone(), result));
+            });
+            unsafe { WKWebExtension::extensionWithAppExtensionBundle_completionHandler(&bundle, &block, self.mtm) };
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.join("manifest.json").is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let url = NSURL::fileURLWithPath_isDirectory(&ns(&path.to_string_lossy()), true);
+            let block = RcBlock::new(move |ext: *mut WKWebExtension, err: *mut NSError| {
+                let result = match unsafe { Retained::retain(ext) } {
+                    Some(ext) => Ok(ext),
+                    None => Err(unsafe { err.as_ref() }.map(|e| e.localizedDescription().to_string()).unwrap_or_default()),
+                };
+                dispatch(Event::Extension(name.clone(), result));
+            });
+            unsafe { WKWebExtension::extensionWithResourceBaseURL_completionHandler(&url, &block, self.mtm) };
+        }
+    }
+
+    fn extension_parsed(&mut self, name: String, result: Result<Retained<WKWebExtension>, String>) {
+        let ext = match result {
+            Ok(ext) => ext,
+            Err(e) => {
+                eprintln!("dimw: extension {name} did not load: {e}");
+                self.set_notice(&format!("extension {name} failed to load"));
+                return;
+            }
+        };
+        unsafe {
+            let ctx = WKWebExtensionContext::contextForExtension(&ext);
+            // A stable id keeps the extension's storage across launches.
+            ctx.setUniqueIdentifier(&ns(&format!("dim-{name}")));
+            ctx.setInspectable(true);
+            // A throwaway profile counts as private browsing to WebKit.
+            ctx.setHasAccessToPrivateData(self.ephemeral);
+            // Putting an extension in the folder is the user's consent:
+            // grant what its manifest asks for.
+            for p in ext.requestedPermissions().iter() {
+                ctx.setPermissionStatus_forPermission(WKWebExtensionContextPermissionStatus::GrantedExplicitly, &p);
+            }
+            for m in ext.allRequestedMatchPatterns().iter() {
+                ctx.setPermissionStatus_forMatchPattern(WKWebExtensionContextPermissionStatus::GrantedExplicitly, &m);
+            }
+            if let Err(e) = self.ext_controller.loadExtensionContext_error(&ctx) {
+                eprintln!("dimw: extension {name} did not start: {}", e.localizedDescription());
+                return;
+            }
+            for e in ctx.errors().iter() {
+                eprintln!("dimw: extension {name}: {}", e.localizedDescription());
+            }
+            if ext.hasBackgroundContent() {
+                let label = name.clone();
+                let block = RcBlock::new(move |err: *mut NSError| {
+                    if let Some(e) = err.as_ref() {
+                        eprintln!("dimw: extension {label} background: {}", e.localizedDescription());
+                    }
+                });
+                ctx.loadBackgroundContentWithCompletionHandler(&block);
+            }
+            let shown = ext.displayName().map(|s| s.to_string()).unwrap_or(name);
+            // Its button in the status line.
+            let size = NSSize::new(16.0, 16.0);
+            let icon = ext.actionIconForSize(size).or_else(|| ext.iconForSize(size)).or_else(|| symbol_image("puzzlepiece.extension", 12.0));
+            let button = DimView::new(self.mtm, Role::ExtAction, self.extensions.len() as u32);
+            set_radius(&button, 6.0);
+            let view = NSImageView::new(self.mtm);
+            view.setImage(icon.as_deref());
+            view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+            button.addSubview(&view);
+            button.setToolTip(Some(&ns(&shown)));
+            self.status.addSubview(&button);
+            self.ext_buttons.push((button, view));
+            self.extensions.push((shown, ctx));
+        }
+        self.layout();
     }
 
     // ---- content blocking -------------------------------------------------
@@ -1560,8 +1759,13 @@ impl App {
             b.1.setFrame(rect(0.0, 0.0, 26.0, 22.0));
             bx += 28.0;
         }
-        let right = 8.0 + 34.0;
+        let mut right = 8.0 + 34.0;
         self.hint.setFrame(rect(w - right, by, 34.0, 22.0));
+        for b in self.ext_buttons.iter().rev() {
+            right += 28.0;
+            b.0.setFrame(rect(w - right, by, 26.0, 22.0));
+            b.1.setFrame(rect(5.0, 3.0, 16.0, 16.0));
+        }
         place(&self.hint_text, 0.0, 11.0, 34.0);
         let info_w = 230.0_f64.min((w - bx - right) * 0.4);
         place(&self.info, w - right - 10.0 - info_w, cy, info_w);
@@ -1569,6 +1773,7 @@ impl App {
         self.address.setFrame(rect(bx + 4.0, by, addr_w, 22.0));
         place(&self.address_text, 8.0, 11.0, addr_w - 16.0);
 
+        self.sync_ext();
         self.layout_palette();
         self.refresh();
     }
@@ -1771,10 +1976,11 @@ impl App {
                     "forward" => Some(Role::Forward),
                     "reload" => Some(Role::Reload),
                     "address" => Some(Role::Address),
+                    "ext" => Some(Role::ExtAction),
                     _ => None,
                 };
                 let index: usize = rest.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-                let id = self.tabs.get(index).map(|t| t.id).unwrap_or(0);
+                let id = if role == Some(Role::ExtAction) { index as u32 } else { self.tabs.get(index).map(|t| t.id).unwrap_or(0) };
                 match role {
                     Some(r) => {
                         self.click(r, id);
@@ -1850,7 +2056,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"blocker":{{"on":{},"full_lists":{},"building":{}}},"layout":{{"vertical":{},"sidebar":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"extensions":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"layout":{{"vertical":{},"sidebar":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.palette.open,
             self.palette.mode,
@@ -1859,6 +2065,7 @@ impl App {
             items.join(","),
             json(&self.address_text.stringValue().to_string()),
             json(&self.info.stringValue().to_string()),
+            serde_json::to_string(&self.extensions.iter().map(|e| e.0.clone()).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
             self.config.block_trackers,
             self.full.len(),
             self.full_building,

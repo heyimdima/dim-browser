@@ -16,6 +16,7 @@ mod store;
 mod app;
 mod blocker;
 mod control;
+mod ext;
 mod handler;
 mod menu;
 mod views;

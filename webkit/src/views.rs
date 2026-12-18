@@ -22,6 +22,8 @@ pub enum Role {
     PaletteHint,
     Scrim,
     Row,
+    /// An extension's toolbar button (index into the loaded extensions).
+    ExtAction,
 }
 
 pub struct ViewIvars {
