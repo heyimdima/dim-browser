@@ -2067,13 +2067,14 @@ impl App {
         self.side_edge.setFrame(rect(0.0, content_y, 5.0, content_h));
         if self.pills_vertical != Some(vertical) {
             self.pills_vertical = Some(vertical);
+            let parent: &NSView = if vertical { &self.strip } else { &self.tabbar };
             for tab in &self.tabs {
-                if vertical {
-                    self.strip.addSubview(&tab.view.pill);
-                } else {
-                    self.tabbar.addSubview(&tab.view.pill);
-                }
+                parent.addSubview(&tab.view.pill);
             }
+            for fv in &self.folder_views {
+                parent.addSubview(&fv.row);
+            }
+            parent.addSubview(&self.folder_rule);
         }
         if let Some(tab) = self.tabs.get(self.active) {
             tab.web.setFrame(self.content.bounds());
@@ -2081,9 +2082,12 @@ impl App {
         self.status.setFrame(rect(0.0, h - STATUS_H, w, STATUS_H));
 
         // Tabs.
-        let order = self.display_order(!vertical);
+        let order = self.display_order(false);
         let n = order.len().max(1) as f64;
-        let avail = w - 16.0 - 32.0;
+        // In the top bar, folder chips take their room before the tabs.
+        let chip_w = |fv: &FolderView| (30.0 + fv.name.fittingSize().width.ceil() + 8.0).min(160.0);
+        let chips: f64 = self.folders.iter().zip(&self.folder_views).filter(|(f, _)| f.space == self.space).map(|(_, fv)| chip_w(fv) + 4.0).sum();
+        let avail = w - 16.0 - 32.0 - if chips > 0.0 { chips + 9.0 } else { 0.0 };
         let (pill_w, ph) = if vertical {
             ((panel_w - 16.0).max(40.0), SIDE_ROW_H)
         } else {
@@ -2141,8 +2145,35 @@ impl App {
             self.folder_add_icon.setFrame(rect(0.0, 0.0, 24.0, 22.0));
             self.strip.setFrame(rect(0.0, 0.0, panel_w, (row_y + 8.0).max(content_h)));
         } else {
-            self.folder_rule.setHidden(true);
-            for &t in &order {
+            // Top bar: [folder chip][its tabs]… | loose tabs.
+            for (fi, f) in self.folders.iter().enumerate() {
+                if f.space != self.space {
+                    continue;
+                }
+                if let Some(fv) = self.folder_views.get(fi) {
+                    let fw = chip_w(fv);
+                    fv.row.setHidden(false);
+                    fv.row.setFrame(rect(x, y, fw, PILL_H));
+                    fv.chevron.setImage(symbol_image(if f.open { "chevron.down" } else { "chevron.right" }, 8.5).as_deref());
+                    fv.chevron.setFrame(rect(6.0, (PILL_H - 16.0) / 2.0, 16.0, 16.0));
+                    place(&fv.name, 24.0, PILL_H / 2.0, fw - 30.0);
+                    self.rows.push((x, fw + 4.0, RowTarget::Folder(f.id)));
+                    x += fw + 4.0;
+                }
+                if f.open {
+                    for &t in order.iter().filter(|&&t| self.tabs[t].folder == Some(f.id)) {
+                        place_pill(&self.tabs[t].view, x, y, pill_w, ph, &hint(t));
+                        self.rows.push((x, pill_w + 4.0, RowTarget::Tab(self.tabs[t].id)));
+                        x += pill_w + 4.0;
+                    }
+                }
+            }
+            self.folder_rule.setHidden(chips == 0.0);
+            if chips > 0.0 {
+                self.folder_rule.setFrame(rect(x + 2.0, y + 6.0, 1.0, PILL_H - 12.0));
+                x += 9.0;
+            }
+            for &t in order.iter().filter(|&&t| self.tabs[t].folder.is_none()) {
                 place_pill(&self.tabs[t].view, x, y, pill_w, ph, &hint(t));
                 self.rows.push((x, pill_w + 4.0, RowTarget::Tab(self.tabs[t].id)));
                 x += pill_w + 4.0;
@@ -2331,7 +2362,7 @@ impl App {
 
     /// Indices of the tabs in the current space, in order.
     fn visible(&self) -> Vec<usize> {
-        self.display_order(!self.config.vertical_tabs)
+        self.display_order(false)
     }
 
     /// Tabs of the current space in the order they are shown: folder by
@@ -2363,6 +2394,8 @@ impl App {
             self.strip.addSubview(&row);
             self.folder_views.push(FolderView { row, chevron, name });
         }
+        // Layout moves the rows to whichever tab strip is showing.
+        self.pills_vertical = None;
     }
 
     fn new_folder(&mut self, name: &str) -> u32 {
@@ -2370,12 +2403,6 @@ impl App {
         self.next_folder += 1;
         let name = if name.trim().is_empty() { "New Folder".to_string() } else { name.trim().to_string() };
         self.folders.push(FolderDef { id, name, space: self.space, open: true });
-        // Folders live in the sidebar.
-        if !self.config.vertical_tabs {
-            self.config.vertical_tabs = true;
-            self.config.sidebar_visible = true;
-            self.config.save(&self.data_dir);
-        }
         self.rebuild_folder_views();
         self.layout();
         self.save_session();
@@ -2447,10 +2474,8 @@ impl App {
         match hit {
             Some(RowTarget::Tab(other)) if other != id => {
                 let Some(t) = self.index_of(other) else { return };
-                if vertical {
-                    let folder = self.tabs[t].folder;
-                    self.set_folder(i, folder);
-                }
+                let folder = self.tabs[t].folder;
+                self.set_folder(i, folder);
                 self.move_tab(i, t);
             }
             Some(RowTarget::Folder(f)) if self.tabs[i].folder != Some(f) => {
@@ -2458,8 +2483,8 @@ impl App {
                 let last = self.tabs.len() - 1;
                 self.move_tab(i, last);
             }
-            None if vertical => {
-                // Below everything: a loose tab at the end.
+            None => {
+                // Past everything: a loose tab at the end.
                 let bottom = self.rows.last().map(|r| r.0 + r.1).unwrap_or(0.0);
                 if p < bottom || (self.tabs[i].folder.is_none() && i == self.tabs.len() - 1) {
                     return;
@@ -2480,6 +2505,7 @@ impl App {
         if let Some(fi) = self.folders.iter().position(|f| f.id == id) {
             self.folders[fi].name = name.trim().to_string();
             set_text(&self.folder_views[fi].name, name.trim());
+            self.layout();
             self.save_session();
         }
     }
@@ -2710,6 +2736,13 @@ impl App {
                 }
             }
             31 => self.delete_folder(id),
+            23 => {
+                let f = self.new_folder("");
+                if let Some(name) = (!self.test).then(|| self.prompt("New Folder", "New Folder")).flatten() {
+                    self.rename_folder(f, &name);
+                    self.layout();
+                }
+            }
             1 => self.delete_space(i),
             2 => self.new_space(""),
             3 => self.switch_space((self.space + 1) % self.spaces.len()),

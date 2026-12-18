@@ -151,7 +151,7 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication, handler: &Handler) {
 
     // Spaces: tags match `App::space_menu_action` (index << 8 | code).
     let spaces = submenu(mtm, &bar, "Spaces");
-    for (title, key, mods, tag) in [("Next Space", "]", CMD | CTRL, 0xFF00 | 3), ("Previous Space", "[", CMD | CTRL, 0xFF00 | 4), ("New Space", "", 0, 0xFF00 | 2)] {
+    for (title, key, mods, tag) in [("Next Space", "]", CMD | CTRL, 0xFF00 | 3), ("Previous Space", "[", CMD | CTRL, 0xFF00 | 4), ("New Space", "", 0, 0xFF00 | 2), ("New Folder", "", 0, 0xFF00 | 23)] {
         let it = item(mtm, title, Some(sel!(spaceMenu:)), key, mods);
         unsafe { it.setTarget(Some(handler)) };
         it.setTag(tag);
