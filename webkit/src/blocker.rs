@@ -80,3 +80,114 @@ pub fn identifier(json: &str) -> String {
 pub fn host_count(extra: &[String]) -> usize {
     HOSTS.len() + extra.len()
 }
+
+// ---- full filter lists ---------------------------------------------------
+//
+// EasyList and EasyPrivacy are downloaded into the data folder, converted to
+// WebKit's rule format with Brave's adblock library, and compiled by WebKit.
+// The curated hosts above only cover the gap until that has happened once.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+const LISTS: &[(&str, &str)] = &[
+    ("easylist.txt", "https://easylist.to/easylist/easylist.txt"),
+    ("easyprivacy.txt", "https://easylist.to/easylist/easyprivacy.txt"),
+];
+/// Refresh the lists this often.
+const MAX_AGE: Duration = Duration::from_secs(4 * 24 * 3600);
+/// WebKit refuses rule lists above 150,000 rules.
+const MAX_RULES: usize = 140_000;
+
+pub struct Chunk {
+    pub id: String,
+    pub json: String,
+    pub rules: usize,
+}
+
+fn filters_dir(dir: &Path) -> PathBuf {
+    dir.join("filters")
+}
+
+/// Identifiers of the rule lists WebKit compiled last time.
+pub fn active_ids(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(filters_dir(dir).join("active.txt"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .filter(|l| l.starts_with("dim-full-"))
+        .collect()
+}
+
+pub fn set_active_ids(dir: &Path, ids: &[String]) {
+    let _ = std::fs::write(filters_dir(dir).join("active.txt"), ids.join("\n"));
+}
+
+/// True when a list is missing or old enough to fetch again.
+pub fn stale(dir: &Path) -> bool {
+    LISTS.iter().any(|(name, _)| {
+        std::fs::metadata(filters_dir(dir).join(name))
+            .and_then(|m| m.modified())
+            .map(|t| SystemTime::now().duration_since(t).unwrap_or_default() > MAX_AGE)
+            .unwrap_or(true)
+    })
+}
+
+fn download(url: &str, to: &Path) -> bool {
+    let tmp = to.with_extension("part");
+    let ok = std::process::Command::new("/usr/bin/curl")
+        .args(["-fsSL", "--max-time", "90", "--compressed", "-o"])
+        .arg(&tmp)
+        .arg(url)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    // A real list starts with an "[Adblock Plus ...]" header.
+    let valid = ok && std::fs::read(&tmp).map(|b| b.starts_with(b"[Adblock") && b.len() > 10_000).unwrap_or(false);
+    if valid {
+        std::fs::rename(&tmp, to).is_ok()
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+        false
+    }
+}
+
+/// Download what is stale, then convert. Runs on a background thread.
+/// `None` when no list is available (offline on first run).
+pub fn build_full(dir: &Path) -> Option<Vec<Chunk>> {
+    use adblock::content_blocking::CbType;
+    use adblock::lists::{FilterSet, ParseOptions};
+
+    let fdir = filters_dir(dir);
+    let _ = std::fs::create_dir_all(&fdir);
+    let fetch = stale(dir);
+    let mut set = FilterSet::new(true);
+    let mut any = false;
+    for (name, url) in LISTS {
+        let path = fdir.join(name);
+        if fetch {
+            download(url, &path);
+        }
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            set.add_filter_list(text, ParseOptions::default());
+            any = true;
+        }
+    }
+    if !any {
+        return None;
+    }
+    let (rules, _skipped) = set.into_content_blocking().ok()?;
+    // Exceptions only undo blocks from the same list, so every chunk
+    // carries all of them at its end.
+    let (exceptions, blocks): (Vec<_>, Vec<_>) = rules.into_iter().partition(|r| r.action.typ == CbType::IgnorePreviousRules);
+    let room = MAX_RULES.saturating_sub(exceptions.len()).max(10_000);
+    let mut chunks = Vec::new();
+    for (i, part) in blocks.chunks(room).enumerate() {
+        let mut all: Vec<_> = part.to_vec();
+        all.extend(exceptions.iter().cloned());
+        let json = serde_json::to_string(&all).ok()?;
+        let id = identifier(&json).replace("dim-block-", "dim-full-") + &format!("-{i}");
+        chunks.push(Chunk { id, rules: all.len(), json });
+    }
+    Some(chunks)
+}

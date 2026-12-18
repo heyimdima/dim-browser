@@ -21,6 +21,7 @@ objc2-quartz-core = "0.3.2"
 objc2-core-foundation = "0.3.2"
 dispatch2 = "0.3.1"
 objc2-core-graphics = "0.3.2"
+adblock = { version = "0.13.7", default-features = false, features = ["content-blocking"] }
 
 [profile.release]
 lto = "fat"

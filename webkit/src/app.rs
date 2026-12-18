@@ -76,6 +76,10 @@ pub enum Event {
     /// The compiled block list is ready (None: compile failed).
     Rules(Option<Retained<WKContentRuleList>>),
     Blocked(usize),
+    /// The background conversion of the full filter lists finished.
+    FullBuilt(Option<Vec<blocker::Chunk>>),
+    /// One full-list chunk came back from WebKit (found or compiled).
+    FullRule { id: String, list: Option<Retained<WKContentRuleList>>, rules: usize, fresh: bool },
     ToggleBlocker,
     Click(Role, u32),
     Middle(Role, u32),
@@ -166,6 +170,12 @@ pub struct App {
     /// Which container the tab pills currently sit in.
     pills_vertical: Option<bool>,
     rules: Option<Retained<WKContentRuleList>>,
+    /// The full filter lists; used instead of `rules` once present.
+    full: Vec<Retained<WKContentRuleList>>,
+    /// Chunks still on their way: (id, list), and how many we wait for.
+    full_pending: Vec<(String, Option<Retained<WKContentRuleList>>, usize)>,
+    full_expected: usize,
+    full_building: bool,
     downloading: HashMap<usize, (String, String)>,
     /// Finished downloads (name, path), newest first.
     downloads: Vec<(String, String)>,
@@ -395,6 +405,10 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         side_rule,
         pills_vertical: None,
         rules: None,
+        full: Vec::new(),
+        full_pending: Vec::new(),
+        full_expected: 0,
+        full_building: false,
         downloading: HashMap::new(),
         downloads: Vec::new(),
         content,
@@ -429,6 +443,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     };
 
     app_state.load_rules();
+    app_state.load_full_rules();
 
     // Show the window first: creating the first web view is the slowest
     // part of launch, and the chrome does not need to wait for it.
@@ -577,8 +592,9 @@ impl App {
             if self.ephemeral {
                 config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(self.mtm));
             }
-            if let (true, Some(rules)) = (self.config.block_trackers, &self.rules) {
-                config.userContentController().addContentRuleList(rules);
+            let controller = config.userContentController();
+            for list in self.active_rules() {
+                controller.addContentRuleList(&list);
             }
             let prefs = config.preferences();
             prefs.setElementFullscreenEnabled(true);
@@ -773,6 +789,8 @@ impl App {
                 self.rules = rules;
                 self.apply_rules();
             }
+            Event::FullBuilt(chunks) => self.full_built(chunks),
+            Event::FullRule { id, list, rules, fresh } => self.full_rule(id, list, rules, fresh),
             Event::Blocked(ptr) => {
                 if let Some(i) = self.index_of_web(ptr) {
                     self.tabs[i].blocked += 1;
@@ -1016,14 +1034,116 @@ impl App {
         unsafe { store.lookUpContentRuleListForIdentifier_completionHandler(Some(&id), Some(&found)) };
     }
 
+    /// The lists in force: the full filter lists when we have them,
+    /// otherwise the built-in hosts.
+    fn active_rules(&self) -> Vec<Retained<WKContentRuleList>> {
+        if !self.config.block_trackers {
+            Vec::new()
+        } else if !self.full.is_empty() {
+            self.full.clone()
+        } else {
+            self.rules.iter().cloned().collect()
+        }
+    }
+
+    /// Load the full lists WebKit compiled earlier; rebuild when they are
+    /// missing or old.
+    fn load_full_rules(&mut self) {
+        if self.test && std::env::var_os("DIM_FILTER_LISTS").is_none() {
+            return;
+        }
+        let ids = blocker::active_ids(&self.data_dir);
+        let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(self.mtm) }) else { return };
+        self.full_pending.clear();
+        self.full_expected = ids.len();
+        for id in &ids {
+            let key = id.clone();
+            let block = RcBlock::new(move |list: *mut WKContentRuleList, _err: *mut NSError| {
+                dispatch(Event::FullRule { id: key.clone(), list: unsafe { Retained::retain(list) }, rules: 0, fresh: false });
+            });
+            unsafe { store.lookUpContentRuleListForIdentifier_completionHandler(Some(&ns(id)), Some(&block)) };
+        }
+        if ids.is_empty() || blocker::stale(&self.data_dir) {
+            self.build_full_rules();
+        }
+    }
+
+    fn build_full_rules(&mut self) {
+        if self.full_building {
+            return;
+        }
+        self.full_building = true;
+        let dir = self.data_dir.clone();
+        std::thread::Builder::new()
+            .name("dim-filters".into())
+            .spawn(move || {
+                let chunks = blocker::build_full(&dir);
+                dispatch2::DispatchQueue::main().exec_async(move || dispatch(Event::FullBuilt(chunks)));
+            })
+            .ok();
+    }
+
+    fn full_built(&mut self, chunks: Option<Vec<blocker::Chunk>>) {
+        self.full_building = false;
+        let Some(chunks) = chunks else { return };
+        let ids: Vec<String> = chunks.iter().map(|c| c.id.clone()).collect();
+        if !self.full.is_empty() && ids == blocker::active_ids(&self.data_dir) {
+            return; // nothing changed upstream
+        }
+        let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(self.mtm) }) else { return };
+        self.full_pending.clear();
+        self.full_expected = chunks.len();
+        for chunk in chunks {
+            let (key, rules) = (chunk.id.clone(), chunk.rules);
+            let block = RcBlock::new(move |list: *mut WKContentRuleList, err: *mut NSError| {
+                if let Some(err) = unsafe { err.as_ref() } {
+                    eprintln!("dimw: filter list did not compile: {}", err.localizedDescription());
+                }
+                dispatch(Event::FullRule { id: key.clone(), list: unsafe { Retained::retain(list) }, rules, fresh: true });
+            });
+            unsafe { store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&ns(&chunk.id)), Some(&ns(&chunk.json)), Some(&block)) };
+        }
+    }
+
+    fn full_rule(&mut self, id: String, list: Option<Retained<WKContentRuleList>>, rules: usize, fresh: bool) {
+        self.full_pending.push((id, list, rules));
+        if self.full_pending.len() < self.full_expected {
+            return;
+        }
+        let pending = std::mem::take(&mut self.full_pending);
+        self.full_expected = 0;
+        if pending.iter().any(|p| p.1.is_none()) {
+            // A stored list is gone, or one failed to compile: rebuild once
+            // if this was only a lookup, otherwise keep what we have.
+            if !fresh {
+                self.build_full_rules();
+            }
+            return;
+        }
+        let old = blocker::active_ids(&self.data_dir);
+        let ids: Vec<String> = pending.iter().map(|p| p.0.clone()).collect();
+        let total: usize = pending.iter().map(|p| p.2).sum();
+        self.full = pending.into_iter().filter_map(|p| p.1).collect();
+        self.apply_rules();
+        if fresh {
+            blocker::set_active_ids(&self.data_dir, &ids);
+            if let Some(store) = unsafe { WKContentRuleListStore::defaultStore(self.mtm) } {
+                for stale in old.iter().filter(|o| !ids.contains(o)) {
+                    unsafe { store.removeContentRuleListForIdentifier_completionHandler(Some(&ns(stale)), None) };
+                }
+            }
+            self.set_notice(&format!("filter lists ready: {total} rules"));
+        }
+    }
+
     /// Put the rule list on (or take it off) every open tab.
     fn apply_rules(&mut self) {
         for tab in &self.tabs {
             let controller = unsafe { tab.web.configuration().userContentController() };
             unsafe {
                 controller.removeAllContentRuleLists();
-                if let (true, Some(rules)) = (self.config.block_trackers, &self.rules) {
-                    controller.addContentRuleList(rules);
+                for list in self.active_rules() {
+                    controller.addContentRuleList(&list);
                 }
             }
         }
@@ -1730,7 +1850,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"layout":{{"vertical":{},"sidebar":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"blocker":{{"on":{},"full_lists":{},"building":{}}},"layout":{{"vertical":{},"sidebar":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.palette.open,
             self.palette.mode,
@@ -1739,6 +1859,9 @@ impl App {
             items.join(","),
             json(&self.address_text.stringValue().to_string()),
             json(&self.info.stringValue().to_string()),
+            self.config.block_trackers,
+            self.full.len(),
+            self.full_building,
             self.config.vertical_tabs,
             !self.sidebar.isHidden(),
             self.content.frame().origin.x,
