@@ -60,6 +60,32 @@ struct SpacesFile {
     spaces: Vec<SpaceDef>,
     active: usize,
     tab_spaces: Vec<usize>,
+    folders: Vec<FolderDef>,
+    /// Folder id and kept address of each saved tab, same order.
+    tab_folders: Vec<Option<u32>>,
+    tab_homes: Vec<Option<String>>,
+}
+
+/// A folder in a space's sidebar. Tabs kept in it behave like bookmarks:
+/// closing one puts it back to sleep at its kept address.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct FolderDef {
+    id: u32,
+    name: String,
+    space: usize,
+    open: bool,
+}
+
+struct FolderView {
+    row: Retained<DimView>,
+    chevron: Retained<NSImageView>,
+    name: Retained<NSTextField>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RowTarget {
+    Folder(u32),
+    Tab(u32),
 }
 
 struct SpaceChip {
@@ -111,6 +137,8 @@ pub fn download_target(suggested: &str) -> std::path::PathBuf {
 pub enum Event {
     Download(usize, Download),
     Context(Role, u32),
+    /// A tab is being dragged: pointer in window coordinates.
+    TabDrag { id: u32, x: f64, y: f64, done: bool },
     /// Sidebar resize: pointer x in the window, and whether the drag ended.
     Drag(f64, bool),
     Scroll { dx: f64, began: bool, gesture: bool, momentum: bool },
@@ -177,6 +205,9 @@ struct Tab {
     blocked: u32,
     /// Index of the space this tab belongs to.
     space: usize,
+    /// The folder keeping this tab, and the address it returns to.
+    folder: Option<u32>,
+    home: Option<String>,
     /// This tab as extensions see it.
     ext: Retained<ExtTab>,
     view: TabView,
@@ -219,6 +250,16 @@ pub struct App {
     side_new_icon: Retained<NSImageView>,
     side_new_text: Retained<NSTextField>,
     side_rule: Retained<NSView>,
+    folders: Vec<FolderDef>,
+    folder_views: Vec<FolderView>,
+    next_folder: u32,
+    folder_add: Retained<DimView>,
+    folder_add_icon: Retained<NSImageView>,
+    folder_rule: Retained<NSView>,
+    /// Sidebar rows from the last layout: (y, height, what is there).
+    rows: Vec<(f64, f64, RowTarget)>,
+    drag_origin: Option<(f64, f64)>,
+    dragging: bool,
     spaces: Vec<SpaceDef>,
     /// The space on screen.
     space: usize,
@@ -331,6 +372,19 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     DRAINING.set(false);
     drain();
     out
+}
+
+/// Lay out one tab pill and its parts.
+fn place_pill(v: &TabView, x: f64, y: f64, w: f64, h: f64, hint: &str) {
+    v.pill.setHidden(false);
+    v.pill.setFrame(rect(x, y, w, h));
+    let compact = w < 72.0;
+    v.icon.setFrame(rect(if compact { (w - 16.0) / 2.0 } else { 8.0 }, (h - 16.0) / 2.0, 16.0, 16.0));
+    v.title.setHidden(compact);
+    place(&v.title, 30.0, h / 2.0, w - 30.0 - 34.0);
+    place(&v.hint, w - 32.0, h / 2.0, 28.0);
+    v.close.setFrame(rect(w - 23.0, (h - 18.0) / 2.0, 18.0, 18.0));
+    set_text(&v.hint, hint);
 }
 
 fn now() -> u64 {
@@ -458,6 +512,15 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     side_new.addSubview(&side_new_icon);
     side_new.addSubview(&side_new_text);
     strip.addSubview(&side_new);
+    let folder_add = DimView::new(mtm, Role::FolderAdd, 0);
+    set_radius(&folder_add, 5.0);
+    let folder_add_icon = symbol(mtm, "folder.badge.plus", 11.0, &rgb(MUTED, 1.0));
+    folder_add.addSubview(&folder_add_icon);
+    folder_add.setToolTip(Some(ns_string!("New Folder")));
+    side_new.addSubview(&folder_add);
+    let folder_rule = NSView::new(mtm);
+    set_bg(&folder_rule, &white(0.07));
+    strip.addSubview(&folder_rule);
     let side_rule = NSView::new(mtm);
     set_bg(&side_rule, &white(0.06));
 
@@ -534,6 +597,15 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         side_new_icon,
         side_new_text,
         side_rule,
+        folders: Vec::new(),
+        folder_views: Vec::new(),
+        next_folder: 1,
+        folder_add,
+        folder_add_icon,
+        folder_rule,
+        rows: Vec::new(),
+        drag_origin: None,
+        dragging: false,
         spaces: Vec::new(),
         space: 0,
         space_last: HashMap::new(),
@@ -628,7 +700,13 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         let title = session.titles.get(i).cloned().unwrap_or_default();
         let t = app_state.add_tab(None, Some((url.clone(), title)), true);
         app_state.tabs[t].space = saved.tab_spaces.get(i).copied().unwrap_or(0).min(app_state.spaces.len() - 1);
+        let folder = saved.tab_folders.get(i).copied().flatten().filter(|f| saved.folders.iter().any(|d| d.id == *f));
+        app_state.tabs[t].folder = folder;
+        app_state.tabs[t].home = folder.and(saved.tab_homes.get(i).cloned().flatten());
     }
+    app_state.folders = saved.folders.clone();
+    app_state.next_folder = app_state.folders.iter().map(|f| f.id).max().unwrap_or(0) + 1;
+    app_state.rebuild_folder_views();
     for arg in &cli {
         let url = omnibox::classify(arg).to_url();
         app_state.add_tab(Some(&url), None, false);
@@ -858,6 +936,8 @@ impl App {
             zoom: 1.0,
             blocked: 0,
             space: self.space,
+            folder: None,
+            home: None,
             view: TabView { pill, icon, title, hint, close, close_icon },
         });
         self.sync_ext();
@@ -922,7 +1002,49 @@ impl App {
         self.refresh();
     }
 
+    /// Close a tab. One kept in a folder goes to sleep instead and stays.
     fn close_tab(&mut self, i: usize) {
+        if self.tabs.get(i).map(|t| t.folder.is_some()).unwrap_or(false) {
+            self.sleep_tab(i);
+        } else {
+            self.remove_tab(i);
+        }
+    }
+
+    /// Unload a folder tab back to its kept address.
+    fn sleep_tab(&mut self, i: usize) {
+        let Some(tab) = self.tabs.get_mut(i) else { return };
+        if tab.pending.is_none() {
+            let home = tab.home.clone().unwrap_or_else(|| tab.url.clone());
+            tab.pending = Some(home.clone());
+            tab.url = home;
+            tab.loading = false;
+            tab.progress = 0.0;
+            tab.blocked = 0;
+            unsafe {
+                tab.web.stopLoading();
+                tab.web.loadHTMLString_baseURL(ns_string!(""), None);
+            }
+            tab.web.removeFromSuperview();
+        }
+        if i == self.active {
+            let space = self.tabs[i].space;
+            let awake = |t: &Tab| t.space == space && t.pending.is_none();
+            let next = (i + 1..self.tabs.len()).chain(0..i).find(|&t| awake(&self.tabs[t]));
+            match next {
+                Some(t) => self.activate(t),
+                None => {
+                    let t = self.insert_tab(None);
+                    self.activate(t);
+                    self.show_start_page();
+                }
+            }
+        }
+        self.layout();
+        self.save_session();
+    }
+
+    fn remove_tab(&mut self, i: usize) {
         if i >= self.tabs.len() {
             return;
         }
@@ -1016,7 +1138,8 @@ impl App {
                 self.layout();
             }
             Event::Context(Role::Space, i) => self.space_context_menu(i as usize),
-            Event::Context(..) => {}
+            Event::Context(role, id) => self.item_context_menu(role, id),
+            Event::TabDrag { id, x, y, done } => self.tab_drag(id, x, y, done),
             Event::Scroll { dx, began, gesture, momentum } => self.space_scroll(dx, began, gesture, momentum),
             Event::SpaceMenu(tag) => self.space_menu_action(tag),
             Event::Rules(rules) => {
@@ -1147,6 +1270,19 @@ impl App {
             Role::Space => self.switch_space(arg as usize),
             Role::SpaceAdd => self.new_space(""),
             Role::SpaceBar | Role::SideResize => {}
+            Role::Folder => {
+                if let Some(f) = self.folders.iter_mut().find(|f| f.id == arg) {
+                    f.open = !f.open;
+                    self.layout();
+                    self.save_session();
+                }
+            }
+            Role::FolderAdd => {
+                let id = self.new_folder("");
+                if let Some(name) = (!self.test).then(|| self.prompt("New Folder", "New Folder")).flatten() {
+                    self.rename_folder(id, &name);
+                }
+            }
             Role::ExtAction => {
                 if let Some((_, ctx)) = self.extensions.get(arg as usize) {
                     let tab = self.tabs.get(self.active).map(|t| ExtTab::proto(&t.ext));
@@ -1184,6 +1320,12 @@ impl App {
                 self.spaces_hover = inside;
                 self.layout_spaces();
             }
+            Role::Folder => {
+                if let Some(fi) = self.folders.iter().position(|f| f.id == arg) {
+                    set_bg(&self.folder_views[fi].row, &white(if inside { 0.05 } else { 0.0 }));
+                }
+            }
+            Role::FolderAdd => set_bg(&self.folder_add, &white(if inside { 0.12 } else { 0.0 })),
             Role::SpaceAdd => set_bg(&self.space_add, &white(if inside { 0.12 } else { 0.0 })),
             Role::SideEdge if inside => {
                 self.peeking = true;
@@ -1625,13 +1767,13 @@ impl App {
             Command::CloseOtherTabs => {
                 let keep = self.tabs.get(self.active).map(|t| t.id);
                 let space = self.space;
-                while let Some(i) = self.tabs.iter().position(|t| t.space == space && Some(t.id) != keep) {
+                while let Some(i) = self.tabs.iter().position(|t| t.space == space && t.folder.is_none() && Some(t.id) != keep) {
                     self.close_tab(i);
                 }
             }
             Command::CloseTabsToRight => {
                 let space = self.space;
-                while let Some(i) = self.tabs.iter().rposition(|t| t.space == space).filter(|&i| i > self.active) {
+                while let Some(i) = self.tabs.iter().rposition(|t| t.space == space && t.folder.is_none()).filter(|&i| i > self.active) {
                     self.close_tab(i);
                 }
             }
@@ -1939,7 +2081,8 @@ impl App {
         self.status.setFrame(rect(0.0, h - STATUS_H, w, STATUS_H));
 
         // Tabs.
-        let n = self.visible().len().max(1) as f64;
+        let order = self.display_order(!vertical);
+        let n = order.len().max(1) as f64;
         let avail = w - 16.0 - 32.0;
         let (pill_w, ph) = if vertical {
             ((panel_w - 16.0).max(40.0), SIDE_ROW_H)
@@ -1948,38 +2091,64 @@ impl App {
         };
         let y = ((TAB_H - PILL_H) / 2.0).floor();
         let mut x = 8.0;
-        let mut row_y = 8.0 + SIDE_ROW_H + 6.0;
-        let mut shown = 0;
-        for tab in self.tabs.iter() {
-            let v = &tab.view;
-            v.pill.setHidden(tab.space != self.space);
-            if tab.space != self.space {
-                continue;
-            }
-            let i = shown;
-            shown += 1;
-            if vertical {
-                v.pill.setFrame(rect(8.0, row_y, pill_w, ph));
-                row_y += ph + 2.0;
-            } else {
-                v.pill.setFrame(rect(x, y, pill_w, ph));
-                x += pill_w + 4.0;
-            }
-            let compact = pill_w < 72.0;
-            v.icon.setFrame(rect(if compact { (pill_w - 16.0) / 2.0 } else { 8.0 }, (ph - 16.0) / 2.0, 16.0, 16.0));
-            v.title.setHidden(compact);
-            place(&v.title, 30.0, ph / 2.0, pill_w - 30.0 - 34.0);
-            place(&v.hint, pill_w - 32.0, ph / 2.0, 28.0);
-            v.close.setFrame(rect(pill_w - 23.0, (ph - 18.0) / 2.0, 18.0, 18.0));
-            set_text(&v.hint, &if i < 8 { format!("⌘{}", i + 1) } else { String::new() });
+        for tab in &self.tabs {
+            tab.view.pill.setHidden(true);
         }
-        self.plus.setFrame(rect(x, y, 28.0, PILL_H));
+        for fv in &self.folder_views {
+            fv.row.setHidden(true);
+        }
+        self.rows.clear();
+        let hint = |t: usize| order.iter().position(|&o| o == t).filter(|p| *p < 8).map(|p| format!("⌘{}", p + 1)).unwrap_or_default();
         if vertical {
+            let mut row_y = 8.0 + SIDE_ROW_H + 6.0;
+            let mut any_folder = false;
+            for (fi, f) in self.folders.iter().enumerate() {
+                if f.space != self.space {
+                    continue;
+                }
+                any_folder = true;
+                if let Some(fv) = self.folder_views.get(fi) {
+                    fv.row.setHidden(false);
+                    fv.row.setFrame(rect(8.0, row_y, pill_w, 28.0));
+                    fv.chevron.setImage(symbol_image(if f.open { "chevron.down" } else { "chevron.right" }, 8.5).as_deref());
+                    fv.chevron.setFrame(rect(8.0, 6.0, 16.0, 16.0));
+                    place(&fv.name, 30.0, 14.0, pill_w - 40.0);
+                }
+                self.rows.push((row_y, 30.0, RowTarget::Folder(f.id)));
+                row_y += 30.0;
+                if f.open {
+                    for &t in order.iter().filter(|&&t| self.tabs[t].folder == Some(f.id)) {
+                        place_pill(&self.tabs[t].view, 22.0, row_y, pill_w - 14.0, ph, &hint(t));
+                        self.rows.push((row_y, ph + 2.0, RowTarget::Tab(self.tabs[t].id)));
+                        row_y += ph + 2.0;
+                    }
+                }
+            }
+            self.folder_rule.setHidden(!any_folder);
+            if any_folder {
+                self.folder_rule.setFrame(rect(16.0, row_y + 5.0, pill_w - 16.0, 1.0));
+                row_y += 12.0;
+            }
+            for &t in order.iter().filter(|&&t| self.tabs[t].folder.is_none()) {
+                place_pill(&self.tabs[t].view, 8.0, row_y, pill_w, ph, &hint(t));
+                self.rows.push((row_y, ph + 2.0, RowTarget::Tab(self.tabs[t].id)));
+                row_y += ph + 2.0;
+            }
             self.side_new.setFrame(rect(8.0, 8.0, pill_w, SIDE_ROW_H));
             self.side_new_icon.setFrame(rect(8.0, (SIDE_ROW_H - 16.0) / 2.0, 16.0, 16.0));
-            place(&self.side_new_text, 30.0, SIDE_ROW_H / 2.0, pill_w - 40.0);
+            place(&self.side_new_text, 30.0, SIDE_ROW_H / 2.0, pill_w - 70.0);
+            self.folder_add.setFrame(rect(pill_w - 28.0, 4.0, 24.0, 22.0));
+            self.folder_add_icon.setFrame(rect(0.0, 0.0, 24.0, 22.0));
             self.strip.setFrame(rect(0.0, 0.0, panel_w, (row_y + 8.0).max(content_h)));
+        } else {
+            self.folder_rule.setHidden(true);
+            for &t in &order {
+                place_pill(&self.tabs[t].view, x, y, pill_w, ph, &hint(t));
+                self.rows.push((x, pill_w + 4.0, RowTarget::Tab(self.tabs[t].id)));
+                x += pill_w + 4.0;
+            }
         }
+        self.plus.setFrame(rect(x, y, 28.0, PILL_H));
 
         // Status line.
         let cy = STATUS_H / 2.0;
@@ -2149,6 +2318,9 @@ impl App {
             spaces: self.spaces.clone(),
             active: self.space,
             tab_spaces: self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.space).collect(),
+            folders: self.folders.clone(),
+            tab_folders: self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.folder).collect(),
+            tab_homes: self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.home.clone()).collect(),
         };
         if let Ok(bytes) = serde_json::to_vec_pretty(&file) {
             let _ = std::fs::write(self.data_dir.join("spaces.json"), bytes);
@@ -2159,7 +2331,197 @@ impl App {
 
     /// Indices of the tabs in the current space, in order.
     fn visible(&self) -> Vec<usize> {
-        (0..self.tabs.len()).filter(|&t| self.tabs[t].space == self.space).collect()
+        self.display_order(!self.config.vertical_tabs)
+    }
+
+    /// Tabs of the current space in the order they are shown: folder by
+    /// folder, then the loose ones. `all` includes collapsed folders.
+    fn display_order(&self, all: bool) -> Vec<usize> {
+        let here = |t: &usize| self.tabs[*t].space == self.space;
+        let known = |f: u32| self.folders.iter().any(|d| d.id == f && d.space == self.space);
+        let mut out = Vec::new();
+        for f in self.folders.iter().filter(|f| f.space == self.space && (all || f.open)) {
+            out.extend((0..self.tabs.len()).filter(here).filter(|&t| self.tabs[t].folder == Some(f.id)));
+        }
+        out.extend((0..self.tabs.len()).filter(here).filter(|&t| self.tabs[t].folder.map(|f| !known(f)).unwrap_or(true)));
+        out
+    }
+
+    // ---- folders and dragging -------------------------------------------
+
+    fn rebuild_folder_views(&mut self) {
+        for fv in self.folder_views.drain(..) {
+            fv.row.removeFromSuperview();
+        }
+        for f in &self.folders {
+            let row = DimView::new(self.mtm, Role::Folder, f.id);
+            set_radius(&row, 7.0);
+            let chevron = symbol(self.mtm, "chevron.right", 8.5, &rgb(FAINT, 1.0));
+            let name = label(self.mtm, &f.name, &font(12.0, false, true), &rgb(MUTED, 1.0));
+            row.addSubview(&chevron);
+            row.addSubview(&name);
+            self.strip.addSubview(&row);
+            self.folder_views.push(FolderView { row, chevron, name });
+        }
+    }
+
+    fn new_folder(&mut self, name: &str) -> u32 {
+        let id = self.next_folder;
+        self.next_folder += 1;
+        let name = if name.trim().is_empty() { "New Folder".to_string() } else { name.trim().to_string() };
+        self.folders.push(FolderDef { id, name, space: self.space, open: true });
+        // Folders live in the sidebar.
+        if !self.config.vertical_tabs {
+            self.config.vertical_tabs = true;
+            self.config.sidebar_visible = true;
+            self.config.save(&self.data_dir);
+        }
+        self.rebuild_folder_views();
+        self.layout();
+        self.save_session();
+        id
+    }
+
+    fn delete_folder(&mut self, id: u32) {
+        for tab in &mut self.tabs {
+            if tab.folder == Some(id) {
+                tab.folder = None;
+                tab.home = None;
+            }
+        }
+        self.folders.retain(|f| f.id != id);
+        self.rebuild_folder_views();
+        self.layout();
+        self.save_session();
+    }
+
+    /// Put a tab in a folder (keeping its current address) or take it out.
+    fn set_folder(&mut self, i: usize, folder: Option<u32>) {
+        let Some(tab) = self.tabs.get_mut(i) else { return };
+        if tab.folder == folder {
+            return;
+        }
+        tab.folder = folder;
+        tab.home = folder.map(|_| tab.url.clone()).filter(|u| !u.is_empty());
+        if let Some(f) = self.folders.iter_mut().find(|f| Some(f.id) == folder) {
+            f.open = true;
+        }
+    }
+
+    /// Move the tab at `from` so it sits where `to` is, keeping the active
+    /// tab active.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let active = self.tabs.get(self.active).map(|t| t.id);
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        if let Some(i) = active.and_then(|id| self.index_of(id)) {
+            self.active = i;
+        }
+    }
+
+    /// Live reorder while a tab is dragged; folders accept drops.
+    fn tab_drag(&mut self, id: u32, x: f64, y: f64, done: bool) {
+        if done {
+            self.drag_origin = None;
+            if std::mem::take(&mut self.dragging) {
+                self.save_session();
+            }
+            return;
+        }
+        let Some((ox, oy)) = self.drag_origin else {
+            self.drag_origin = Some((x, y));
+            return;
+        };
+        if !self.dragging && (x - ox).abs() < 5.0 && (y - oy).abs() < 5.0 {
+            return;
+        }
+        self.dragging = true;
+        let Some(i) = self.index_of(id) else { return };
+        let vertical = self.config.vertical_tabs;
+        // Pointer along the tab strip's axis.
+        let p = if vertical { self.strip.convertPoint_fromView(NSPoint::new(x, y), None).y } else { self.tabbar.convertPoint_fromView(NSPoint::new(x, y), None).x };
+        let hit = self.rows.iter().find(|r| p >= r.0 && p < r.0 + r.1).map(|r| r.2);
+        match hit {
+            Some(RowTarget::Tab(other)) if other != id => {
+                let Some(t) = self.index_of(other) else { return };
+                if vertical {
+                    let folder = self.tabs[t].folder;
+                    self.set_folder(i, folder);
+                }
+                self.move_tab(i, t);
+            }
+            Some(RowTarget::Folder(f)) if self.tabs[i].folder != Some(f) => {
+                self.set_folder(i, Some(f));
+                let last = self.tabs.len() - 1;
+                self.move_tab(i, last);
+            }
+            None if vertical => {
+                // Below everything: a loose tab at the end.
+                let bottom = self.rows.last().map(|r| r.0 + r.1).unwrap_or(0.0);
+                if p < bottom || (self.tabs[i].folder.is_none() && i == self.tabs.len() - 1) {
+                    return;
+                }
+                self.set_folder(i, None);
+                let last = self.tabs.len() - 1;
+                self.move_tab(i, last);
+            }
+            _ => return,
+        }
+        self.layout();
+    }
+
+    fn rename_folder(&mut self, id: u32, name: &str) {
+        if name.trim().is_empty() {
+            return;
+        }
+        if let Some(fi) = self.folders.iter().position(|f| f.id == id) {
+            self.folders[fi].name = name.trim().to_string();
+            set_text(&self.folder_views[fi].name, name.trim());
+            self.save_session();
+        }
+    }
+
+    fn prompt(&self, title: &str, current: &str) -> Option<String> {
+        let alert = NSAlert::new(self.mtm);
+        alert.setMessageText(&ns(title));
+        alert.addButtonWithTitle(ns_string!("OK"));
+        alert.addButtonWithTitle(ns_string!("Cancel"));
+        let field = NSTextField::textFieldWithString(&ns(current), self.mtm);
+        field.setFrame(rect(0.0, 0.0, 240.0, 24.0));
+        alert.setAccessoryView(Some(&field));
+        alert.window().setInitialFirstResponder(Some(&field));
+        (alert.runModal() == NSAlertFirstButtonReturn).then(|| field.stringValue().to_string())
+    }
+
+    /// Right-click menus for tabs and folders. Tags are `id << 8 | code`.
+    fn item_context_menu(&mut self, role: Role, id: u32) {
+        let mtm = self.mtm;
+        let menu = NSMenu::new(mtm);
+        let add = |title: &str, code: isize| {
+            let it = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &ns(title), Some(sel!(spaceMenu:)), ns_string!("")) };
+            unsafe { it.setTarget(Some(&self.handler)) };
+            it.setTag(((id as isize) << 8) | code);
+            menu.addItem(&it);
+        };
+        let view: Retained<NSView> = if role == Role::Folder {
+            add("Rename Folder…", 30);
+            add("Delete Folder", 31);
+            let Some(fi) = self.folders.iter().position(|f| f.id == id) else { return };
+            Retained::into_super(self.folder_views[fi].row.clone())
+        } else {
+            let Some(i) = self.index_of(id) else { return };
+            if self.tabs[i].folder.is_some() {
+                add("Remove from Folder", 21);
+            }
+            add("New Folder with This Tab", 22);
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            add("Close Tab", 20);
+            Retained::into_super(self.tabs[i].view.pill.clone())
+        };
+        menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(12.0, view.bounds().size.height), Some(&view));
     }
 
     fn rebuild_space_chips(&mut self) {
@@ -2253,6 +2615,13 @@ impl App {
                 tab.space -= 1;
             }
         }
+        for f in &mut self.folders {
+            if f.space == i {
+                f.space = to;
+            } else if f.space > i {
+                f.space -= 1;
+            }
+        }
         self.spaces.remove(i);
         self.space_last.clear();
         self.space = self.tabs.get(self.active).map(|t| t.space).unwrap_or(0);
@@ -2304,21 +2673,43 @@ impl App {
 
     fn space_menu_action(&mut self, tag: isize) {
         let (i, code) = ((tag >> 8) as usize, tag & 0xFF);
+        let id = i as u32;
         match code {
             0 => {
                 let Some(current) = self.spaces.get(i).map(|s| s.name.clone()) else { return };
-                let alert = NSAlert::new(self.mtm);
-                alert.setMessageText(ns_string!("Rename Space"));
-                alert.addButtonWithTitle(ns_string!("Rename"));
-                alert.addButtonWithTitle(ns_string!("Cancel"));
-                let field = NSTextField::textFieldWithString(&ns(&current), self.mtm);
-                field.setFrame(rect(0.0, 0.0, 240.0, 24.0));
-                alert.setAccessoryView(Some(&field));
-                alert.window().setInitialFirstResponder(Some(&field));
-                if alert.runModal() == NSAlertFirstButtonReturn {
-                    self.rename_space(i, &field.stringValue().to_string());
+                if let Some(name) = self.prompt("Rename Space", &current) {
+                    self.rename_space(i, &name);
                 }
             }
+            // Tab menu.
+            20 => {
+                if let Some(t) = self.index_of(id) {
+                    self.remove_tab(t);
+                }
+            }
+            21 => {
+                if let Some(t) = self.index_of(id) {
+                    self.set_folder(t, None);
+                    self.layout();
+                    self.save_session();
+                }
+            }
+            22 => {
+                let f = self.new_folder("");
+                if let Some(t) = self.index_of(id) {
+                    self.set_folder(t, Some(f));
+                    self.layout();
+                    self.save_session();
+                }
+            }
+            // Folder menu.
+            30 => {
+                let Some(current) = self.folders.iter().find(|f| f.id == id).map(|f| f.name.clone()) else { return };
+                if let Some(name) = self.prompt("Rename Folder", &current) {
+                    self.rename_folder(id, &name);
+                }
+            }
+            31 => self.delete_folder(id),
             1 => self.delete_space(i),
             2 => self.new_space(""),
             3 => self.switch_space((self.space + 1) % self.spaces.len()),
@@ -2436,6 +2827,40 @@ impl App {
                     None => r#"{"ok":false,"error":"unknown target"}"#.into(),
                 }
             }
+            "folder" => {
+                let mut parts = rest.splitn(3, ' ');
+                let (what, a1, a2) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                let id: u32 = a1.parse().unwrap_or(0);
+                match what {
+                    "new" => {
+                        self.new_folder(&format!("{a1} {a2}"));
+                    }
+                    "toggle" => self.click(Role::Folder, id),
+                    "rename" => self.rename_folder(id, a2),
+                    "delete" => self.delete_folder(id),
+                    // folder put <tab index> <folder id | none>
+                    "put" => {
+                        self.set_folder(id as usize, a2.parse().ok());
+                        self.layout();
+                        self.save_session();
+                    }
+                    _ => {}
+                }
+                ok
+            }
+            "drag-tab" => {
+                // drag-tab <tab index> <x> <y>  (window point, top-left origin)
+                let v: Vec<f64> = rest.split(' ').filter_map(|p| p.parse().ok()).collect();
+                let (Some(id), true) = (self.tabs.get(v.first().copied().unwrap_or(0.0) as usize).map(|t| t.id), v.len() >= 3) else {
+                    let _ = reply.send(r#"{"ok":false,"error":"usage: drag-tab index x y"}"#.into());
+                    return;
+                };
+                let h = self.root.bounds().size.height;
+                self.tab_drag(id, v[1] - 20.0, h - v[2] - 20.0, false);
+                self.tab_drag(id, v[1], h - v[2], false);
+                self.tab_drag(id, v[1], h - v[2], true);
+                ok
+            }
             "space" => {
                 let mut parts = rest.splitn(3, ' ');
                 let (what, a1, a2) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
@@ -2532,7 +2957,7 @@ impl App {
             .map(|(i, t)| {
                 let f = t.view.pill.frame();
                 format!(
-                    r#"{{"id":{},"title":{},"url":{},"active":{},"loading":{},"sleeping":{},"space":{},"blocked":{},"icon":{},"x":{},"w":{},"close_visible":{}}}"#,
+                    r#"{{"id":{},"title":{},"url":{},"active":{},"loading":{},"sleeping":{},"space":{},"folder":{},"shown":{},"blocked":{},"icon":{},"x":{},"y":{},"w":{},"close_visible":{}}}"#,
                     t.id,
                     json(&t.title),
                     json(&t.url),
@@ -2540,9 +2965,12 @@ impl App {
                     t.loading,
                     t.pending.is_some(),
                     t.space,
+                    t.folder.map(|f| f.to_string()).unwrap_or_else(|| "null".into()),
+                    !t.view.pill.isHidden(),
                     t.blocked,
                     self.icons.contains_key(&t.icon_url),
                     f.origin.x,
+                    f.origin.y,
                     f.size.width,
                     !t.view.close.isHidden()
                 )
@@ -2553,7 +2981,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"extensions":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"extensions":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.palette.open,
             self.palette.mode,
@@ -2566,6 +2994,7 @@ impl App {
             self.config.block_trackers,
             self.full.len(),
             self.full_building,
+            serde_json::to_string(&self.folders).unwrap_or_else(|_| "[]".into()),
             self.space,
             self.spaces_hover,
             serde_json::to_string(&self.spaces).unwrap_or_else(|_| "[]".into()),

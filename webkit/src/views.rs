@@ -35,6 +35,9 @@ pub enum Role {
     SpaceAdd,
     /// Drag handle on the sidebar's right edge.
     SideResize,
+    /// A folder row in the sidebar (folder id).
+    Folder,
+    FolderAdd,
 }
 
 pub struct ViewIvars {
@@ -99,6 +102,9 @@ define_class!(
         fn mouse_dragged(&self, event: &NSEvent) {
             if self.role() == Role::SideResize {
                 dispatch(Event::Drag(event.locationInWindow().x, false));
+            } else if self.role() == Role::Tab {
+                let p = event.locationInWindow();
+                dispatch(Event::TabDrag { id: self.arg(), x: p.x, y: p.y, done: false });
             } else {
                 let _: () = unsafe { msg_send![super(self), mouseDragged: event] };
             }
@@ -108,6 +114,9 @@ define_class!(
         fn mouse_up(&self, event: &NSEvent) {
             if self.role() == Role::SideResize {
                 dispatch(Event::Drag(event.locationInWindow().x, true));
+            } else if self.role() == Role::Tab {
+                let p = event.locationInWindow();
+                dispatch(Event::TabDrag { id: self.arg(), x: p.x, y: p.y, done: true });
             } else {
                 let _: () = unsafe { msg_send![super(self), mouseUp: event] };
             }
@@ -123,7 +132,7 @@ define_class!(
 
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &NSEvent) {
-            if self.role() == Role::Space {
+            if matches!(self.role(), Role::Space | Role::Tab | Role::Folder) {
                 dispatch(Event::Context(self.role(), self.arg()));
             } else {
                 let _: () = unsafe { msg_send![super(self), rightMouseDown: event] };
