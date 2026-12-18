@@ -410,7 +410,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     side_peek.addSubview(&peek_fx);
     // Dark tint so tab titles stay readable over a bright page.
     let peek_tint = NSView::new(mtm);
-    set_bg(&peek_tint, &rgb(BG, 0.78));
+    set_bg(&peek_tint, &rgb(BG, 0.50));
     peek_tint.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
     side_peek.addSubview(&peek_tint);
     root.addSubview(&side_peek);
@@ -1899,7 +1899,10 @@ impl App {
             if v.title.stringValue().to_string() != title {
                 set_text(&v.title, &title);
             }
-            v.title.setTextColor(Some(&rgb(if active { TEXT } else { MUTED }, 1.0)));
+            // Over a page there is less contrast, so titles go brighter.
+            let floating = !self.side_peek.isHidden();
+            v.title.setTextColor(Some(&rgb(if active || floating { TEXT } else { MUTED }, if active || !floating { 1.0 } else { 0.85 })));
+            v.hint.setTextColor(Some(&rgb(if floating { MUTED } else { FAINT }, 1.0)));
             // The ⌘N hint and the × share one slot.
             let show_close = hover || (active && self.tabs.len() > 1 && hover);
             v.close.setHidden(!show_close);
