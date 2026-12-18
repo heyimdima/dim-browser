@@ -1,6 +1,8 @@
-//! Permission prompts (camera, mic, location, notifications, ...). Shown as
-//! a slim bar under the titlebar; ↩ allows, esc denies. Answers are
-//! remembered per site + permission for the session.
+//! Prompts shown as a slim bar under the tab bar.
+//!
+//! - Permissions (camera, mic, location, notifications, ...): ↩ allows, esc
+//!   denies; answers are remembered per site + permission for the session.
+//! - Certificate errors: esc cancels; proceeding takes a deliberate click.
 
 use super::{Dim, PROMPT_ACTIVE, cs, views::*};
 use crate::{omnibox, theme::*};
@@ -10,6 +12,8 @@ use std::collections::{HashMap, VecDeque};
 pub enum PromptCallback {
     Media(MediaAccessCallback),
     Prompt(PermissionPromptCallback),
+    /// An untrusted TLS certificate: continue loading or cancel.
+    Cert(Callback),
 }
 
 pub struct PromptRequest {
@@ -18,6 +22,8 @@ pub struct PromptRequest {
     pub origin: String,
     pub bits: u32,
     pub media: bool,
+    /// Message to show instead of the generated permission text.
+    pub note: String,
     pub callback: PromptCallback,
 }
 
@@ -36,7 +42,18 @@ impl PromptRequest {
             } else {
                 PermissionRequestResult::DENY
             }),
+            PromptCallback::Cert(cb) => {
+                if allow {
+                    cb.cont();
+                } else {
+                    cb.cancel();
+                }
+            }
         }
+    }
+
+    fn is_cert(&self) -> bool {
+        matches!(self.callback, PromptCallback::Cert(_))
     }
 
     fn key(&self) -> (String, u32, bool) {
@@ -44,6 +61,9 @@ impl PromptRequest {
     }
 
     fn describe(&self) -> String {
+        if !self.note.is_empty() {
+            return self.note.clone();
+        }
         let mut what: Vec<&str> = Vec::new();
         if self.media {
             let b = self.bits;
@@ -117,7 +137,9 @@ impl Dim {
             req.respond(false);
             return;
         }
-        if let Some(&allow) = self.prompts.decisions.get(&req.key()) {
+        // Certificate decisions are never auto-answered by Dim (Chromium
+        // itself remembers an accepted certificate for the session).
+        if let Some(&allow) = self.prompts.decisions.get(&req.key()).filter(|_| !req.is_cert()) {
             req.respond(allow);
             return;
         }
@@ -147,7 +169,9 @@ impl Dim {
 
     pub(super) fn answer_prompt(&mut self, allow: bool) {
         let Some(req) = self.prompts.queue.pop_front() else { return };
-        self.prompts.decisions.insert(req.key(), allow);
+        if !req.is_cert() {
+            self.prompts.decisions.insert(req.key(), allow);
+        }
         req.respond(allow);
         self.show_prompt();
     }
@@ -170,8 +194,22 @@ impl Dim {
                 ui.deny.set_background_color(CHIP);
                 ui.deny.set_enabled_text_colors(TEXT);
                 ui.label.set_text(Some(&cs(&req.describe())));
+                let cert = req.is_cert();
+                ui.label.set_enabled_text_colors(if cert { WARN } else { TEXT });
+                ui.allow.set_text(Some(&cs(if cert { "Proceed anyway" } else { "Allow  ↩\u{FE0E}" })));
+                ui.deny.set_text(Some(&cs(if cert { "Cancel  esc" } else { "Deny  esc" })));
+                if cert {
+                    // The risky choice must not be the highlighted default.
+                    ui.allow.set_background_color(CHIP);
+                    ui.allow.set_enabled_text_colors(TEXT);
+                    ui.allow.set_text_color(ButtonState::HOVERED, TEXT);
+                    ui.deny.set_background_color(ACCENT);
+                    ui.deny.set_enabled_text_colors(BG);
+                    ui.deny.set_text_color(ButtonState::HOVERED, BG);
+                }
                 ui.controller.set_visible(1);
                 PROMPT_ACTIVE.set(true);
+                super::PROMPT_ENTER.set(!cert);
                 self.place_prompt();
             }
             None => {
@@ -211,7 +249,7 @@ fn build(window: &Window) -> PromptUi {
     let label = label_button(&mut InertDelegate::new(), "", FONT_PALETTE_ROW);
     label.set_enabled_text_colors(TEXT);
     label.set_horizontal_alignment(HorizontalAlignment::LEFT);
-    let allow = glyph_button(&mut PromptButtonDelegate::new(true), "Allow  ↩\u{FE0E}", 84, 24);
+    let allow = glyph_button(&mut PromptButtonDelegate::new(true), "Allow  ↩\u{FE0E}", 112, 24);
     let deny = glyph_button(&mut PromptButtonDelegate::new(false), "Deny  esc", 84, 24);
     for b in [&allow, &deny] {
         b.set_font_list(Some(&cs(FONT)));

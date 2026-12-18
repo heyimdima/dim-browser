@@ -180,6 +180,8 @@ pub fn setup_menu() {
         cmd_item("Close Tab", C::CloseTab, "w", cmd_),
         cmd_item("Reopen Closed Tab", C::ReopenClosedTab, "t", cmd_ | shift),
         cmd_item("Duplicate Tab", C::DuplicateTab, "d", cmd_),
+        sep(),
+        cmd_item("Print…", C::Print, "p", cmd_),
     ]);
     submenu(mtm, &bar, "Edit", vec![
         item(mtm, "Undo", sel!(undo:), "z", cmd_),

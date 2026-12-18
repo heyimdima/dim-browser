@@ -72,6 +72,7 @@ pub enum Action {
     PlusHover(bool),
     LoadEnd { browser: i32 },
     LoadError { browser: i32, code: i32, text: String, url: String },
+    Crashed { browser: i32, reason: String },
     Status { browser: i32, text: String },
     Favicon { browser: i32, urls: Vec<String> },
     FaviconLoaded { tab: u32, url: String, image: Image },
@@ -124,6 +125,8 @@ thread_local! {
     static EMBEDDED: RefCell<HashSet<i32>> = RefCell::new(HashSet::new());
     static ALLOW_CLOSE: Cell<bool> = const { Cell::new(false) };
     static PROMPT_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    /// Whether ↩ answers the showing prompt (not for certificate errors).
+    static PROMPT_ENTER: Cell<bool> = const { Cell::new(true) };
     static PAGE_FULLSCREEN: Cell<bool> = const { Cell::new(false) };
     /// Last draggable regions set on the window (for dimctl state).
     pub(super) static DRAG_REGIONS: RefCell<Vec<(i32, i32, i32, i32, i32)>> = const { RefCell::new(Vec::new()) };
@@ -271,6 +274,10 @@ pub fn is_embedded_browser(id: i32) -> bool {
 
 pub fn prompt_active() -> bool {
     PROMPT_ACTIVE.get()
+}
+
+pub fn prompt_enter_ok() -> bool {
+    PROMPT_ENTER.get()
 }
 
 /// A page (video, slides) is fullscreen: Esc should leave it.
@@ -485,6 +492,15 @@ impl Dim {
             Action::LoadError { browser, code, text, url } => {
                 if let Some(t) = self.tab_by_browser_mut(browser) {
                     t.load_error = Some((code, text, url));
+                }
+            }
+            Action::Crashed { browser, reason } => {
+                if let Some(t) = self.tab_by_browser_mut(browser) {
+                    t.loading = false;
+                    t.load_error = Some((0, format!("page crashed: {reason}  ·  ⌘R to reload"), t.url.clone()));
+                    let id = t.id;
+                    t.look.replace(None);
+                    self.refresh_tab(id);
                 }
             }
             Action::Status { browser, text } => {

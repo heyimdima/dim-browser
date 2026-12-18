@@ -298,6 +298,51 @@ wrap_request_handler! {
     struct DimRequestHandler;
 
     impl RequestHandler {
+        // An untrusted certificate (self-signed dev servers, expired certs):
+        // ask instead of failing outright. Cancel is the default.
+        fn on_certificate_error(
+            &self,
+            browser: Option<&mut Browser>,
+            cert_error: Errorcode,
+            request_url: Option<&CefString>,
+            _ssl_info: Option<&mut Sslinfo>,
+            callback: Option<&mut Callback>,
+        ) -> ::std::os::raw::c_int {
+            let Some(cb) = callback else { return 0 };
+            let url = s(request_url);
+            dispatch(Action::Permission(PromptRequest {
+                browser: id(&browser),
+                prompt_id: 0,
+                origin: url.clone(),
+                bits: 0,
+                media: true,
+                note: format!(
+                    "{}: untrusted certificate ({})",
+                    host_of(&url),
+                    error_name(cert_error).trim_start_matches("ERR_CERT_").to_lowercase().replace('_', " ")
+                ),
+                callback: PromptCallback::Cert(cb.clone()),
+            }));
+            1
+        }
+
+        fn on_render_process_terminated(
+            &self,
+            browser: Option<&mut Browser>,
+            status: TerminationStatus,
+            _error_code: ::std::os::raw::c_int,
+            _error_string: Option<&CefString>,
+        ) {
+            let reason = if status == TerminationStatus::PROCESS_OOM {
+                "out of memory"
+            } else if status == TerminationStatus::PROCESS_WAS_KILLED {
+                "process was killed"
+            } else {
+                "renderer crashed"
+            };
+            dispatch(Action::Crashed { browser: id(&browser), reason: reason.into() });
+        }
+
         // ⌘-click and middle-click arrive here (not as popups) in Alloy style.
         fn on_open_urlfrom_tab(
             &self,
@@ -316,6 +361,17 @@ wrap_request_handler! {
             }
         }
     }
+}
+
+/// "ERR_CERT_AUTHORITY_INVALID" etc.
+fn error_name(code: Errorcode) -> String {
+    format!("{:?}", cef::sys::cef_errorcode_t::from(code))
+}
+
+/// Host part of a URL, for messages.
+fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest).to_string()
 }
 
 wrap_keyboard_handler! {
@@ -341,7 +397,7 @@ wrap_keyboard_handler! {
             // A permission prompt is showing: ↩ allows, esc denies.
             if ui::prompt_active() && e.modifiers & (commands::CMD | commands::CTRL | commands::ALT) == 0 {
                 match e.windows_key_code {
-                    commands::VK_RETURN => {
+                    commands::VK_RETURN if ui::prompt_enter_ok() => {
                         dispatch(Action::PromptAnswer { allow: true });
                         return 1;
                     }
@@ -470,6 +526,7 @@ wrap_permission_handler! {
                 origin: s(requesting_origin),
                 bits: requested_permissions,
                 media: true,
+                note: String::new(),
                 callback: PromptCallback::Media(cb.clone()),
             }));
             1
@@ -490,6 +547,7 @@ wrap_permission_handler! {
                 origin: s(requesting_origin),
                 bits: requested_permissions,
                 media: false,
+                note: String::new(),
                 callback: PromptCallback::Prompt(cb.clone()),
             }));
             1

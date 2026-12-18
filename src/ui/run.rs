@@ -104,6 +104,11 @@ impl Dim {
                 self.refresh_status();
             }
             Command::DevTools => self.toggle_devtools(),
+            Command::Print => {
+                if let Some(h) = host {
+                    h.print();
+                }
+            }
             Command::ViewSource => {
                 if let Some(url) = self.active_tab().map(|t| t.url.clone()) {
                     if url.starts_with("http") || url.starts_with("file:") {

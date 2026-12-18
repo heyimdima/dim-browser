@@ -57,4 +57,4 @@ pub const PALETTE_ROW_H: i32 = 28;
 pub const PALETTE_FOOTER_H: i32 = 26;
 pub const PALETTE_INPUT_H: i32 = 38;
 
-pub const PROMPT_W: i32 = 560;
+pub const PROMPT_W: i32 = 640;
