@@ -108,10 +108,15 @@ fn submenu(mtm: MainThreadMarker, bar: &NSMenu, title: &str) -> Retained<NSMenu>
     menu
 }
 
-pub fn install(mtm: MainThreadMarker, app: &NSApplication, handler: &Handler) {
+/// Builds the menu bar. Returns the Extensions menu, which the app fills.
+pub fn install(mtm: MainThreadMarker, app: &NSApplication, handler: &Handler) -> Retained<NSMenu> {
     let bar = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!(""));
 
     let dim = submenu(mtm, &bar, "Dim");
+    let default = item(mtm, "Make Dim the Default Browser…", Some(sel!(makeDefault:)), "", 0);
+    unsafe { default.setTarget(Some(handler)) };
+    dim.addItem(&default);
+    dim.addItem(&NSMenuItem::separatorItem(mtm));
     dim.addItem(&item(mtm, "Hide Dim", Some(sel!(hide:)), "h", CMD));
     dim.addItem(&item(mtm, "Hide Others", Some(sel!(hideOtherApplications:)), "h", CMD | ALT));
     dim.addItem(&NSMenuItem::separatorItem(mtm));
@@ -158,10 +163,13 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication, handler: &Handler) {
         spaces.addItem(&it);
     }
 
+    let extensions = submenu(mtm, &bar, "Extensions");
+
     let window = submenu(mtm, &bar, "Window");
     window.addItem(&item(mtm, "Minimize", Some(sel!(performMiniaturize:)), "m", CMD));
     window.addItem(&item(mtm, "Zoom", Some(sel!(performZoom:)), "", 0));
     window.addItem(&item(mtm, "Enter Full Screen", Some(sel!(toggleFullScreen:)), "f", CMD | CTRL));
     app.setWindowsMenu(Some(&window));
     app.setMainMenu(Some(&bar));
+    extensions
 }

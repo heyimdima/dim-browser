@@ -1,0 +1,44 @@
+"""Local test server for e2e.sh: plain HTTP on argv[1], and (if a cert is
+given as argv[3] / key argv[4]) HTTPS with that self-signed cert on argv[2]."""
+import base64, http.server, ssl, sys, threading
+
+PAGES = sys.argv[5] if len(sys.argv) > 5 else "."
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, code, body, ctype="text/html; charset=utf-8", extra=()):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in extra: self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/auth":
+            want = "Basic " + base64.b64encode(b"dim:secret").decode()
+            if self.headers.get("Authorization") != want:
+                return self.send(401, b"no", extra=[("WWW-Authenticate", 'Basic realm="dim test"')])
+            return self.send(200, b"<title>secret page</title>ok")
+        if path == "/attach":
+            return self.send(200, b"attached", "text/plain", [("Content-Disposition", 'attachment; filename="attached.txt"')])
+        if path == "/":
+            return self.send(200, b"<title>home</title><h1>home</h1><a id=next href='/two'>two</a>")
+        if path == "/two":
+            return self.send(200, b"<title>two</title><h1>two</h1>")
+        try:
+            with open(PAGES + path, "rb") as f: return self.send(200, f.read())
+        except OSError:
+            return self.send(404, b"<title>404</title>")
+
+def serve(port, cert=None, key=None):
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
+    if cert:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    srv.serve_forever()
+
+if len(sys.argv) > 4 and sys.argv[3]:
+    threading.Thread(target=serve, args=(int(sys.argv[2]), sys.argv[3], sys.argv[4]), daemon=True).start()
+serve(int(sys.argv[1]))

@@ -11,6 +11,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use objc2_web_kit::*;
+use objc2::class;
 use std::ffi::c_void;
 
 fn ptr(web: &WKWebView) -> usize {
@@ -35,6 +36,16 @@ define_class!(
         #[unsafe(method(spaceMenu:))]
         fn space_menu(&self, sender: &NSMenuItem) {
             dispatch(Event::SpaceMenu(sender.tag()));
+        }
+
+        #[unsafe(method(extMenu:))]
+        fn ext_menu(&self, sender: &NSMenuItem) {
+            dispatch(Event::ExtMenu(sender.tag()));
+        }
+
+        #[unsafe(method(makeDefault:))]
+        fn make_default(&self, _sender: &NSMenuItem) {
+            dispatch(Event::MakeDefault);
         }
 
         #[unsafe(method(toggleBlocker:))]
@@ -65,6 +76,16 @@ define_class!(
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
         fn terminate_after_last_window(&self, _app: &NSApplication) -> bool {
             true
+        }
+
+        // Links opened from other apps, or Dim as the default browser.
+        #[unsafe(method(application:openURLs:))]
+        fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
+            for url in urls.iter() {
+                if let Some(s) = url.absoluteString() {
+                    dispatch(Event::Open { url: s.to_string(), background: false });
+                }
+            }
         }
 
         #[unsafe(method(applicationWillTerminate:))]
@@ -156,7 +177,13 @@ define_class!(
             let (flags, button, kind) = unsafe { (action.modifierFlags(), action.buttonNumber(), action.navigationType()) };
             let wants_tab = kind == WKNavigationType::LinkActivated
                 && (flags.contains(NSEventModifierFlags::Command) || button == 2);
-            let mut opened = false;
+            let target = unsafe { action.request().URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
+            // The "proceed anyway" link on Dim's own certificate error page.
+            let proceed = target.starts_with("dim://cert-proceed");
+            if proceed {
+                dispatch(Event::CertProceed(ptr(_web)));
+            }
+            let mut opened = proceed;
             if wants_tab {
                 if let Some(url) = unsafe { action.request().URL() }.and_then(|u| u.absoluteString()) {
                     dispatch(Event::Open { url: url.to_string(), background: !flags.contains(NSEventModifierFlags::Shift) });
@@ -188,6 +215,71 @@ define_class!(
             decision.call((if download { WKNavigationResponsePolicy::Download } else { WKNavigationResponsePolicy::Allow },));
         }
 
+        // Sign-in prompts for password-protected sites, and certificates
+        // the user chose to accept for a host.
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn auth_challenge(&self, _web: &WKWebView, challenge: &NSURLAuthenticationChallenge, done: &DynBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>) {
+            let space = challenge.protectionSpace();
+            let method = space.authenticationMethod().to_string();
+            let host = space.host().to_string();
+            if method == "NSURLAuthenticationMethodServerTrust" {
+                if app::cert_allowed(&host) {
+                    unsafe {
+                        let trust: *mut AnyObject = msg_send![&*space, serverTrust];
+                        if !trust.is_null() {
+                            let cred: Retained<NSURLCredential> = msg_send![class!(NSURLCredential), credentialForTrust: trust];
+                            done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&cred) as *mut _));
+                            return;
+                        }
+                    }
+                }
+                done.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
+                return;
+            }
+            let password = method == "NSURLAuthenticationMethodHTTPBasic" || method == "NSURLAuthenticationMethodHTTPDigest" || method == "NSURLAuthenticationMethodDefault";
+            if !password {
+                done.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
+                return;
+            }
+            if challenge.previousFailureCount() >= 3 {
+                done.call((NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge, std::ptr::null_mut()));
+                return;
+            }
+            // Tests answer without a dialog.
+            let answer = match std::env::var("DIM_TEST_AUTH") {
+                Ok(v) => v.split_once(':').map(|(u, p)| (u.to_string(), p.to_string())),
+                Err(_) => {
+                    let mtm = self.mtm();
+                    let alert = NSAlert::new(mtm);
+                    alert.setMessageText(&NSString::from_str(&format!("Sign in to {host}")));
+                    if let Some(realm) = space.realm() {
+                        alert.setInformativeText(&realm);
+                    }
+                    alert.addButtonWithTitle(ns_string!("Sign In"));
+                    alert.addButtonWithTitle(ns_string!("Cancel"));
+                    let user = NSTextField::textFieldWithString(ns_string!(""), mtm);
+                    user.setPlaceholderString(Some(ns_string!("Name")));
+                    user.setFrame(NSRect::new(NSPoint::new(0.0, 30.0), NSSize::new(240.0, 24.0)));
+                    let pass = NSSecureTextField::new(mtm);
+                    pass.setPlaceholderString(Some(ns_string!("Password")));
+                    pass.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(240.0, 24.0)));
+                    let holder = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(240.0, 54.0)));
+                    holder.addSubview(&user);
+                    holder.addSubview(&pass);
+                    alert.setAccessoryView(Some(&holder));
+                    alert.window().setInitialFirstResponder(Some(&user));
+                    (alert.runModal() == NSAlertFirstButtonReturn).then(|| (user.stringValue().to_string(), pass.stringValue().to_string()))
+                }
+            };
+            match answer {
+                Some((user, pass)) => {
+                    let cred = NSURLCredential::credentialWithUser_password_persistence(&NSString::from_str(&user), &NSString::from_str(&pass), NSURLCredentialPersistence::ForSession);
+                    done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&cred) as *mut _));
+                }
+                None => done.call((NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge, std::ptr::null_mut())),
+            }
+        }
+
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
         fn action_became_download(&self, _web: &WKWebView, _action: &WKNavigationAction, download: &WKDownload) {
             unsafe { download.setDelegate(Some(ProtocolObject::from_ref(self))) };
@@ -209,6 +301,24 @@ define_class!(
         #[unsafe(method_id(webExtensionController:focusedWindowForExtensionContext:))]
         fn ext_focused(&self, _c: &WKWebExtensionController, _ctx: &WKWebExtensionContext) -> Option<Retained<ProtocolObject<dyn WKWebExtensionWindow>>> {
             crate::ext::window().as_ref().map(crate::ext::ExtWindow::proto)
+        }
+
+        // An extension asks for more permissions while running.
+        #[unsafe(method(webExtensionController:promptForPermissions:inTab:forExtensionContext:completionHandler:))]
+        fn ext_permissions(&self, _c: &WKWebExtensionController, permissions: &NSSet<WKWebExtensionPermission>, _tab: Option<&ProtocolObject<dyn WKWebExtensionTab>>, ctx: &WKWebExtensionContext, done: &DynBlock<dyn Fn(std::ptr::NonNull<NSSet<WKWebExtensionPermission>>, *mut NSDate)>) {
+            let allow = std::env::var_os("DIM_TEST").is_some() || {
+                let name = unsafe { ctx.webExtension().displayName() }.map(|s| s.to_string()).unwrap_or_else(|| "An extension".into());
+                let list: Vec<String> = permissions.iter().map(|p| p.to_string()).collect();
+                let alert = NSAlert::new(self.mtm());
+                alert.setMessageText(&NSString::from_str(&format!("“{name}” wants more access")));
+                alert.setInformativeText(&NSString::from_str(&list.join(", ")));
+                alert.addButtonWithTitle(ns_string!("Allow"));
+                alert.addButtonWithTitle(ns_string!("Don’t Allow"));
+                alert.runModal() == NSAlertFirstButtonReturn
+            };
+            let empty = NSSet::<WKWebExtensionPermission>::new();
+            let granted: &NSSet<WKWebExtensionPermission> = if allow { permissions } else { &empty };
+            done.call((std::ptr::NonNull::from(granted), std::ptr::null_mut()));
         }
 
         // An extension's toolbar button was clicked and it has a popup.
@@ -275,6 +385,53 @@ define_class!(
             alert.setMessageText(message);
             alert.runModal();
             done.call(());
+        }
+
+        // prompt()
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn js_prompt(&self, _web: &WKWebView, message: &NSString, default_text: Option<&NSString>, _frame: &WKFrameInfo, done: &DynBlock<dyn Fn(*mut NSString)>) {
+            if let Ok(v) = std::env::var("DIM_TEST_PROMPT") {
+                let s = NSString::from_str(&v);
+                done.call((Retained::as_ptr(&s) as *mut _,));
+                return;
+            }
+            let mtm = self.mtm();
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(message);
+            alert.addButtonWithTitle(ns_string!("OK"));
+            alert.addButtonWithTitle(ns_string!("Cancel"));
+            let field = NSTextField::textFieldWithString(default_text.unwrap_or(ns_string!("")), mtm);
+            field.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(260.0, 24.0)));
+            alert.setAccessoryView(Some(&field));
+            alert.window().setInitialFirstResponder(Some(&field));
+            if alert.runModal() == NSAlertFirstButtonReturn {
+                let s = field.stringValue();
+                done.call((Retained::as_ptr(&s) as *mut _,));
+            } else {
+                done.call((std::ptr::null_mut(),));
+            }
+        }
+
+        // <input type="file">
+        #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+        fn open_panel(&self, _web: &WKWebView, params: &WKOpenPanelParameters, _frame: &WKFrameInfo, done: &DynBlock<dyn Fn(*mut NSArray<NSURL>)>) {
+            if let Ok(path) = std::env::var("DIM_TEST_UPLOAD") {
+                let urls = NSArray::from_retained_slice(&[NSURL::fileURLWithPath(&NSString::from_str(&path))]);
+                done.call((Retained::as_ptr(&urls) as *mut _,));
+                return;
+            }
+            let panel = NSOpenPanel::openPanel(self.mtm());
+            unsafe {
+                panel.setAllowsMultipleSelection(params.allowsMultipleSelection());
+                panel.setCanChooseDirectories(params.allowsDirectories());
+            }
+            panel.setCanChooseFiles(true);
+            if panel.runModal() == NSModalResponseOK {
+                let urls = panel.URLs();
+                done.call((Retained::as_ptr(&urls) as *mut _,));
+            } else {
+                done.call((std::ptr::null_mut(),));
+            }
         }
 
         #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]

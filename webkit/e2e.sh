@@ -1,0 +1,311 @@
+#!/bin/bash
+# End-to-end checks for Dim (WebKit). Drives a real instance through its
+# control socket in a throwaway profile; never touches the keyboard, the
+# mouse, or your own Dim data. Needs no network.
+#
+#   ./e2e.sh              debug build
+#   E2E_RELEASE=1 ./e2e.sh
+#   E2E_ONLY="spaces folders" ./e2e.sh   run some sections (startup always runs)
+#   E2E_KEEP=1 ./e2e.sh          keep the throwaway profile for inspection
+
+cd "$(dirname "$0")" || exit 1
+HERE=$(pwd)
+BUILD=debug; [ -n "$E2E_RELEASE" ] && BUILD=release
+if [ "$BUILD" = release ]; then cargo build --release -q || exit 1; else cargo build -q || exit 1; fi
+DIMW="$HERE/target/$BUILD/dimw"
+CTL="$HERE/target/$BUILD/dimwctl"
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/dim-e2e.XXXXXX")
+export DIM_DATA_DIR="$TMP/profile" DIM_DOWNLOAD_DIR="$TMP/downloads"
+export DIM_TEST=1 DIM_EPHEMERAL=1
+export DIM_TEST_PROMPT=hello DIM_TEST_AUTH=dim:secret DIM_TEST_UPLOAD="$TMP/upload-me.txt"
+mkdir -p "$DIM_DATA_DIR" "$DIM_DOWNLOAD_DIR"
+echo "upload" > "$DIM_TEST_UPLOAD"
+
+PASS=0; FAIL=0; APP_PID=; SRV_PID=
+cleanup() {
+  [ -n "$APP_PID" ] && kill "$APP_PID" 2>/dev/null
+  [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null
+  if [ -n "$E2E_KEEP" ]; then echo "kept: $TMP"; else rm -rf "$TMP"; fi
+}
+trap cleanup EXIT
+
+c() { "$CTL" "$@"; }
+q() { "$CTL" "$@" >/dev/null 2>&1; }
+# j '<python expression>'  with s = state, a = active tab, T = tabs
+j() { "$CTL" state 2>/dev/null | python3 -c "
+import json,sys
+s=json.load(sys.stdin); T=s['tabs']; a=next((t for t in T if t['active']),{})
+print($1)" 2>/dev/null; }
+# ev '<js expression>' -> its JSON value
+ev() { "$CTL" eval "$1" 2>/dev/null | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("value")))' 2>/dev/null; }
+check() { # name expected actual
+  if [ "$2" = "$3" ]; then PASS=$((PASS+1)); printf '  ok    %s\n' "$1"
+  else FAIL=$((FAIL+1)); printf '  FAIL  %s\n        expected: %s\n        actual:   %s\n' "$1" "$2" "$3"; fi
+}
+# until '<python expression>' '<expected>' [seconds]
+until_is() { local n=$(( ${3:-8} * 10 )); while [ $n -gt 0 ]; do [ "$(j "$1")" = "$2" ] && return 0; sleep 0.1; n=$((n-1)); done; return 1; }
+until_ev() { local n=$(( ${3:-8} * 10 )); while [ $n -gt 0 ]; do [ "$(ev "$1")" = "$2" ] && return 0; sleep 0.1; n=$((n-1)); done; return 1; }
+loaded() { sleep 0.25; until_is "a.get('loading')" False "${1:-10}"; }
+# E2E_ONLY may name several sections, space-separated.
+section() { [ -z "$E2E_ONLY" ] || case " $E2E_ONLY " in *" $1 "*) true;; *) false;; esac; }
+launch() {
+  "$DIMW" "$@" > "$TMP/dimw.log" 2>&1 &
+  APP_PID=$!
+  local n=80; while [ $n -gt 0 ]; do q state && return 0; sleep 0.1; n=$((n-1)); done
+  echo "Dim did not start"; cat "$TMP/dimw.log"; exit 1
+}
+
+# --- test server -----------------------------------------------------------
+PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+TLS=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+CERT=; KEY=
+if openssl req -x509 -newkey rsa:2048 -nodes -keyout "$TMP/key.pem" -out "$TMP/cert.pem" -days 2 -subj "/CN=127.0.0.1" >/dev/null 2>&1; then
+  CERT="$TMP/cert.pem"; KEY="$TMP/key.pem"
+fi
+python3 "$HERE/tests/server.py" "$PORT" "$TLS" "$CERT" "$KEY" "$HERE/tests/pages" 2>/dev/null &
+SRV_PID=$!
+W="http://127.0.0.1:$PORT"
+n=50; until curl -s -o /dev/null "$W/" || [ $n -eq 0 ]; do sleep 0.1; n=$((n-1)); done
+
+# --- startup ---------------------------------------------------------------
+echo "startup"
+launch "$W/links.html"
+loaded
+check "engine is webkit" webkit "$(j "s['engine']")"
+check "one tab" 1 "$(j "len(T)")"
+check "page title" links "$(j "a['title']")"
+check "address shown" "127.0.0.1:$PORT/links.html" "$(j "s['status']['address']")"
+
+if section palette; then
+echo "palette"
+q cmd palette
+check "palette opens" True "$(j "s['palette']['open']")"
+q type relo
+check "finds Reload" True "$(j "any(i['title']=='Reload' for i in s['palette']['items'])")"
+q key down; q key up
+check "arrow keys keep selection valid" 0 "$(j "s['palette']['selected']")"
+q key esc
+check "esc closes" False "$(j "s['palette']['open']")"
+q cmd new-tab; q type "127.0.0.1:$PORT/"
+check "typed URL is first suggestion" True "$(j "s['palette']['items'][0]['title'].startswith('Go to')")"
+q key enter; loaded
+check "enter opens it in a new tab" "2 home" "$(j "str(len(T))+' '+a['title']")"
+q cmd open-location
+check "open location shows current URL" "$W/" "$(j "s['palette']['text']")"
+q settext "$W/two"; q key enter; loaded
+check "navigates the same tab" "2 two" "$(j "str(len(T))+' '+a['title']")"
+fi
+
+if section navigation; then
+echo "navigation"
+q open "$W/"; loaded
+q eval "location.href='$W/two', 1"; until_is "a['title']" two
+q cmd back; until_is "a['title']" home
+check "back" home "$(j "a['title']")"
+q cmd forward; until_is "a['title']" two
+check "forward" two "$(j "a['title']")"
+q cmd zoom-in
+check "zoom shows in status" True "$(j "'110%' in s['status']['info']")"
+q cmd zoom-reset
+q cmd close-tab
+fi
+
+if section links; then
+echo "links, find, errors"
+q cmd select-tab-1; N=$(j "len(T)")
+q eval "document.getElementById('blank').click(), 1"; until_is "len(T)" $((N+1))
+loaded
+check "target=_blank opens a tab" "$((N+1)) two" "$(j "str(len(T))+' '+a['title']")"
+q cmd close-tab
+check "close tab" "$N" "$(j "len(T)")"
+q cmd reopen-closed-tab; until_is "len(T)" $((N+1))
+check "reopen closed tab" "$((N+1))" "$(j "len(T)")"
+q cmd close-tab
+q cmd select-tab-1; q cmd find; q type needle
+check "find mode" Find "$(j "s['palette']['mode']")"
+q key enter; q key esc
+check "find leaves the tab alive" links "$(j "a['title']")"
+q open "http://127.0.0.1:1/nothing"; until_is "a['title']" "Can’t open page"
+check "error page" "Can’t open page" "$(j "a['title']")"
+check "error page keeps the address" "http://127.0.0.1:1/nothing" "$(j "a['url']")"
+q cmd close-tab
+fi
+
+if section dialogs; then
+echo "dialogs, uploads, sign-in, certificates"
+q open "$W/prompt.html"; until_is "a['title']" "prompt:hello"
+check "prompt() returns the typed value" "prompt:hello" "$(j "a['title']")"
+q cmd close-tab
+q open "$W/upload.html"; loaded
+q eval "document.getElementById('f').click(), 1"; until_is "a['title']" "picked:upload-me.txt"
+check "file upload picks a file" "picked:upload-me.txt" "$(j "a['title']")"
+q cmd close-tab
+q open "$W/auth"; until_is "a['title']" "secret page"
+check "HTTP sign-in" "secret page" "$(j "a['title']")"
+q cmd close-tab
+if [ -n "$CERT" ]; then
+  q open "https://127.0.0.1:$TLS/"; until_is "a['title']" "Can’t open page"
+  check "untrusted certificate is refused" "Can’t open page" "$(j "a['title']")"
+  check "error page offers to proceed" true "$(ev "!!document.querySelector('a[href^=\"dim://cert-proceed\"]')")"
+  q eval "document.querySelector('a').click(), 1"; until_is "a['title']" home
+  check "proceed anyway loads the page" home "$(j "a['title']")"
+  q cmd close-tab
+else
+  echo "  skip  certificate checks (no openssl)"
+fi
+q open "$W/links.html"; loaded
+q eval "location.href='dim://cert-proceed', 1"; sleep 0.4
+check "a web page cannot trigger proceed" links "$(j "a['title']")"
+q cmd close-tab
+fi
+
+if section downloads; then
+echo "downloads"
+q cmd select-tab-1
+q eval "document.getElementById('dl').click(), 1"
+n=40; until [ -f "$DIM_DOWNLOAD_DIR/dim-test.txt" ] || [ $n -eq 0 ]; do sleep 0.1; n=$((n-1)); done
+check "download link saves the file" "hello from dim" "$(cat "$DIM_DOWNLOAD_DIR/dim-test.txt" 2>/dev/null)"
+q eval "document.getElementById('dl').click(), 1"
+n=40; until [ -f "$DIM_DOWNLOAD_DIR/dim-test (2).txt" ] || [ $n -eq 0 ]; do sleep 0.1; n=$((n-1)); done
+check "second download does not overwrite" yes "$([ -f "$DIM_DOWNLOAD_DIR/dim-test (2).txt" ] && echo yes)"
+q open "$W/attach"
+n=40; until [ -f "$DIM_DOWNLOAD_DIR/attached.txt" ] || [ $n -eq 0 ]; do sleep 0.1; n=$((n-1)); done
+check "attachment response is saved" attached "$(cat "$DIM_DOWNLOAD_DIR/attached.txt" 2>/dev/null)"
+check "downloads are listed" True "$(j "any(d[0]=='attached.txt' for d in s['downloads'])")"
+q cmd close-tab
+fi
+
+if section tabs; then
+echo "tabs"
+while [ "$(j "len(T)")" -gt 1 ]; do q cmd select-tab-2; q cmd close-tab; done
+q open "$W/"; loaded; q open "$W/two"; loaded
+check "three tabs" 3 "$(j "len(T)")"
+q cmd select-tab-1; check "select tab 1" links "$(j "a['title']")"
+q cmd next-tab;     check "next tab" home "$(j "a['title']")"
+q cmd prev-tab;     check "previous tab" links "$(j "a['title']")"
+q cmd last-tab;     check "last tab" two "$(j "a['title']")"
+q cmd move-tab-left
+check "move tab left" "links two home" "$(j "' '.join(t['title'] for t in T)")"
+q drag-tab 0 600 45
+check "drag reorders in the top bar" "two home links" "$(j "' '.join(t['title'] for t in sorted(T,key=lambda t:t['x']))")"
+q hover 0
+check "hover shows the close button" True "$(j "T[0]['close_visible']")"
+q unhover 0
+q cmd duplicate-tab; loaded
+check "duplicate tab" 4 "$(j "len(T)")"
+q cmd close-tab
+fi
+
+if section sidebar; then
+echo "sidebar"
+q cmd toggle-sidebar
+check "sidebar docks and the page makes room" "True 280" "$(j "str(s['layout']['vertical'])+' '+str(int(s['layout']['content_x']))")"
+q drag-sidebar 360
+check "drag resizes it" 360 "$(j "int(s['layout']['content_x'])")"
+q drag-sidebar 40
+check "width is clamped" 160 "$(j "int(s['layout']['content_x'])")"
+q drag-sidebar 280
+q cmd toggle-sidebar
+check "hidden sidebar gives the page full width" "False 0" "$(j "str(s['layout']['sidebar'])+' '+str(int(s['layout']['content_x']))")"
+q peek
+check "edge hover floats it over the page" "True 0" "$(j "str(s['layout']['floating'])+' '+str(int(s['layout']['content_x']))")"
+q unpeek
+check "leaving hides it" False "$(j "s['layout']['floating']")"
+q cmd toggle-vertical-tabs
+check "back to the top bar" False "$(j "s['layout']['vertical']")"
+fi
+
+if section spaces; then
+echo "spaces"
+N=$(j "len(T)")
+q space new Work
+check "new space is active and has its own tab" "1 Work 1" "$(j "str(s['spaces']['active'])+' '+s['spaces']['list'][1]['name']+' '+str(sum(1 for t in T if t['space']==1))")"
+check "other space's tabs are hidden" 0 "$(j "sum(1 for t in T if t['space']==0 and t['shown'])")"
+q open "$W/two"; loaded
+q space swipe 80
+check "swipe right goes to the previous space" 0 "$(j "s['spaces']['active']")"
+q space swipe -80
+check "swipe left goes to the next space" 1 "$(j "s['spaces']['active']")"
+check "space remembers its tab" two "$(j "a['title']")"
+q space rename 1 Office
+check "rename" Office "$(j "s['spaces']['list'][1]['name']")"
+q space hover on; check "hover expands the bar" True "$(j "s['spaces']['hover']")"; q space hover off
+q space delete 1
+check "delete moves its tabs to the neighbour" "1 True" "$(j "str(len(s['spaces']['list']))+' '+str(all(t['space']==0 for t in T))")"
+while [ "$(j "len(T)")" -gt "$N" ]; do q cmd last-tab; q cmd close-tab; done
+fi
+
+if section folders; then
+echo "folders"
+q cmd select-tab-1
+q folder new Dev
+check "new folder" "Dev True" "$(j "s['folders'][0]['name']+' '+str(s['folders'][0]['open'])")"
+FID=$(j "s['folders'][0]['id']")
+HOME_I=$(j "next(i for i,t in enumerate(T) if t['title']=='home')")
+q drag-tab "$HOME_I" 30 45
+check "dragging onto the folder chip keeps the tab there" "$FID" "$(j "next(t['folder'] for t in T if t['title']=='home')")"
+HOME_I=$(j "next(i for i,t in enumerate(T) if t['title']=='home')")
+q click tab "$HOME_I"; loaded
+q eval "location.href='$W/two', 1"; until_is "a['title']" two
+q cmd close-tab; sleep 0.3
+check "closing a folder tab puts it to sleep at its kept address" "True $W/ home" "$(j "next(str(t['sleeping'])+' '+t['url']+' '+t['title'] for t in T if t['folder'])")"
+FI=$(j "next(i for i,t in enumerate(T) if t['folder'])")
+q click tab "$FI"; q cmd reload; until_is "a['title']" home
+check "reload right after waking it loads its address" "home $W/" "$(j "a['title']+' '+a['url']")"
+q cmd select-tab-2
+q folder toggle "$FID"
+check "collapsing hides its tabs" False "$(j "next(t['shown'] for t in T if t['folder'])")"
+q folder toggle "$FID"
+q cmd toggle-vertical-tabs
+check "folder shows in the sidebar too" True "$(j "next(t['shown'] for t in T if t['folder'])")"
+q cmd toggle-vertical-tabs
+q folder rename "$FID" Tools
+check "rename folder" Tools "$(j "s['folders'][0]['name']")"
+fi
+
+if section blocker; then
+echo "content blocker"
+q cmd select-tab-1; q cmd reload; loaded
+q eval "fetch('https://ad.doubleclick.net/x',{mode:'no-cors'}).catch(()=>0), 1"
+until_is "a['blocked']>=1" True 5
+check "tracker request is blocked and counted" True "$(j "a['blocked']>=1")"
+check "status line shows the count" True "$(j "'blocked' in s['status']['info']")"
+fi
+
+if section extensions; then
+echo "extensions"
+q ext add "$HERE/tests/ext/hello"; until_is "len(s['extensions'])" 1
+check "extension is added after consent" "Dim Test Extension" "$(j "s['extensions'][0]")"
+q open "$W/"; loaded
+until_ev "document.documentElement.dataset.dimExt" '"content-script-ran"' 5
+check "content script runs" '"content-script-ran"' "$(ev "document.documentElement.dataset.dimExt")"
+until_ev "(document.documentElement.dataset.dimBg||'').includes('background')" true 5
+check "background script answers and sees tabs" true "$(ev "JSON.parse(document.documentElement.dataset.dimBg).tabCount >= 2")"
+q click ext 0; sleep 0.5
+check "popup click does not crash" True "$(j "len(T)>0")"
+q ext toggle 0
+check "disable unloads it" "0 False" "$(j "str(len(s['extensions']))+' '+str(s['ext_items'][0]['enabled'])")"
+q ext toggle 0; until_is "len(s['extensions'])" 1
+check "enable loads it again" 1 "$(j "len(s['extensions'])")"
+q cmd close-tab
+fi
+
+# --- quit and restore ------------------------------------------------------
+if section session; then
+echo "quit and restore"
+q space new Later; q open "$W/two"; loaded
+BEFORE=$(j "str(len(s['spaces']['list']))+' '+str(len(s['folders']))+' '+str(len(s['ext_items']))")
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+check "quit removes the socket" no "$([ -S "$DIM_DATA_DIR/dim.sock" ] && echo yes || echo no)"
+launch
+sleep 0.6
+check "spaces, folders and extensions come back" "$BEFORE" "$(j "str(len(s['spaces']['list']))+' '+str(len(s['folders']))+' '+str(len(s['ext_items']))")"
+check "the active space and tab come back" "Later two" "$(j "s['spaces']['list'][s['spaces']['active']]['name']+' '+a['title']")"
+check "other tabs wait unloaded" True "$(j "all(t['sleeping'] for t in T if not t['active'])")"
+check "folder tab keeps its folder" True "$(j "any(t['folder'] for t in T)")"
+fi
+
+echo
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

@@ -88,6 +88,15 @@ enum RowTarget {
     Tab(u32),
 }
 
+/// One extension the user added, in `extensions/extensions.json`.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct ExtItem {
+    /// An installed Safari extension (.appex) rather than a folder.
+    safari: bool,
+    path: String,
+    enabled: bool,
+}
+
 struct SpaceChip {
     chip: Retained<DimView>,
     dot: Retained<NSView>,
@@ -150,13 +159,18 @@ pub enum Event {
     ExtActivate(u32),
     ExtClose(u32),
     ExtPopup(Retained<WKWebExtensionAction>, Retained<WKWebExtensionContext>),
-    /// A web extension finished parsing: (folder name, extension or error).
-    Extension(String, Result<Retained<WKWebExtension>, String>),
+    /// A web extension was read from disk (or failed to).
+    ExtensionRead { path: String, safari: bool, ask: bool, result: Result<Retained<WKWebExtension>, String> },
+    SafariExtensions(Vec<String>),
+    ExtMenu(isize),
     /// The background conversion of the full filter lists finished.
     FullBuilt(Option<Vec<blocker::Chunk>>),
     /// One full-list chunk came back from WebKit (found or compiled).
     FullRule { id: String, list: Option<Retained<WKContentRuleList>>, rules: usize, fresh: bool },
     ToggleBlocker,
+    /// "Proceed anyway" was clicked on a certificate error page.
+    CertProceed(usize),
+    MakeDefault,
     Click(Role, u32),
     Middle(Role, u32),
     Hover(Role, u32, bool),
@@ -200,6 +214,8 @@ struct Tab {
     pending: Option<String>,
     /// The address that failed, while its error page is showing.
     failed: Option<String>,
+    /// Host with a bad certificate, while its error page offers to proceed.
+    cert_host: Option<String>,
     zoom: f64,
     /// Requests the blocker stopped on the current page.
     blocked: u32,
@@ -208,6 +224,7 @@ struct Tab {
     /// The folder keeping this tab, and the address it returns to.
     folder: Option<u32>,
     home: Option<String>,
+    home_title: Option<String>,
     /// This tab as extensions see it.
     ext: Retained<ExtTab>,
     view: TabView,
@@ -286,6 +303,13 @@ pub struct App {
     /// Runs web extensions (same format Safari uses) in every tab.
     ext_controller: Retained<WKWebExtensionController>,
     extensions: Vec<(String, Retained<WKWebExtensionContext>)>,
+    /// Path of each running extension, same order.
+    ext_paths: Vec<String>,
+    /// Every extension the user added (running or switched off).
+    ext_items: Vec<ExtItem>,
+    /// Safari extensions installed on this Mac (paths to .appex).
+    safari_found: Vec<String>,
+    ext_menu: Retained<NSMenu>,
     /// One status-line button per extension, same order.
     ext_buttons: Vec<(Retained<DimView>, Retained<NSImageView>)>,
     /// The full filter lists; used instead of `rules` once present.
@@ -330,6 +354,23 @@ pub struct App {
     ephemeral: bool,
     /// Driven by the test harness: never take focus, always paint.
     test: bool,
+}
+
+thread_local! {
+    /// Hosts whose certificate the user chose to accept, for this run only.
+    static CERT_OK: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+}
+
+pub fn cert_allowed(host: &str) -> bool {
+    CERT_OK.with(|c| c.borrow().contains(host))
+}
+
+/// "host" of a URL, without port.
+fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map(|p| p.1).unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit_once('@').map(|p| p.1).unwrap_or(authority);
+    host.split(':').next().unwrap_or("").to_ascii_lowercase()
 }
 
 thread_local! {
@@ -427,7 +468,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     let session = Session::load(&data_dir);
     let handler = Handler::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*handler)));
-    menu::install(mtm, app, &handler);
+    let ext_menu = menu::install(mtm, app, &handler);
 
     let frame = match session.bounds {
         Some([x, y, w, h]) if w >= 480 && h >= 320 => rect(x as f64, y as f64, w as f64, h as f64),
@@ -626,6 +667,10 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         rules: None,
         ext_controller: unsafe { WKWebExtensionController::new(mtm) },
         extensions: Vec::new(),
+        ext_paths: Vec::new(),
+        ext_items: Vec::new(),
+        safari_found: Vec::new(),
+        ext_menu,
         ext_buttons: Vec::new(),
         full: Vec::new(),
         full_pending: Vec::new(),
@@ -933,11 +978,13 @@ impl App {
             icon_url: String::new(),
             pending: None,
             failed: None,
+            cert_host: None,
             zoom: 1.0,
             blocked: 0,
             space: self.space,
             folder: None,
             home: None,
+            home_title: None,
             view: TabView { pill, icon, title, hint, close, close_icon },
         });
         self.sync_ext();
@@ -967,6 +1014,7 @@ impl App {
         let Some(tab) = self.tabs.get_mut(i) else { return };
         tab.pending = None;
         tab.failed = None;
+        tab.cert_host = None;
         tab.url = url.to_string();
         if let Some(u) = NSURL::URLWithString(&ns(url)) {
             unsafe { tab.web.loadRequest(&NSURLRequest::requestWithURL(&u)) };
@@ -1018,6 +1066,9 @@ impl App {
             let home = tab.home.clone().unwrap_or_else(|| tab.url.clone());
             tab.pending = Some(home.clone());
             tab.url = home;
+            if let Some(title) = &tab.home_title {
+                tab.title = title.clone();
+            }
             tab.loading = false;
             tab.progress = 0.0;
             tab.blocked = 0;
@@ -1148,7 +1199,12 @@ impl App {
             }
             Event::FullBuilt(chunks) => self.full_built(chunks),
             Event::FullRule { id, list, rules, fresh } => self.full_rule(id, list, rules, fresh),
-            Event::Extension(name, result) => self.extension_parsed(name, result),
+            Event::ExtensionRead { path, safari, ask, result } => self.extension_read(path, safari, ask, result),
+            Event::SafariExtensions(found) => {
+                self.safari_found = found;
+                self.rebuild_ext_menu();
+            }
+            Event::ExtMenu(tag) => self.ext_menu_action(tag),
             Event::ExtActivate(id) => {
                 if let Some(i) = self.index_of(id) {
                     self.activate(i);
@@ -1179,6 +1235,22 @@ impl App {
                     if i == self.active {
                         self.refresh_status();
                     }
+                }
+            }
+            Event::CertProceed(ptr) => {
+                // Only honoured from Dim's own certificate error page.
+                if let Some(i) = self.index_of_web(ptr) {
+                    if let (Some(url), Some(host)) = (self.tabs[i].failed.clone(), self.tabs[i].cert_host.clone()) {
+                        CERT_OK.with(|c| c.borrow_mut().insert(host));
+                        self.load(i, &url);
+                    }
+                }
+            }
+            Event::MakeDefault => {
+                let app = NSBundle::mainBundle().bundleURL();
+                let ws = NSWorkspace::sharedWorkspace();
+                for scheme in ["http", "https"] {
+                    ws.setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(&app, &ns(scheme), None);
                 }
             }
             Event::ToggleBlocker => {
@@ -1230,8 +1302,15 @@ impl App {
             Event::PaletteKey(key) => self.palette_key(key),
             Event::Cmd(cmd) => self.run(cmd),
             Event::Open { url, background } => {
-                self.add_tab(Some(&url), None, background);
-                self.layout();
+                // A link that launched Dim replaces the lone start page.
+                let fresh = self.tabs.len() == 1 && self.tabs[0].url.is_empty() && self.tabs[0].pending.is_none();
+                if fresh && !background {
+                    self.load(0, &url);
+                    self.refresh();
+                } else {
+                    self.add_tab(Some(&url), None, background);
+                    self.layout();
+                }
             }
             Event::IconUrl(id, url) => self.want_icon(id, url),
             Event::Icon(url, bytes) => self.got_icon(url, bytes),
@@ -1429,15 +1508,24 @@ impl App {
         let Some(i) = self.index_of_web(ptr) else { return };
         let shown = if url.is_empty() { self.tabs[i].url.clone() } else { url };
         let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
+        // Bad date, untrusted, unknown root, not yet valid.
+        let cert = (-1204..=-1201).contains(&code);
+        let extra = if cert {
+            "<div style='margin-top:14px;max-width:460px'>This site's certificate is not trusted. On a network you don't control, someone could be intercepting the connection.</div>             <a href='dim://cert-proceed' style='margin-top:10px;color:#74a7ff;font-size:13px'>Proceed anyway (this session only)</a>"
+        } else {
+            ""
+        };
         let html = format!(
             "<!doctype html><meta name=color-scheme content=dark><title>Can’t open page</title>\
             <style>html,body{{height:100%;margin:0;background:#0d0f12;color:#8f98a8;font:14px -apple-system,sans-serif}}\
             body{{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center}}\
             b{{font:600 20px -apple-system;color:#e3e7ed}}code{{font:12px ui-monospace,Menlo;color:#5b6474}}</style>\
-            <b>Can’t open this page</b><div>{}</div><code>{}</code>",
+            <b>Can’t open this page</b><div>{}</div><code>{}</code>{}",
             esc(&message),
-            esc(&shown)
+            esc(&shown),
+            extra
         );
+        self.tabs[i].cert_host = cert.then(|| host_of(&shown)).filter(|h| !h.is_empty());
         self.tabs[i].failed = Some(shown.clone());
         self.tabs[i].url = shown;
         unsafe { self.tabs[i].web.loadHTMLString_baseURL(&ns(&html), None) };
@@ -1446,50 +1534,230 @@ impl App {
 
     // ---- extensions -------------------------------------------------------
 
-    /// Load every unpacked extension in `<data>/extensions/<name>/`, and
-    /// each Safari extension the user listed in `extensions/safari.txt`
-    /// (one path to an installed `.appex` per line).
+    /// Start every enabled extension from `extensions.json`.
     fn load_extensions(&mut self) {
         let dir = self.data_dir.join("extensions");
-        for line in std::fs::read_to_string(dir.join("safari.txt")).unwrap_or_default().lines() {
-            let path = line.trim();
-            if path.is_empty() || path.starts_with('#') {
-                continue;
+        let file = dir.join("extensions.json");
+        self.ext_items = match std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<ExtItem>>(&b).ok()) {
+            Some(items) => items,
+            None => {
+                // First run with this file: adopt what earlier builds loaded
+                // (folders in extensions/, paths in safari.txt).
+                let mut items = Vec::new();
+                for line in std::fs::read_to_string(dir.join("safari.txt")).unwrap_or_default().lines() {
+                    let path = line.trim();
+                    if !path.is_empty() && !path.starts_with('#') {
+                        items.push(ExtItem { safari: true, path: path.to_string(), enabled: true });
+                    }
+                }
+                for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                    if entry.path().join("manifest.json").is_file() {
+                        items.push(ExtItem { safari: false, path: entry.path().to_string_lossy().to_string(), enabled: true });
+                    }
+                }
+                items
             }
-            let Some(bundle) = NSBundle::bundleWithPath(&ns(path)) else {
-                eprintln!("dimw: not a bundle: {path}");
-                continue;
-            };
-            let name = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            let block = RcBlock::new(move |ext: *mut WKWebExtension, err: *mut NSError| {
-                let result = match unsafe { Retained::retain(ext) } {
-                    Some(ext) => Ok(ext),
-                    None => Err(unsafe { err.as_ref() }.map(|e| e.localizedDescription().to_string()).unwrap_or_default()),
-                };
-                dispatch(Event::Extension(name.clone(), result));
-            });
-            unsafe { WKWebExtension::extensionWithAppExtensionBundle_completionHandler(&bundle, &block, self.mtm) };
+        };
+        for item in self.ext_items.clone() {
+            if item.enabled {
+                self.parse_extension(&item.path, item.safari, false);
+            }
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else { return };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.join("manifest.json").is_file() {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().to_string();
-            let url = NSURL::fileURLWithPath_isDirectory(&ns(&path.to_string_lossy()), true);
-            let block = RcBlock::new(move |ext: *mut WKWebExtension, err: *mut NSError| {
-                let result = match unsafe { Retained::retain(ext) } {
-                    Some(ext) => Ok(ext),
-                    None => Err(unsafe { err.as_ref() }.map(|e| e.localizedDescription().to_string()).unwrap_or_default()),
-                };
-                dispatch(Event::Extension(name.clone(), result));
-            });
-            unsafe { WKWebExtension::extensionWithResourceBaseURL_completionHandler(&url, &block, self.mtm) };
+        self.rebuild_ext_menu();
+        // Find installed Safari extensions off the main thread.
+        std::thread::Builder::new()
+            .name("dim-safari-ext".into())
+            .spawn(|| {
+                let out = std::process::Command::new("/usr/bin/pluginkit").args(["-m", "-v", "-p", "com.apple.Safari.web-extension"]).output();
+                let text = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+                let found: Vec<String> = text.lines().filter_map(|l| l.find('/').map(|i| l[i..].trim().to_string())).filter(|p| p.ends_with(".appex")).collect();
+                dispatch2::DispatchQueue::main().exec_async(move || dispatch(Event::SafariExtensions(found)));
+            })
+            .ok();
+    }
+
+    fn save_ext_items(&self) {
+        let dir = self.data_dir.join("extensions");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(bytes) = serde_json::to_vec_pretty(&self.ext_items) {
+            let _ = std::fs::write(dir.join("extensions.json"), bytes);
         }
     }
 
-    fn extension_parsed(&mut self, name: String, result: Result<Retained<WKWebExtension>, String>) {
+    /// Read an extension from disk. `ask` means the user is adding it now
+    /// and must agree to what it can access.
+    fn parse_extension(&self, path: &str, safari: bool, ask: bool) {
+        let key = path.to_string();
+        let block = RcBlock::new(move |ext: *mut WKWebExtension, err: *mut NSError| {
+            let result = match unsafe { Retained::retain(ext) } {
+                Some(ext) => Ok(ext),
+                None => Err(unsafe { err.as_ref() }.map(|e| e.localizedDescription().to_string()).unwrap_or_default()),
+            };
+            dispatch(Event::ExtensionRead { path: key.clone(), safari, ask, result });
+        });
+        unsafe {
+            if safari {
+                match NSBundle::bundleWithPath(&ns(path)) {
+                    Some(bundle) => WKWebExtension::extensionWithAppExtensionBundle_completionHandler(&bundle, &block, self.mtm),
+                    None => eprintln!("dimw: not a bundle: {path}"),
+                }
+            } else {
+                let url = NSURL::fileURLWithPath_isDirectory(&ns(path), true);
+                WKWebExtension::extensionWithResourceBaseURL_completionHandler(&url, &block, self.mtm);
+            }
+        }
+    }
+
+    /// What the extension asks for, in plain words, for the consent dialog.
+    fn describe_access(ext: &WKWebExtension) -> String {
+        unsafe {
+            let patterns = ext.allRequestedMatchPatterns();
+            let everywhere = patterns.iter().any(|p| p.matchesAllURLs() || p.matchesAllHosts());
+            let sites = if everywhere {
+                "Read and change pages on all websites".to_string()
+            } else if patterns.count() == 0 {
+                "No website access".to_string()
+            } else {
+                let mut hosts: Vec<String> = patterns.iter().filter_map(|p| p.host()).map(|h| h.to_string()).collect();
+                hosts.sort();
+                hosts.dedup();
+                let more = hosts.len().saturating_sub(6);
+                hosts.truncate(6);
+                format!("Read and change pages on: {}{}", hosts.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() })
+            };
+            let mut perms: Vec<String> = ext.requestedPermissions().iter().map(|p| p.to_string()).collect();
+            perms.sort();
+            if perms.is_empty() { sites } else { format!("{sites}\n\nAlso: {}", perms.join(", ")) }
+        }
+    }
+
+    fn extension_read(&mut self, path: String, safari: bool, ask: bool, result: Result<Retained<WKWebExtension>, String>) {
+        if ask {
+            let Ok(ext) = &result else {
+                self.set_notice("that extension could not be read");
+                return;
+            };
+            if self.ext_items.iter().any(|i| i.path == path) {
+                return;
+            }
+            let name = unsafe { ext.displayName() }.map(|s| s.to_string()).unwrap_or_else(|| "this extension".into());
+            let agreed = self.test || {
+                let alert = NSAlert::new(self.mtm);
+                alert.setMessageText(&ns(&format!("Add “{name}”?")));
+                alert.setInformativeText(&ns(&format!("It will be able to:\n\n{}", Self::describe_access(ext))));
+                alert.addButtonWithTitle(ns_string!("Add Extension"));
+                alert.addButtonWithTitle(ns_string!("Cancel"));
+                alert.runModal() == NSAlertFirstButtonReturn
+            };
+            if !agreed {
+                return;
+            }
+            self.ext_items.push(ExtItem { safari, path: path.clone(), enabled: true });
+            self.save_ext_items();
+        }
+        let name = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        self.extension_parsed(name, path, result);
+        self.rebuild_ext_menu();
+    }
+
+    /// Stop a running extension and take its button away.
+    fn unload_extension(&mut self, path: &str) {
+        let Some(i) = self.ext_paths.iter().position(|p| p == path) else { return };
+        let (_, ctx) = self.extensions.remove(i);
+        self.ext_paths.remove(i);
+        let (button, _) = self.ext_buttons.remove(i);
+        button.removeFromSuperview();
+        for (n, b) in self.ext_buttons.iter().enumerate() {
+            b.0.set_arg(n as u32);
+        }
+        if let Err(e) = unsafe { self.ext_controller.unloadExtensionContext_error(&ctx) } {
+            eprintln!("dimw: extension did not stop: {}", e.localizedDescription());
+        }
+        self.layout();
+    }
+
+    fn rebuild_ext_menu(&self) {
+        let mtm = self.mtm;
+        let menu = &self.ext_menu;
+        menu.removeAllItems();
+        let make = |title: &str, tag: isize, on: bool| {
+            let it = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &ns(title), Some(sel!(extMenu:)), ns_string!("")) };
+            unsafe { it.setTarget(Some(&self.handler)) };
+            it.setTag(tag);
+            it.setState(if on { 1 } else { 0 });
+            it
+        };
+        let label_of = |path: &str| {
+            let loaded = self.ext_paths.iter().position(|p| p == path).map(|i| self.extensions[i].0.clone());
+            loaded.unwrap_or_else(|| std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())
+        };
+        for (i, item) in self.ext_items.iter().enumerate() {
+            let holder = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &ns(&label_of(&item.path)), None, ns_string!("")) };
+            let sub = NSMenu::new(mtm);
+            sub.addItem(&make("Enabled", ((i as isize) << 8) | 1, item.enabled));
+            sub.addItem(&make("Remove", ((i as isize) << 8) | 2, false));
+            holder.setSubmenu(Some(&sub));
+            menu.addItem(&holder);
+        }
+        if !self.ext_items.is_empty() {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        let fresh: Vec<(usize, &String)> = self.safari_found.iter().enumerate().filter(|(_, p)| !self.ext_items.iter().any(|i| &i.path == *p)).collect();
+        for (k, path) in fresh {
+            // ".../1Password for Safari.app/Contents/PlugIns/1Password.appex"
+            let app = path.split('/').find(|c| c.ends_with(".app")).map(|c| c.trim_end_matches(".app").to_string()).unwrap_or_else(|| label_of(path));
+            menu.addItem(&make(&format!("Add “{app}” (installed for Safari)…"), ((k as isize) << 8) | 4, false));
+        }
+        menu.addItem(&make("Add Unpacked Extension…", 3, false));
+    }
+
+    fn ext_menu_action(&mut self, tag: isize) {
+        let (i, code) = ((tag >> 8) as usize, tag & 0xFF);
+        match code {
+            1 => {
+                let Some(item) = self.ext_items.get_mut(i) else { return };
+                item.enabled = !item.enabled;
+                let item = item.clone();
+                self.save_ext_items();
+                if item.enabled {
+                    self.parse_extension(&item.path, item.safari, false);
+                } else {
+                    self.unload_extension(&item.path);
+                }
+                self.rebuild_ext_menu();
+            }
+            2 => {
+                if i < self.ext_items.len() {
+                    let item = self.ext_items.remove(i);
+                    self.save_ext_items();
+                    self.unload_extension(&item.path);
+                    self.rebuild_ext_menu();
+                }
+            }
+            3 => {
+                let panel = NSOpenPanel::openPanel(self.mtm);
+                panel.setCanChooseDirectories(true);
+                panel.setCanChooseFiles(false);
+                panel.setMessage(Some(ns_string!("Choose the folder that contains the extension’s manifest.json")));
+                if panel.runModal() == NSModalResponseOK {
+                    if let Some(path) = panel.URL().and_then(|u| u.path()) {
+                        self.parse_extension(&path.to_string(), false, true);
+                    }
+                }
+            }
+            4 => {
+                if let Some(path) = self.safari_found.get(i).cloned() {
+                    self.parse_extension(&path, true, true);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn extension_parsed(&mut self, name: String, path: String, result: Result<Retained<WKWebExtension>, String>) {
+        if self.ext_paths.contains(&path) {
+            return;
+        }
         let ext = match result {
             Ok(ext) => ext,
             Err(e) => {
@@ -1542,6 +1810,7 @@ impl App {
             button.setToolTip(Some(&ns(&shown)));
             self.status.addSubview(&button);
             self.ext_buttons.push((button, view));
+            self.ext_paths.push(path);
             self.extensions.push((shown, ctx));
         }
         self.layout();
@@ -1779,7 +2048,11 @@ impl App {
             }
             Command::Reload | Command::HardReload => {
                 let failed = self.tabs.get(self.active).and_then(|t| t.failed.clone());
-                if let Some(url) = failed {
+                // While a page is still on its way, WebKit's reload would
+                // reload the page being left (for a tab just woken, a blank
+                // placeholder). Ask again for where the tab is going.
+                let uncommitted = self.tabs.get(self.active).filter(|t| t.loading && !t.url.is_empty() && t.url != "about:blank").map(|t| t.url.clone());
+                if let Some(url) = failed.or(uncommitted) {
                     self.load(self.active, &url);
                 } else if let Some(web) = web {
                     unsafe {
@@ -2430,6 +2703,7 @@ impl App {
         }
         tab.folder = folder;
         tab.home = folder.map(|_| tab.url.clone()).filter(|u| !u.is_empty());
+        tab.home_title = folder.map(|_| tab.title.clone()).filter(|t| !t.is_empty());
         if let Some(f) = self.folders.iter_mut().find(|f| Some(f.id) == folder) {
             f.open = true;
         }
@@ -2860,6 +3134,24 @@ impl App {
                     None => r#"{"ok":false,"error":"unknown target"}"#.into(),
                 }
             }
+            "ext" => {
+                let (what, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+                match what {
+                    "add" => self.parse_extension(arg, false, true),
+                    "add-safari" => self.parse_extension(arg, true, true),
+                    "toggle" => self.ext_menu_action(((arg.parse::<isize>().unwrap_or(0)) << 8) | 1),
+                    "remove" => self.ext_menu_action(((arg.parse::<isize>().unwrap_or(0)) << 8) | 2),
+                    _ => {}
+                }
+                ok
+            }
+            "settext" => {
+                if self.palette.open {
+                    set_text(&self.palette.input, rest);
+                    self.palette_changed();
+                }
+                ok
+            }
             "folder" => {
                 let mut parts = rest.splitn(3, ' ');
                 let (what, a1, a2) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
@@ -3014,7 +3306,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"extensions":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.palette.open,
             self.palette.mode,
@@ -3024,6 +3316,7 @@ impl App {
             json(&self.address_text.stringValue().to_string()),
             json(&self.info.stringValue().to_string()),
             serde_json::to_string(&self.extensions.iter().map(|e| e.0.clone()).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
+            serde_json::to_string(&self.ext_items).unwrap_or_else(|_| "[]".into()),
             self.config.block_trackers,
             self.full.len(),
             self.full_building,
