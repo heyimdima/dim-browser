@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>Dim test: autofocus</title>
+<style>body{background:#fff;font:14px sans-serif;padding:40px}</style>
+<input id="q" autofocus placeholder="page search box">
+<p>the quick brown fox jumps over the lazy dog</p>
+<script>
+// Like docs.rs: grab focus back whenever the page gets focus.
+addEventListener('focus', () => document.getElementById('q').focus());
+</script>
