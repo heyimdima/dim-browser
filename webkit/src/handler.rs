@@ -1,0 +1,240 @@
+//! One Objective-C object that receives every callback (window, web views,
+//! palette input, menu, KVO) and turns it into an `Event`.
+
+use crate::app::{self, Download, Event, Key, dispatch};
+use objc2::runtime::ProtocolObject;
+use crate::menu;
+use block2::DynBlock;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Sel};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use objc2_web_kit::*;
+use std::ffi::c_void;
+
+fn ptr(web: &WKWebView) -> usize {
+    web as *const WKWebView as usize
+}
+
+define_class!(
+    // SAFETY: NSObject allows subclassing; Handler has no Drop and no ivars.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "DimHandler"]
+    pub struct Handler;
+
+    impl Handler {
+        #[unsafe(method(menu:))]
+        fn menu(&self, sender: &NSMenuItem) {
+            if let Some(cmd) = menu::command_for(sender.tag()) {
+                dispatch(Event::Cmd(cmd));
+            }
+        }
+
+        // KVO on each web view; the context is the tab id.
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn observe(&self, _key: Option<&NSString>, _object: *mut AnyObject, _change: *mut AnyObject, context: *mut c_void) {
+            dispatch(Event::Web(context as usize as u32));
+        }
+    }
+
+    unsafe impl NSObjectProtocol for Handler {}
+
+    unsafe impl NSApplicationDelegate for Handler {
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn terminate_after_last_window(&self, _app: &NSApplication) -> bool {
+            true
+        }
+
+        #[unsafe(method(applicationWillTerminate:))]
+        fn will_terminate(&self, _n: &NSNotification) {
+            app::shutdown();
+        }
+    }
+
+    unsafe impl NSWindowDelegate for Handler {
+        #[unsafe(method(windowDidResize:))]
+        fn did_resize(&self, _n: &NSNotification) {
+            dispatch(Event::Layout);
+        }
+
+        #[unsafe(method(windowDidEnterFullScreen:))]
+        fn did_enter_fullscreen(&self, _n: &NSNotification) {
+            dispatch(Event::Layout);
+        }
+
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn did_exit_fullscreen(&self, _n: &NSNotification) {
+            dispatch(Event::Layout);
+        }
+    }
+
+    unsafe impl NSControlTextEditingDelegate for Handler {
+        #[unsafe(method(controlTextDidChange:))]
+        fn text_changed(&self, _n: &NSNotification) {
+            dispatch(Event::PaletteText);
+        }
+
+        #[unsafe(method(control:textView:doCommandBySelector:))]
+        fn do_command(&self, _control: &NSControl, _view: &NSTextView, selector: Sel) -> bool {
+            let shift = NSApplication::sharedApplication(self.mtm())
+                .currentEvent()
+                .map(|e| e.modifierFlags().contains(NSEventModifierFlags::Shift))
+                .unwrap_or(false);
+            let key = if selector == sel!(insertNewline:) {
+                Some(Key::Enter(shift))
+            } else if selector == sel!(cancelOperation:) {
+                Some(Key::Escape)
+            } else if selector == sel!(moveUp:) || selector == sel!(insertBacktab:) {
+                Some(Key::Up)
+            } else if selector == sel!(moveDown:) || selector == sel!(insertTab:) {
+                Some(Key::Down)
+            } else {
+                None
+            };
+            let handled = key.is_some();
+            if let Some(key) = key {
+                dispatch(Event::PaletteKey(key));
+            }
+            handled
+        }
+    }
+
+    unsafe impl NSTextFieldDelegate for Handler {}
+
+    unsafe impl WKNavigationDelegate for Handler {
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn did_finish(&self, web: &WKWebView, _nav: Option<&WKNavigation>) {
+            dispatch(Event::Finished(ptr(web)));
+        }
+
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn did_fail_provisional(&self, web: &WKWebView, _nav: Option<&WKNavigation>, error: &NSError) {
+            let url = error
+                .userInfo()
+                .objectForKey(ns_string!("NSErrorFailingURLStringKey"))
+                .and_then(|o| o.downcast::<NSString>().ok())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            dispatch(Event::Failed(ptr(web), url, error.localizedDescription().to_string(), error.code() as i64));
+        }
+
+        #[unsafe(method(webView:didFailNavigation:withError:))]
+        fn did_fail(&self, web: &WKWebView, _nav: Option<&WKNavigation>, _error: &NSError) {
+            dispatch(Event::Finished(ptr(web)));
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn process_terminated(&self, web: &WKWebView) {
+            dispatch(Event::Crashed(ptr(web)));
+        }
+
+        // ⌘-click and middle-click open links in a background tab.
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide_action(&self, _web: &WKWebView, action: &WKNavigationAction, decision: &DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
+            let (flags, button, kind) = unsafe { (action.modifierFlags(), action.buttonNumber(), action.navigationType()) };
+            let wants_tab = kind == WKNavigationType::LinkActivated
+                && (flags.contains(NSEventModifierFlags::Command) || button == 2);
+            let mut opened = false;
+            if wants_tab {
+                if let Some(url) = unsafe { action.request().URL() }.and_then(|u| u.absoluteString()) {
+                    dispatch(Event::Open { url: url.to_string(), background: !flags.contains(NSEventModifierFlags::Shift) });
+                    opened = true;
+                }
+            }
+            if opened {
+                decision.call((WKNavigationActionPolicy::Cancel,));
+            } else
+            // Links with a `download` attribute.
+            if unsafe { action.shouldPerformDownload() } {
+                decision.call((WKNavigationActionPolicy::Download,));
+            } else {
+                decision.call((WKNavigationActionPolicy::Allow,));
+            }
+        }
+
+        // Anything WebKit cannot show, or the server marks as an
+        // attachment, is saved instead.
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        fn decide_response(&self, _web: &WKWebView, response: &WKNavigationResponse, decision: &DynBlock<dyn Fn(WKNavigationResponsePolicy)>) {
+            let attachment = unsafe { response.response() }
+                .downcast::<NSHTTPURLResponse>()
+                .ok()
+                .and_then(|r| unsafe { r.valueForHTTPHeaderField(ns_string!("Content-Disposition")) })
+                .map(|v| v.to_string().to_ascii_lowercase().starts_with("attachment"))
+                .unwrap_or(false);
+            let download = attachment || !unsafe { response.canShowMIMEType() };
+            decision.call((if download { WKNavigationResponsePolicy::Download } else { WKNavigationResponsePolicy::Allow },));
+        }
+
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        fn action_became_download(&self, _web: &WKWebView, _action: &WKNavigationAction, download: &WKDownload) {
+            unsafe { download.setDelegate(Some(ProtocolObject::from_ref(self))) };
+        }
+
+        #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
+        fn response_became_download(&self, _web: &WKWebView, _response: &WKNavigationResponse, download: &WKDownload) {
+            unsafe { download.setDelegate(Some(ProtocolObject::from_ref(self))) };
+        }
+    }
+
+    unsafe impl WKDownloadDelegate for Handler {
+        #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
+        fn download_destination(&self, download: &WKDownload, _response: &NSURLResponse, name: &NSString, done: &DynBlock<dyn Fn(*mut NSURL)>) {
+            let path = app::download_target(&name.to_string());
+            let shown = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let text = path.to_string_lossy().to_string();
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&text));
+            dispatch(Event::Download(download as *const WKDownload as usize, Download::Started(shown, text)));
+            done.call((Retained::as_ptr(&url) as *mut NSURL,));
+        }
+
+        #[unsafe(method(downloadDidFinish:))]
+        fn download_finished(&self, download: &WKDownload) {
+            dispatch(Event::Download(download as *const WKDownload as usize, Download::Finished));
+        }
+
+        #[unsafe(method(download:didFailWithError:resumeData:))]
+        fn download_failed(&self, download: &WKDownload, _error: &NSError, _resume: Option<&NSData>) {
+            dispatch(Event::Download(download as *const WKDownload as usize, Download::Failed));
+        }
+    }
+
+    unsafe impl WKUIDelegate for Handler {
+        // target=_blank and window.open become tabs.
+        #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn create_web_view(&self, _web: &WKWebView, config: &WKWebViewConfiguration, _action: &WKNavigationAction, _features: &WKWindowFeatures) -> Option<Retained<WKWebView>> {
+            app::popup_tab(config)
+        }
+
+        #[unsafe(method(webViewDidClose:))]
+        fn did_close(&self, web: &WKWebView) {
+            dispatch(Event::Closed(ptr(web)));
+        }
+
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn js_alert(&self, _web: &WKWebView, message: &NSString, _frame: &WKFrameInfo, done: &DynBlock<dyn Fn()>) {
+            let alert = NSAlert::new(self.mtm());
+            alert.setMessageText(message);
+            alert.runModal();
+            done.call(());
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn js_confirm(&self, _web: &WKWebView, message: &NSString, _frame: &WKFrameInfo, done: &DynBlock<dyn Fn(objc2::runtime::Bool)>) {
+            let alert = NSAlert::new(self.mtm());
+            alert.setMessageText(message);
+            alert.addButtonWithTitle(ns_string!("OK"));
+            alert.addButtonWithTitle(ns_string!("Cancel"));
+            let ok = alert.runModal() == NSAlertFirstButtonReturn;
+            done.call((objc2::runtime::Bool::new(ok),));
+        }
+    }
+);
+
+impl Handler {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}

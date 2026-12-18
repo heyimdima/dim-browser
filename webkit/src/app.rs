@@ -1,0 +1,1680 @@
+//! Dim's state and behaviour on WebKit. Everything runs on the main thread;
+//! callbacks become `Event`s that are handled one at a time.
+
+use crate::commands::{Command, PaletteMode};
+use crate::handler::Handler;
+use crate::palette::{self, Item, Sources, TabInfo};
+use crate::store::{self, Bookmarks, Config, History, Session};
+use crate::views::*;
+use crate::{control, menu, omnibox};
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, msg_send, sel};
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use objc2_web_kit::*;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::ffi::c_void;
+use std::sync::mpsc::Sender;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+// Look.
+const BG: u32 = 0x0D0F12;
+const TEXT: u32 = 0xE3E7ED;
+const MUTED: u32 = 0x8F98A8;
+const FAINT: u32 = 0x5B6474;
+const ACCENT: u32 = 0x74A7FF;
+const TAB_H: f64 = 34.0;
+const STATUS_H: f64 = 28.0;
+const PILL_H: f64 = 26.0;
+const SIDE_ROW_H: f64 = 30.0;
+const TAB_MAX_W: f64 = 220.0;
+const PALETTE_W: f64 = 640.0;
+const INPUT_H: f64 = 46.0;
+const ROW_H: f64 = 32.0;
+const ROWS: usize = 9;
+
+pub enum Key {
+    Enter(bool),
+    Escape,
+    Up,
+    Down,
+}
+
+pub enum Download {
+    /// (file name, full path)
+    Started(String, String),
+    Finished,
+    Failed,
+}
+
+/// Where a download is saved: the Downloads folder, never overwriting.
+pub fn download_target(suggested: &str) -> std::path::PathBuf {
+    let dir = std::env::var_os("DIM_DOWNLOAD_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| {
+        std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default().join("Downloads")
+    });
+    let _ = std::fs::create_dir_all(&dir);
+    let name = suggested.replace(['/', ':'], "_");
+    let name = if name.trim().is_empty() { "download".to_string() } else { name };
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
+        _ => (name.clone(), String::new()),
+    };
+    let mut path = dir.join(&name);
+    let mut n = 1;
+    while path.exists() {
+        n += 1;
+        path = dir.join(format!("{stem} ({n}){ext}"));
+    }
+    path
+}
+
+pub enum Event {
+    Download(usize, Download),
+    Click(Role, u32),
+    Middle(Role, u32),
+    Hover(Role, u32, bool),
+    /// A web view's title, URL, progress or loading state changed (tab id).
+    Web(u32),
+    Finished(usize),
+    Failed(usize, String, String, i64),
+    Crashed(usize),
+    Closed(usize),
+    Layout,
+    PaletteText,
+    PaletteKey(Key),
+    Cmd(Command),
+    Open { url: String, background: bool },
+    IconUrl(u32, String),
+    Icon(String, Vec<u8>),
+    ClearNotice(u64),
+    Control(String, Sender<String>),
+}
+
+struct TabView {
+    pill: Retained<DimView>,
+    icon: Retained<NSImageView>,
+    title: Retained<NSTextField>,
+    hint: Retained<NSTextField>,
+    close: Retained<DimView>,
+    close_icon: Retained<NSImageView>,
+}
+
+struct Tab {
+    id: u32,
+    web: Retained<WKWebView>,
+    title: String,
+    url: String,
+    loading: bool,
+    progress: f64,
+    started: Option<Instant>,
+    load_ms: Option<u128>,
+    icon_url: String,
+    /// A restored tab that has not been loaded yet.
+    pending: Option<String>,
+    /// The address that failed, while its error page is showing.
+    failed: Option<String>,
+    zoom: f64,
+    view: TabView,
+}
+
+struct RowView {
+    row: Retained<DimView>,
+    icon: Retained<NSTextField>,
+    title: Retained<NSTextField>,
+    detail: Retained<NSTextField>,
+}
+
+struct PaletteUi {
+    scrim: Retained<DimView>,
+    panel: Retained<NSView>,
+    fx: Retained<NSVisualEffectView>,
+    glass: Retained<NSImageView>,
+    input: Retained<NSTextField>,
+    rule: Retained<NSView>,
+    rows: Vec<RowView>,
+    open: bool,
+    mode: PaletteMode,
+    items: Vec<Item>,
+    selected: usize,
+    found: Option<bool>,
+}
+
+pub struct App {
+    mtm: MainThreadMarker,
+    handler: Retained<Handler>,
+    window: Retained<NSWindow>,
+    root: Retained<DimView>,
+    title: Retained<NSTextField>,
+    tabbar: Retained<DimView>,
+    plus: Retained<DimView>,
+    /// Vertical tabs: a scrolling strip on the left.
+    sidebar: Retained<NSScrollView>,
+    strip: Retained<DimView>,
+    side_new: Retained<DimView>,
+    side_new_icon: Retained<NSImageView>,
+    side_new_text: Retained<NSTextField>,
+    side_rule: Retained<NSView>,
+    /// Which container the tab pills currently sit in.
+    pills_vertical: Option<bool>,
+    downloading: HashMap<usize, (String, String)>,
+    /// Finished downloads (name, path), newest first.
+    downloads: Vec<(String, String)>,
+    /// Holds the active web view. Not flipped: WebKit docks its inspector
+    /// at this view's bottom edge.
+    content: Retained<NSView>,
+    progress: Retained<NSView>,
+    status: Retained<DimView>,
+    back: (Retained<DimView>, Retained<NSImageView>),
+    forward: (Retained<DimView>, Retained<NSImageView>),
+    reload: (Retained<DimView>, Retained<NSImageView>),
+    address: Retained<DimView>,
+    address_text: Retained<NSTextField>,
+    info: Retained<NSTextField>,
+    hint: Retained<DimView>,
+    hint_text: Retained<NSTextField>,
+    palette: PaletteUi,
+    tabs: Vec<Tab>,
+    active: usize,
+    next_id: u32,
+    hover_tab: Option<u32>,
+    closed: Vec<String>,
+    icons: HashMap<String, Retained<NSImage>>,
+    globe: Option<Retained<NSImage>>,
+    notice: String,
+    notice_seq: u64,
+    title_h: f64,
+    data_dir: std::path::PathBuf,
+    history: History,
+    bookmarks: Bookmarks,
+    #[allow(dead_code)]
+    config: Config,
+    user_agent_suffix: String,
+    ephemeral: bool,
+    /// Driven by the test harness: never take focus, always paint.
+    test: bool,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static QUEUE: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
+    static DRAINING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Queue an event; handle it now unless we are already inside a handler.
+pub fn dispatch(ev: Event) {
+    QUEUE.with(|q| q.borrow_mut().push_back(ev));
+    if DRAINING.get() {
+        return;
+    }
+    DRAINING.set(true);
+    while let Some(ev) = QUEUE.with(|q| q.borrow_mut().pop_front()) {
+        APP.with(|a| {
+            if let Some(app) = a.borrow_mut().as_mut() {
+                app.handle(ev);
+            }
+        });
+    }
+    DRAINING.set(false);
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn ns(s: &str) -> Retained<NSString> {
+    NSString::from_str(s)
+}
+
+fn json(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+/// Safari's version, so sites that sniff the user agent see a current Safari.
+fn safari_version() -> String {
+    NSBundle::bundleWithPath(ns_string!("/Applications/Safari.app"))
+        .and_then(|b| b.objectForInfoDictionaryKey(ns_string!("CFBundleShortVersionString")))
+        .and_then(|v| v.downcast::<NSString>().ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "18.0".into())
+}
+
+pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
+    let debug = std::env::var_os("DIM_DEBUG").is_some();
+    let mark = |what: &str| {
+        if debug {
+            eprintln!("dimw: {:>4} ms  {what}", t0.elapsed().as_millis());
+        }
+    };
+    mark("start");
+    let data_dir = store::data_dir();
+    let _ = std::fs::create_dir_all(&data_dir);
+    let config = Config::load(&data_dir);
+    omnibox::set_search_url(&config.search_url);
+    let session = Session::load(&data_dir);
+    let handler = Handler::new(mtm);
+    app.setDelegate(Some(ProtocolObject::from_ref(&*handler)));
+    menu::install(mtm, app, &handler);
+
+    let frame = match session.bounds {
+        Some([x, y, w, h]) if w >= 480 && h >= 320 => rect(x as f64, y as f64, w as f64, h as f64),
+        _ => rect(160.0, 140.0, 1280.0, 820.0),
+    };
+    let window = unsafe {
+        NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            frame,
+            NSWindowStyleMask::Titled
+                | NSWindowStyleMask::Closable
+                | NSWindowStyleMask::Miniaturizable
+                | NSWindowStyleMask::Resizable
+                | NSWindowStyleMask::FullSizeContentView,
+            NSBackingStoreType::Buffered,
+            false,
+        )
+    };
+    unsafe { window.setReleasedWhenClosed(false) };
+    window.setTitlebarAppearsTransparent(true);
+    window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+    window.setTitle(ns_string!("Dim"));
+    window.setMinSize(NSSize::new(480.0, 320.0));
+    window.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
+    window.setBackgroundColor(Some(&rgb(BG, 1.0)));
+    window.setDelegate(Some(ProtocolObject::from_ref(&*handler)));
+    // The height macOS reserves for the traffic lights.
+    let title_h = (window.frame().size.height - window.contentLayoutRect().size.height).max(28.0);
+
+    mark("window created");
+    let root = DimView::new(mtm, Role::None, 0);
+    window.setContentView(Some(&root));
+
+    // Frosted chrome: the desktop shows through, dimmed.
+    let fx = NSVisualEffectView::new(mtm);
+    fx.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
+    fx.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+    fx.setState(NSVisualEffectState::Active);
+    fx.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+    fx.setFrame(root.bounds());
+    root.addSubview(&fx);
+    let tint = NSView::new(mtm);
+    set_bg(&tint, &rgb(BG, 0.62));
+    tint.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+    tint.setFrame(root.bounds());
+    root.addSubview(&tint);
+
+    let title = label(mtm, "Dim", &font(12.0, false, true), &rgb(MUTED, 1.0));
+    title.setAlignment(NSTextAlignment::Center);
+    root.addSubview(&title);
+
+    let tabbar = DimView::new(mtm, Role::None, 0);
+    root.addSubview(&tabbar);
+    let plus = DimView::new(mtm, Role::NewTab, 0);
+    set_radius(&plus, 7.0);
+    let plus_icon = symbol(mtm, "plus", 11.0, &rgb(MUTED, 1.0));
+    plus_icon.setFrame(rect(0.0, 0.0, 28.0, PILL_H));
+    plus.addSubview(&plus_icon);
+    tabbar.addSubview(&plus);
+
+    let sidebar = NSScrollView::new(mtm);
+    sidebar.setDrawsBackground(false);
+    sidebar.setHasVerticalScroller(true);
+    sidebar.setAutohidesScrollers(true);
+    sidebar.setScrollerStyle(NSScrollerStyle::Overlay);
+    sidebar.setHidden(true);
+    let strip = DimView::new(mtm, Role::None, 0);
+    sidebar.setDocumentView(Some(&strip));
+    root.addSubview(&sidebar);
+    let side_new = DimView::new(mtm, Role::NewTab, 0);
+    set_radius(&side_new, 7.0);
+    let side_new_icon = symbol(mtm, "plus", 11.0, &rgb(MUTED, 1.0));
+    let side_new_text = label(mtm, "New Tab", &font(12.0, false, false), &rgb(MUTED, 1.0));
+    side_new.addSubview(&side_new_icon);
+    side_new.addSubview(&side_new_text);
+    strip.addSubview(&side_new);
+    let side_rule = NSView::new(mtm);
+    set_bg(&side_rule, &white(0.06));
+    root.addSubview(&side_rule);
+
+    let content = NSView::new(mtm);
+    set_bg(&content, &rgb(BG, 1.0));
+    root.addSubview(&content);
+    let progress = NSView::new(mtm);
+    set_bg(&progress, &rgb(ACCENT, 1.0));
+    progress.setHidden(true);
+    root.addSubview(&progress);
+
+    let status = DimView::new(mtm, Role::None, 0);
+    root.addSubview(&status);
+    let back = icon_button(mtm, Role::Back, "chevron.left", 11.0, &rgb(MUTED, 1.0));
+    let forward = icon_button(mtm, Role::Forward, "chevron.right", 11.0, &rgb(MUTED, 1.0));
+    let reload = icon_button(mtm, Role::Reload, "arrow.clockwise", 10.5, &rgb(MUTED, 1.0));
+    for b in [&back, &forward, &reload] {
+        status.addSubview(&b.0);
+    }
+    let address = DimView::new(mtm, Role::Address, 0);
+    set_radius(&address, 6.0);
+    let address_text = label(mtm, "", &font(11.5, true, false), &rgb(MUTED, 1.0));
+    address.addSubview(&address_text);
+    status.addSubview(&address);
+    let info = label(mtm, "", &font(11.0, true, false), &rgb(FAINT, 1.0));
+    info.setAlignment(NSTextAlignment::Right);
+    status.addSubview(&info);
+    let hint = DimView::new(mtm, Role::PaletteHint, 0);
+    set_radius(&hint, 6.0);
+    let hint_text = label(mtm, "⌘K", &font(11.0, false, true), &rgb(MUTED, 1.0));
+    hint_text.setAlignment(NSTextAlignment::Center);
+    hint.addSubview(&hint_text);
+    status.addSubview(&hint);
+
+    mark("chrome built");
+    let palette = build_palette(mtm, &root, &handler);
+    mark("palette built");
+
+    let mut app_state = App {
+        mtm,
+        handler,
+        window,
+        root,
+        title,
+        tabbar,
+        plus,
+        sidebar,
+        strip,
+        side_new,
+        side_new_icon,
+        side_new_text,
+        side_rule,
+        pills_vertical: None,
+        downloading: HashMap::new(),
+        downloads: Vec::new(),
+        content,
+        progress,
+        status,
+        back,
+        forward,
+        reload,
+        address,
+        address_text,
+        info,
+        hint,
+        hint_text,
+        palette,
+        tabs: Vec::new(),
+        active: 0,
+        next_id: 1,
+        hover_tab: None,
+        closed: Vec::new(),
+        icons: HashMap::new(),
+        globe: symbol_image("globe", 12.0),
+        notice: String::new(),
+        notice_seq: 0,
+        title_h,
+        history: History::load(&data_dir),
+        bookmarks: Bookmarks::load(&data_dir),
+        config,
+        user_agent_suffix: format!("Version/{} Safari/605.1.15", safari_version()),
+        ephemeral: std::env::var_os("DIM_EPHEMERAL").is_some(),
+        test: std::env::var_os("DIM_TEST").is_some(),
+        data_dir,
+    };
+
+    // Show the window first: creating the first web view is the slowest
+    // part of launch, and the chrome does not need to wait for it.
+    app_state.layout();
+    app_state.window.makeKeyAndOrderFront(None);
+    if std::env::var_os("DIM_TEST").is_none() {
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
+    objc2_quartz_core::CATransaction::flush();
+    mark("window on screen");
+
+    // Restore the session; only the active tab loads now.
+    let cli: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect();
+    for (i, url) in session.urls.iter().enumerate() {
+        let title = session.titles.get(i).cloned().unwrap_or_default();
+        app_state.add_tab(None, Some((url.clone(), title)), true);
+    }
+    for arg in &cli {
+        let url = omnibox::classify(arg).to_url();
+        app_state.add_tab(Some(&url), None, false);
+    }
+    if app_state.tabs.is_empty() {
+        app_state.add_tab(None, None, false);
+        app_state.show_start_page();
+    } else if cli.is_empty() {
+        let i = session.active.min(app_state.tabs.len() - 1);
+        app_state.activate(i);
+    }
+    app_state.layout();
+    mark("tabs created");
+    APP.with(|a| *a.borrow_mut() = Some(app_state));
+    control::serve();
+}
+
+fn build_palette(mtm: MainThreadMarker, root: &DimView, handler: &Handler) -> PaletteUi {
+    let scrim = DimView::new(mtm, Role::Scrim, 0);
+    scrim.setHidden(true);
+    root.addSubview(&scrim);
+
+    // The shadow lives on an outer view so the rounded clip does not cut it.
+    let panel = NSView::new(mtm);
+    panel.setWantsLayer(true);
+    let shadow = NSShadow::new();
+    shadow.setShadowColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 0.0, 0.55)));
+    shadow.setShadowBlurRadius(40.0);
+    shadow.setShadowOffset(NSSize::new(0.0, -14.0));
+    panel.setShadow(Some(&shadow));
+    scrim.addSubview(&panel);
+
+    let fx = NSVisualEffectView::new(mtm);
+    fx.setMaterial(NSVisualEffectMaterial::HUDWindow);
+    fx.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
+    fx.setState(NSVisualEffectState::Active);
+    fx.setWantsLayer(true);
+    if let Some(layer) = fx.layer() {
+        layer.setCornerRadius(14.0);
+        layer.setCornerCurve(unsafe { objc2_quartz_core::kCACornerCurveContinuous });
+        layer.setMasksToBounds(true);
+        layer.setBorderColor(Some(&white(0.14).CGColor()));
+        layer.setBorderWidth(1.0);
+    }
+    panel.addSubview(&fx);
+
+    let glass = symbol(mtm, "magnifyingglass", 14.0, &rgb(MUTED, 1.0));
+    fx.addSubview(&glass);
+    let input = NSTextField::new(mtm);
+    input.setBordered(false);
+    input.setBezeled(false);
+    input.setDrawsBackground(false);
+    input.setFocusRingType(NSFocusRingType::None);
+    input.setFont(Some(&font(16.0, false, false)));
+    input.setTextColor(Some(&rgb(TEXT, 1.0)));
+    unsafe { input.setDelegate(Some(ProtocolObject::from_ref(handler))) };
+    if let Some(cell) = input.cell() {
+        cell.setScrollable(true);
+        cell.setWraps(false);
+    }
+    fx.addSubview(&input);
+    let rule = NSView::new(mtm);
+    set_bg(&rule, &white(0.08));
+    fx.addSubview(&rule);
+
+    let mut rows = Vec::new();
+    for i in 0..ROWS {
+        let row = DimView::new(mtm, Role::Row, i as u32);
+        set_radius(&row, 8.0);
+        let icon = label(mtm, "", &font(13.0, false, false), &rgb(MUTED, 1.0));
+        icon.setAlignment(NSTextAlignment::Center);
+        let title = label(mtm, "", &font(13.5, false, false), &rgb(TEXT, 1.0));
+        let detail = label(mtm, "", &font(11.5, true, false), &rgb(FAINT, 1.0));
+        detail.setAlignment(NSTextAlignment::Right);
+        row.addSubview(&icon);
+        row.addSubview(&title);
+        row.addSubview(&detail);
+        fx.addSubview(&row);
+        rows.push(RowView { row, icon, title, detail });
+    }
+    PaletteUi {
+        scrim,
+        panel,
+        fx,
+        glass,
+        input,
+        rule,
+        rows,
+        open: false,
+        mode: PaletteMode::All,
+        items: Vec::new(),
+        selected: 0,
+        found: None,
+    }
+}
+
+/// A page opened by `window.open` / target=_blank must use WebKit's config.
+pub fn popup_tab(config: &WKWebViewConfiguration) -> Option<Retained<WKWebView>> {
+    APP.with(|a| {
+        let mut guard = a.try_borrow_mut().ok()?;
+        let app = guard.as_mut()?;
+        let i = app.insert_tab(Some(config));
+        app.activate(i);
+        app.layout();
+        Some(app.tabs[i].web.clone())
+    })
+}
+
+pub fn shutdown() {
+    APP.with(|a| {
+        if let Ok(mut guard) = a.try_borrow_mut() {
+            if let Some(app) = guard.as_mut() {
+                app.save_session();
+                app.history.save();
+            }
+        }
+    });
+    control::remove_socket();
+}
+
+impl App {
+    // ---- tabs -----------------------------------------------------------
+
+    fn configuration(&self) -> Retained<WKWebViewConfiguration> {
+        let config = unsafe { WKWebViewConfiguration::new(self.mtm) };
+        unsafe {
+            config.setApplicationNameForUserAgent(Some(&ns(&self.user_agent_suffix)));
+            if self.ephemeral {
+                config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(self.mtm));
+            }
+            let prefs = config.preferences();
+            prefs.setElementFullscreenEnabled(true);
+            // Web Inspector (right-click → Inspect Element, or ⌥⌘I).
+            let _: () = msg_send![&*prefs, setValue: &*NSNumber::new_bool(true), forKey: ns_string!("developerExtrasEnabled")];
+        }
+        config
+    }
+
+    /// Create a tab at the end (not yet active). Returns its index.
+    fn insert_tab(&mut self, config: Option<&WKWebViewConfiguration>) -> usize {
+        let mtm = self.mtm;
+        let id = self.next_id;
+        self.next_id += 1;
+        let own;
+        let config = match config {
+            Some(c) => c,
+            None => {
+                own = self.configuration();
+                &own
+            }
+        };
+        let web = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), self.content.bounds(), config) };
+        unsafe {
+            web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*self.handler)));
+            web.setUIDelegate(Some(ProtocolObject::from_ref(&*self.handler)));
+            web.setAllowsBackForwardNavigationGestures(true);
+            web.setAllowsMagnification(true);
+            web.setInspectable(true);
+            if self.test && web.respondsToSelector(sel!(_setWindowOcclusionDetectionEnabled:)) {
+                let _: () = msg_send![&*web, _setWindowOcclusionDetectionEnabled: false];
+            }
+            web.setUnderPageBackgroundColor(Some(&rgb(BG, 1.0)));
+            for key in ["title", "URL", "estimatedProgress", "loading"] {
+                web.addObserver_forKeyPath_options_context(&self.handler, &ns(key), NSKeyValueObservingOptions::New, id as usize as *mut c_void);
+            }
+        }
+        web.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+
+        let pill = DimView::new(mtm, Role::Tab, id);
+        set_radius(&pill, 7.0);
+        let icon = NSImageView::new(mtm);
+        icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        icon.setImage(self.globe.as_deref());
+        icon.setContentTintColor(Some(&rgb(FAINT, 1.0)));
+        let title = label(mtm, "New Tab", &font(12.0, false, false), &rgb(MUTED, 1.0));
+        let hint = label(mtm, "", &font(10.5, false, true), &rgb(FAINT, 1.0));
+        hint.setAlignment(NSTextAlignment::Center);
+        let close = DimView::new(mtm, Role::TabClose, id);
+        set_radius(&close, 5.0);
+        let close_icon = symbol(mtm, "xmark", 8.5, &rgb(MUTED, 1.0));
+        close_icon.setFrame(rect(0.0, 0.0, 18.0, 18.0));
+        close.addSubview(&close_icon);
+        close.setHidden(true);
+        pill.addSubview(&icon);
+        pill.addSubview(&title);
+        pill.addSubview(&hint);
+        pill.addSubview(&close);
+        if self.config.vertical_tabs {
+            self.strip.addSubview(&pill);
+        } else {
+            self.tabbar.addSubview(&pill);
+        }
+
+        self.tabs.push(Tab {
+            id,
+            web,
+            title: String::new(),
+            url: String::new(),
+            loading: false,
+            progress: 0.0,
+            started: None,
+            load_ms: None,
+            icon_url: String::new(),
+            pending: None,
+            failed: None,
+            zoom: 1.0,
+            view: TabView { pill, icon, title, hint, close, close_icon },
+        });
+        self.tabs.len() - 1
+    }
+
+    /// Open a tab. `restored` tabs keep their URL unloaded until shown.
+    fn add_tab(&mut self, url: Option<&str>, restored: Option<(String, String)>, background: bool) -> usize {
+        let i = self.insert_tab(None);
+        if let Some((url, title)) = restored {
+            self.tabs[i].title = title;
+            self.tabs[i].url = url.clone();
+            self.tabs[i].pending = Some(url);
+            // Stays unloaded until the user (or session restore) shows it.
+            return i;
+        } else if let Some(url) = url {
+            self.load(i, url);
+        }
+        if !background || self.tabs.len() == 1 {
+            self.activate(i);
+        }
+        i
+    }
+
+    fn load(&mut self, i: usize, url: &str) {
+        let Some(tab) = self.tabs.get_mut(i) else { return };
+        tab.pending = None;
+        tab.failed = None;
+        tab.url = url.to_string();
+        if let Some(u) = NSURL::URLWithString(&ns(url)) {
+            unsafe { tab.web.loadRequest(&NSURLRequest::requestWithURL(&u)) };
+        }
+    }
+
+    fn activate(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        if let Some(old) = self.tabs.get(self.active) {
+            if self.active != i {
+                old.web.removeFromSuperview();
+            }
+        }
+        self.active = i;
+        if let Some(url) = self.tabs[i].pending.take() {
+            self.load(i, &url);
+        }
+        let web = self.tabs[i].web.clone();
+        web.setFrame(self.content.bounds());
+        if unsafe { web.superview() }.is_none() {
+            self.content.addSubview(&web);
+        }
+        if !self.palette.open {
+            self.window.makeFirstResponder(Some(&web));
+        }
+        self.refresh();
+    }
+
+    fn close_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(i);
+        if !tab.url.is_empty() && !tab.url.starts_with("about:") {
+            self.closed.push(tab.url.clone());
+        }
+        unsafe {
+            for key in ["title", "URL", "estimatedProgress", "loading"] {
+                tab.web.removeObserver_forKeyPath(&self.handler, &ns(key));
+            }
+            tab.web.setNavigationDelegate(None);
+            tab.web.setUIDelegate(None);
+        }
+        tab.web.removeFromSuperview();
+        tab.view.pill.removeFromSuperview();
+        if self.hover_tab == Some(tab.id) {
+            self.hover_tab = None;
+        }
+        if self.tabs.is_empty() {
+            self.save_session();
+            self.window.close();
+            return;
+        }
+        let next = if i < self.active { self.active - 1 } else { self.active.min(self.tabs.len() - 1) };
+        // The old active view is gone or unchanged; force a clean activate.
+        self.active = usize::MAX;
+        self.activate(next);
+        self.layout();
+    }
+
+    fn index_of(&self, id: u32) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    fn index_of_web(&self, ptr: usize) -> Option<usize> {
+        self.tabs.iter().position(|t| Retained::as_ptr(&t.web) as usize == ptr)
+    }
+
+    fn show_start_page(&mut self) {
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        let html = "<!doctype html><meta name=color-scheme content=dark><title>New Tab</title>\
+            <style>html,body{height:100%;margin:0;background:#0d0f12;color:#5b6474;font:13px -apple-system,sans-serif}\
+            body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}\
+            b{font:600 40px -apple-system;color:#e3e7ed;letter-spacing:-1px}kbd{font:12px ui-monospace,Menlo;color:#8f98a8}</style>\
+            <b>Dim</b><div><kbd>⌘T</kbd> new tab &nbsp; <kbd>⌘L</kbd> address &nbsp; <kbd>⌘K</kbd> anything</div>";
+        unsafe { tab.web.loadHTMLString_baseURL(&ns(html), None) };
+    }
+
+    // ---- events ---------------------------------------------------------
+
+    pub fn handle(&mut self, ev: Event) {
+        match ev {
+            Event::Click(role, arg) => self.click(role, arg),
+            Event::Download(key, state) => match state {
+                Download::Started(name, path) => {
+                    self.set_notice(&format!("↓ {name}"));
+                    self.downloading.insert(key, (name, path));
+                }
+                Download::Finished => {
+                    if let Some(entry) = self.downloading.remove(&key) {
+                        self.set_notice(&format!("✓ {}", entry.0));
+                        self.downloads.insert(0, entry);
+                    }
+                }
+                Download::Failed => {
+                    if let Some((name, _)) = self.downloading.remove(&key) {
+                        self.set_notice(&format!("download failed: {name}"));
+                    }
+                }
+            },
+            Event::Middle(Role::Tab, id) => {
+                if let Some(i) = self.index_of(id) {
+                    self.close_tab(i);
+                }
+            }
+            Event::Middle(..) => {}
+            Event::Hover(role, arg, inside) => self.hover(role, arg, inside),
+            Event::Web(id) => self.web_changed(id),
+            Event::Finished(ptr) => self.finished(ptr),
+            Event::Failed(ptr, url, message, code) => self.failed(ptr, url, message, code),
+            Event::Crashed(ptr) => {
+                if let Some(i) = self.index_of_web(ptr) {
+                    self.set_notice("page crashed — reloading");
+                    unsafe { self.tabs[i].web.reload() };
+                }
+            }
+            Event::Closed(ptr) => {
+                if let Some(i) = self.index_of_web(ptr) {
+                    self.close_tab(i);
+                }
+            }
+            Event::Layout => self.layout(),
+            Event::PaletteText => self.palette_changed(),
+            Event::PaletteKey(key) => self.palette_key(key),
+            Event::Cmd(cmd) => self.run(cmd),
+            Event::Open { url, background } => {
+                self.add_tab(Some(&url), None, background);
+                self.layout();
+            }
+            Event::IconUrl(id, url) => self.want_icon(id, url),
+            Event::Icon(url, bytes) => self.got_icon(url, bytes),
+            Event::ClearNotice(seq) => {
+                if seq == self.notice_seq {
+                    self.notice.clear();
+                    self.refresh_status();
+                }
+            }
+            Event::Control(req, reply) => self.control(&req, reply),
+        }
+    }
+
+    fn click(&mut self, role: Role, arg: u32) {
+        match role {
+            Role::Tab => {
+                if let Some(i) = self.index_of(arg) {
+                    self.activate(i);
+                }
+            }
+            Role::TabClose => {
+                if let Some(i) = self.index_of(arg) {
+                    self.close_tab(i);
+                }
+            }
+            Role::NewTab => self.run(Command::Palette(PaletteMode::NewTab)),
+            Role::Back => self.run(Command::Back),
+            Role::Forward => self.run(Command::Forward),
+            Role::Reload => {
+                let loading = self.tabs.get(self.active).map(|t| t.loading).unwrap_or(false);
+                self.run(if loading { Command::Stop } else { Command::Reload });
+            }
+            Role::Address => self.run(Command::Palette(PaletteMode::Navigate)),
+            Role::PaletteHint => self.run(Command::Palette(PaletteMode::All)),
+            Role::Scrim => self.close_palette(),
+            Role::Row => {
+                self.palette.selected = arg as usize;
+                self.palette_key(Key::Enter(false));
+            }
+            Role::None => {}
+        }
+    }
+
+    fn hover(&mut self, role: Role, arg: u32, inside: bool) {
+        match role {
+            Role::Tab => {
+                self.hover_tab = if inside { Some(arg) } else if self.hover_tab == Some(arg) { None } else { self.hover_tab };
+                self.paint_tabs();
+            }
+            Role::TabClose => {
+                if let Some(i) = self.index_of(arg) {
+                    set_bg(&self.tabs[i].view.close, &white(if inside { 0.16 } else { 0.0 }));
+                    self.tabs[i].view.close_icon.setContentTintColor(Some(&rgb(if inside { TEXT } else { MUTED }, 1.0)));
+                }
+            }
+            Role::NewTab => {
+                set_bg(&self.plus, &white(if inside { 0.08 } else { 0.0 }));
+                set_bg(&self.side_new, &white(if inside { 0.06 } else { 0.0 }));
+            }
+            Role::Back => set_bg(&self.back.0, &white(if inside { 0.08 } else { 0.0 })),
+            Role::Forward => set_bg(&self.forward.0, &white(if inside { 0.08 } else { 0.0 })),
+            Role::Reload => set_bg(&self.reload.0, &white(if inside { 0.08 } else { 0.0 })),
+            Role::Address => set_bg(&self.address, &white(if inside { 0.05 } else { 0.0 })),
+            Role::PaletteHint => set_bg(&self.hint, &white(if inside { 0.12 } else { 0.06 })),
+            Role::Row => {
+                if inside && (arg as usize) < self.palette.items.len() && self.palette.selected != arg as usize {
+                    self.palette.selected = arg as usize;
+                    self.paint_rows();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn web_changed(&mut self, id: u32) {
+        let Some(i) = self.index_of(id) else { return };
+        let tab = &mut self.tabs[i];
+        if tab.pending.is_some() {
+            return;
+        }
+        let (title, url, loading, progress) = unsafe {
+            (
+                tab.web.title().map(|s| s.to_string()).unwrap_or_default(),
+                tab.web.URL().and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default(),
+                tab.web.isLoading(),
+                tab.web.estimatedProgress(),
+            )
+        };
+        if loading && !tab.loading {
+            tab.started = Some(Instant::now());
+            tab.load_ms = None;
+        }
+        if !loading && tab.loading {
+            tab.load_ms = tab.started.take().map(|t| t.elapsed().as_millis());
+        }
+        tab.loading = loading;
+        tab.progress = progress;
+        if tab.failed.is_none() && !url.is_empty() && url != "about:blank" {
+            tab.url = url;
+        } else if tab.failed.is_none() && url == "about:blank" && !loading {
+            tab.url.clear();
+        }
+        if tab.title != title {
+            tab.title = title;
+            if !tab.title.is_empty() {
+                let (u, t) = (tab.url.clone(), tab.title.clone());
+                self.history.set_title(&u, &t);
+            }
+        }
+        self.paint_tabs();
+        if i == self.active {
+            self.refresh_status();
+        }
+    }
+
+    fn finished(&mut self, ptr: usize) {
+        let Some(i) = self.index_of_web(ptr) else { return };
+        let (id, url, title) = (self.tabs[i].id, self.tabs[i].url.clone(), self.tabs[i].title.clone());
+        if self.tabs[i].failed.is_none() {
+            self.history.record(&url, &title);
+        }
+        // Ask the page for its icon; WebKit has no favicon API.
+        let js = "(()=>{const l=[...document.querySelectorAll('link[rel~=\"icon\"],link[rel=\"apple-touch-icon\"]')];\
+            const s=l.find(x=>/32|48|64/.test(x.sizes))||l[0];\
+            return s?s.href:(location.protocol.startsWith('http')?location.origin+'/favicon.ico':'')})()";
+        let block = RcBlock::new(move |value: *mut AnyObject, _err: *mut NSError| {
+            let url = unsafe { value.as_ref() }
+                .and_then(|v| v.downcast_ref::<NSString>())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            dispatch(Event::IconUrl(id, url));
+        });
+        unsafe { self.tabs[i].web.evaluateJavaScript_completionHandler(&ns(js), Some(&block)) };
+        self.save_session();
+    }
+
+    fn failed(&mut self, ptr: usize, url: String, message: String, code: i64) {
+        // -999 is "cancelled" (the user navigated elsewhere): not an error.
+        if code == -999 {
+            return;
+        }
+        let Some(i) = self.index_of_web(ptr) else { return };
+        let shown = if url.is_empty() { self.tabs[i].url.clone() } else { url };
+        let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
+        let html = format!(
+            "<!doctype html><meta name=color-scheme content=dark><title>Can’t open page</title>\
+            <style>html,body{{height:100%;margin:0;background:#0d0f12;color:#8f98a8;font:14px -apple-system,sans-serif}}\
+            body{{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center}}\
+            b{{font:600 20px -apple-system;color:#e3e7ed}}code{{font:12px ui-monospace,Menlo;color:#5b6474}}</style>\
+            <b>Can’t open this page</b><div>{}</div><code>{}</code>",
+            esc(&message),
+            esc(&shown)
+        );
+        self.tabs[i].failed = Some(shown.clone());
+        self.tabs[i].url = shown;
+        unsafe { self.tabs[i].web.loadHTMLString_baseURL(&ns(&html), None) };
+        self.refresh();
+    }
+
+    // ---- favicons -------------------------------------------------------
+
+    fn want_icon(&mut self, id: u32, url: String) {
+        let Some(i) = self.index_of(id) else { return };
+        self.tabs[i].icon_url = url.clone();
+        if url.is_empty() || self.icons.contains_key(&url) {
+            self.paint_tabs();
+            return;
+        }
+        let Some(nsurl) = NSURL::URLWithString(&ns(&url)) else { return };
+        let key = url;
+        let block = RcBlock::new(move |data: *mut NSData, _resp: *mut NSURLResponse, _err: *mut NSError| {
+            let bytes = unsafe { data.as_ref() }.map(|d| d.to_vec()).unwrap_or_default();
+            let key = key.clone();
+            dispatch2::DispatchQueue::main().exec_async(move || dispatch(Event::Icon(key, bytes)));
+        });
+        let task = unsafe { NSURLSession::sharedSession().dataTaskWithURL_completionHandler(&nsurl, &block) };
+        task.resume();
+    }
+
+    fn got_icon(&mut self, url: String, bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            return;
+        }
+        let data = NSData::with_bytes(&bytes);
+        if let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) {
+            self.icons.insert(url, img);
+            self.paint_tabs();
+        }
+    }
+
+    // ---- commands -------------------------------------------------------
+
+    fn run(&mut self, cmd: Command) {
+        let web = self.tabs.get(self.active).map(|t| t.web.clone());
+        let n = self.tabs.len();
+        match cmd {
+            Command::Palette(mode) => self.open_palette(mode),
+            Command::CloseTab => self.close_tab(self.active),
+            Command::ReopenClosedTab => {
+                if let Some(url) = self.closed.pop() {
+                    self.add_tab(Some(&url), None, false);
+                    self.layout();
+                }
+            }
+            Command::DuplicateTab => {
+                if let Some(url) = self.tabs.get(self.active).map(|t| t.url.clone()) {
+                    self.add_tab(Some(&url), None, false);
+                    self.layout();
+                }
+            }
+            Command::NextTab if n > 0 => self.activate((self.active + 1) % n),
+            Command::PrevTab if n > 0 => self.activate((self.active + n - 1) % n),
+            Command::SelectTab(i) => self.activate(i),
+            Command::SelectLastTab if n > 0 => self.activate(n - 1),
+            Command::MoveTabLeft if self.active > 0 => {
+                self.tabs.swap(self.active, self.active - 1);
+                self.active -= 1;
+                self.layout();
+            }
+            Command::MoveTabRight if self.active + 1 < n => {
+                self.tabs.swap(self.active, self.active + 1);
+                self.active += 1;
+                self.layout();
+            }
+            Command::CloseOtherTabs => {
+                let keep = self.tabs.get(self.active).map(|t| t.id);
+                while let Some(i) = self.tabs.iter().position(|t| Some(t.id) != keep) {
+                    self.close_tab(i);
+                }
+            }
+            Command::CloseTabsToRight => {
+                while self.tabs.len() > self.active + 1 {
+                    self.close_tab(self.tabs.len() - 1);
+                }
+            }
+            Command::Reload | Command::HardReload => {
+                let failed = self.tabs.get(self.active).and_then(|t| t.failed.clone());
+                if let Some(url) = failed {
+                    self.load(self.active, &url);
+                } else if let Some(web) = web {
+                    unsafe {
+                        if cmd == Command::HardReload { web.reloadFromOrigin() } else { web.reload() };
+                    }
+                }
+            }
+            Command::Stop => {
+                if let Some(web) = web {
+                    unsafe { web.stopLoading() };
+                }
+            }
+            Command::Back => {
+                if let Some(web) = web {
+                    unsafe { web.goBack() };
+                }
+            }
+            Command::Forward => {
+                if let Some(web) = web {
+                    unsafe { web.goForward() };
+                }
+            }
+            Command::ZoomIn | Command::ZoomOut | Command::ZoomReset => {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.zoom = match cmd {
+                        Command::ZoomIn => (tab.zoom + 0.1).min(3.0),
+                        Command::ZoomOut => (tab.zoom - 0.1).max(0.3),
+                        _ => 1.0,
+                    };
+                    unsafe { tab.web.setPageZoom(tab.zoom) };
+                    self.refresh_status();
+                }
+            }
+            Command::DevTools => {
+                // WebKit's Web Inspector. `_inspector` is not public API.
+                if let Some(web) = web {
+                    unsafe {
+                        if web.respondsToSelector(sel!(_inspector)) {
+                            let inspector: *mut AnyObject = msg_send![&*web, _inspector];
+                            if let Some(inspector) = inspector.as_ref() {
+                                let visible: bool = msg_send![inspector, isVisible];
+                                if visible {
+                                    let _: () = msg_send![inspector, close];
+                                } else {
+                                    let _: () = msg_send![inspector, show];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Command::ToggleBookmark => {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    let on = self.bookmarks.toggle(&tab.url, &tab.title);
+                    self.set_notice(if on { "bookmarked" } else { "bookmark removed" });
+                }
+            }
+            Command::ClearHistory => {
+                self.history.clear();
+                self.set_notice("history cleared");
+            }
+            Command::CopyUrl | Command::CopyMarkdownLink => {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    let text = if cmd == Command::CopyUrl { tab.url.clone() } else { format!("[{}]({})", tab.title, tab.url) };
+                    let pb = NSPasteboard::generalPasteboard();
+                    pb.clearContents();
+                    pb.setString_forType(&ns(&text), unsafe { NSPasteboardTypeString });
+                    self.set_notice("copied");
+                }
+            }
+            Command::ToggleVerticalTabs => {
+                self.config.vertical_tabs = !self.config.vertical_tabs;
+                self.config.sidebar_visible = true;
+                self.config.save(&self.data_dir);
+                self.layout();
+            }
+            Command::ToggleSidebar => {
+                if self.config.vertical_tabs {
+                    self.config.sidebar_visible = !self.config.sidebar_visible;
+                } else {
+                    self.config.vertical_tabs = true;
+                    self.config.sidebar_visible = true;
+                }
+                self.config.save(&self.data_dir);
+                self.layout();
+            }
+            Command::ShowDownloads => {
+                let dir = download_target("x");
+                if let Some(dir) = dir.parent() {
+                    NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&ns(&dir.to_string_lossy())));
+                }
+            }
+            Command::OpenSettings => {
+                self.config.save(&self.data_dir);
+                let path = Config::path(&self.data_dir);
+                NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&ns(&path.to_string_lossy())));
+            }
+            Command::Print => {
+                if let Some(web) = web {
+                    unsafe {
+                        let op = web.printOperationWithPrintInfo(&NSPrintInfo::sharedPrintInfo());
+                        if let Some(view) = op.view() {
+                            view.setFrame(web.bounds());
+                        }
+                        op.runOperationModalForWindow_delegate_didRunSelector_contextInfo(&self.window, None, None, std::ptr::null_mut());
+                    }
+                }
+            }
+            Command::Quit => {
+                // Save here: the terminate callback cannot reach this state
+                // while we are still inside a handler.
+                self.save_session();
+                self.history.save();
+                NSApplication::sharedApplication(self.mtm).terminate(None);
+            }
+            Command::NextTab | Command::PrevTab | Command::SelectLastTab | Command::MoveTabLeft | Command::MoveTabRight => {}
+            _ => self.set_notice("not in the WebKit prototype yet"),
+        }
+    }
+
+    fn set_notice(&mut self, text: &str) {
+        self.notice = text.to_string();
+        self.notice_seq += 1;
+        let seq = self.notice_seq;
+        self.refresh_status();
+        let when = dispatch2::DispatchTime::NOW.time(3_000_000_000);
+        let _ = dispatch2::DispatchQueue::main().after(when, move || dispatch(Event::ClearNotice(seq)));
+    }
+
+    // ---- palette --------------------------------------------------------
+
+    fn open_palette(&mut self, mode: PaletteMode) {
+        self.palette.mode = mode;
+        self.palette.open = true;
+        self.palette.found = None;
+        let text = match mode {
+            PaletteMode::Navigate => self.tabs.get(self.active).map(|t| t.url.clone()).unwrap_or_default(),
+            _ => String::new(),
+        };
+        set_text(&self.palette.input, &text);
+        let placeholder = match mode {
+            PaletteMode::All => "Search tabs, commands, history — or type a URL",
+            PaletteMode::Navigate => "Go to address or search",
+            PaletteMode::NewTab => "Open in new tab",
+            PaletteMode::Find => "Find in page",
+        };
+        self.palette.input.setPlaceholderString(Some(&ns(placeholder)));
+        self.palette.scrim.setHidden(false);
+        self.window.makeFirstResponder(Some(&self.palette.input));
+        if let Some(editor) = self.palette.input.currentEditor() {
+            unsafe { editor.selectAll(None) };
+        }
+        self.palette_changed();
+    }
+
+    fn close_palette(&mut self) {
+        if !self.palette.open {
+            return;
+        }
+        self.palette.open = false;
+        self.palette.scrim.setHidden(true);
+        if let Some(tab) = self.tabs.get(self.active) {
+            self.window.makeFirstResponder(Some(&tab.web));
+        }
+    }
+
+    fn palette_text(&self) -> String {
+        self.palette.input.stringValue().to_string()
+    }
+
+    fn palette_changed(&mut self) {
+        if !self.palette.open {
+            return;
+        }
+        let text = self.palette_text();
+        if self.palette.mode == PaletteMode::Find {
+            self.palette.items.clear();
+            self.find(&text, true);
+        } else {
+            let infos: Vec<TabInfo> = self.tabs.iter().map(|t| TabInfo { id: t.id, title: &t.title, url: &t.url }).collect();
+            let src = Sources { tabs: &infos, history: self.history.entries(), bookmarks: self.bookmarks.items(), downloads: &self.downloads };
+            self.palette.items = palette::build(self.palette.mode, &text, &src, ROWS, now());
+        }
+        self.palette.selected = 0;
+        self.layout_palette();
+    }
+
+    fn find(&mut self, text: &str, forward: bool) {
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        if text.is_empty() {
+            return;
+        }
+        let config = unsafe { WKFindConfiguration::new(self.mtm) };
+        unsafe {
+            config.setBackwards(!forward);
+            config.setWraps(true);
+            config.setCaseSensitive(false);
+        }
+        let block = RcBlock::new(move |_result: std::ptr::NonNull<WKFindResult>| {});
+        unsafe { tab.web.findString_withConfiguration_completionHandler(&ns(text), Some(&config), &block) };
+    }
+
+    fn palette_key(&mut self, key: Key) {
+        if !self.palette.open {
+            return;
+        }
+        let n = self.palette.items.len();
+        match key {
+            Key::Escape => self.close_palette(),
+            Key::Up if n > 0 => {
+                self.palette.selected = (self.palette.selected + n - 1) % n;
+                self.paint_rows();
+            }
+            Key::Down if n > 0 => {
+                self.palette.selected = (self.palette.selected + 1) % n;
+                self.paint_rows();
+            }
+            Key::Up | Key::Down => {}
+            Key::Enter(shift) => {
+                if self.palette.mode == PaletteMode::Find {
+                    let text = self.palette_text();
+                    self.find(&text, !shift);
+                    return;
+                }
+                let Some(item) = self.palette.items.get(self.palette.selected).cloned() else { return };
+                let mode = self.palette.mode;
+                self.close_palette();
+                match item.action {
+                    palette::Action::Command(cmd) => self.run(cmd),
+                    palette::Action::SwitchTab(id) => {
+                        if let Some(i) = self.index_of(id) {
+                            self.activate(i);
+                        }
+                    }
+                    palette::Action::Open(url) => {
+                        if mode == PaletteMode::NewTab || self.tabs.is_empty() {
+                            self.add_tab(Some(&url), None, false);
+                            self.layout();
+                        } else {
+                            self.load(self.active, &url);
+                            self.refresh();
+                        }
+                    }
+                    palette::Action::Reveal(path) => {
+                        NSWorkspace::sharedWorkspace().selectFile_inFileViewerRootedAtPath(Some(&ns(&path)), ns_string!(""));
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- layout and painting -------------------------------------------
+
+    fn layout(&mut self) {
+        let size = self.root.bounds().size;
+        let (w, h) = (size.width, size.height);
+        let fullscreen = self.window.styleMask().contains(NSWindowStyleMask::FullScreen);
+        let top = if fullscreen { 0.0 } else { self.title_h };
+        self.title.setHidden(fullscreen);
+        place(&self.title, 90.0, top / 2.0, w - 180.0);
+        let vertical = self.config.vertical_tabs;
+        let side_w = if vertical && self.config.sidebar_visible { (self.config.sidebar_width as f64).clamp(140.0, 420.0).min(w * 0.5) } else { 0.0 };
+        let tab_h = if vertical { 0.0 } else { TAB_H };
+        self.tabbar.setHidden(vertical);
+        self.tabbar.setFrame(rect(0.0, top, w, TAB_H));
+        let content_y = top + tab_h;
+        let content_h = h - content_y - STATUS_H;
+        self.content.setFrame(rect(side_w, content_y, w - side_w, content_h));
+        self.sidebar.setHidden(side_w == 0.0);
+        self.sidebar.setFrame(rect(0.0, content_y, side_w, content_h));
+        self.side_rule.setHidden(side_w == 0.0);
+        self.side_rule.setFrame(rect(side_w - 1.0, content_y, 1.0, content_h));
+        if self.pills_vertical != Some(vertical) {
+            self.pills_vertical = Some(vertical);
+            for tab in &self.tabs {
+                if vertical {
+                    self.strip.addSubview(&tab.view.pill);
+                } else {
+                    self.tabbar.addSubview(&tab.view.pill);
+                }
+            }
+        }
+        if let Some(tab) = self.tabs.get(self.active) {
+            tab.web.setFrame(self.content.bounds());
+        }
+        self.status.setFrame(rect(0.0, h - STATUS_H, w, STATUS_H));
+
+        // Tabs.
+        let n = self.tabs.len().max(1) as f64;
+        let avail = w - 16.0 - 32.0;
+        let (pill_w, ph) = if vertical {
+            ((side_w - 16.0).max(40.0), SIDE_ROW_H)
+        } else {
+            (((avail - (n - 1.0) * 4.0) / n).clamp(36.0, TAB_MAX_W).floor(), PILL_H)
+        };
+        let y = ((TAB_H - PILL_H) / 2.0).floor();
+        let mut x = 8.0;
+        let mut row_y = 8.0 + SIDE_ROW_H + 6.0;
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let v = &tab.view;
+            if vertical {
+                v.pill.setFrame(rect(8.0, row_y, pill_w, ph));
+                row_y += ph + 2.0;
+            } else {
+                v.pill.setFrame(rect(x, y, pill_w, ph));
+                x += pill_w + 4.0;
+            }
+            let compact = pill_w < 72.0;
+            v.icon.setFrame(rect(if compact { (pill_w - 16.0) / 2.0 } else { 8.0 }, (ph - 16.0) / 2.0, 16.0, 16.0));
+            v.title.setHidden(compact);
+            place(&v.title, 30.0, ph / 2.0, pill_w - 30.0 - 34.0);
+            place(&v.hint, pill_w - 32.0, ph / 2.0, 28.0);
+            v.close.setFrame(rect(pill_w - 23.0, (ph - 18.0) / 2.0, 18.0, 18.0));
+            set_text(&v.hint, &if i < 8 { format!("⌘{}", i + 1) } else { String::new() });
+        }
+        self.plus.setFrame(rect(x, y, 28.0, PILL_H));
+        if vertical {
+            self.side_new.setFrame(rect(8.0, 8.0, pill_w, SIDE_ROW_H));
+            self.side_new_icon.setFrame(rect(8.0, (SIDE_ROW_H - 16.0) / 2.0, 16.0, 16.0));
+            place(&self.side_new_text, 30.0, SIDE_ROW_H / 2.0, pill_w - 40.0);
+            self.strip.setFrame(rect(0.0, 0.0, side_w, (row_y + 8.0).max(content_h)));
+        }
+
+        // Status line.
+        let cy = STATUS_H / 2.0;
+        let by = ((STATUS_H - 22.0) / 2.0).floor();
+        let mut bx = 8.0;
+        for b in [&self.back, &self.forward, &self.reload] {
+            b.0.setFrame(rect(bx, by, 26.0, 22.0));
+            b.1.setFrame(rect(0.0, 0.0, 26.0, 22.0));
+            bx += 28.0;
+        }
+        let right = 8.0 + 34.0;
+        self.hint.setFrame(rect(w - right, by, 34.0, 22.0));
+        place(&self.hint_text, 0.0, 11.0, 34.0);
+        let info_w = 230.0_f64.min((w - bx - right) * 0.4);
+        place(&self.info, w - right - 10.0 - info_w, cy, info_w);
+        let addr_w = w - bx - right - info_w - 28.0;
+        self.address.setFrame(rect(bx + 4.0, by, addr_w, 22.0));
+        place(&self.address_text, 8.0, 11.0, addr_w - 16.0);
+
+        self.layout_palette();
+        self.refresh();
+    }
+
+    fn layout_palette(&mut self) {
+        let size = self.root.bounds().size;
+        let p = &self.palette;
+        p.scrim.setFrame(rect(0.0, 0.0, size.width, size.height));
+        let n = p.items.len().min(ROWS);
+        let w = PALETTE_W.min(size.width - 40.0);
+        let h = INPUT_H + if n > 0 { 1.0 + 6.0 + n as f64 * ROW_H + 6.0 } else { 0.0 };
+        let top = self.title_h + TAB_H + 56.0;
+        p.panel.setFrame(rect(((size.width - w) / 2.0).round(), top.min((size.height - h - 20.0).max(0.0)), w, h));
+        // The effect view is not flipped: lay it out from its top edge.
+        p.fx.setFrame(rect(0.0, 0.0, w, h));
+        let from_top = |y: f64, hh: f64| h - y - hh;
+        p.glass.setFrame(rect(14.0, from_top(0.0, INPUT_H), 22.0, INPUT_H));
+        let ih = p.input.fittingSize().height;
+        p.input.setFrame(rect(44.0, from_top((INPUT_H - ih) / 2.0, ih).round(), w - 60.0, ih));
+        p.rule.setFrame(rect(0.0, from_top(INPUT_H, 1.0), w, 1.0));
+        p.rule.setHidden(n == 0);
+        for (i, r) in p.rows.iter().enumerate() {
+            let show = i < n;
+            r.row.setHidden(!show);
+            if !show {
+                continue;
+            }
+            let item = &p.items[i];
+            r.row.setFrame(rect(6.0, from_top(INPUT_H + 7.0 + i as f64 * ROW_H, ROW_H), w - 12.0, ROW_H));
+            let rw = w - 12.0;
+            set_text(&r.icon, item.icon());
+            set_text(&r.title, &item.title);
+            set_text(&r.detail, &item.detail);
+            let detail_w = if item.detail.is_empty() { 0.0 } else { (rw * 0.42).min(r.detail.fittingSize().width + 4.0) };
+            place(&r.icon, 8.0, ROW_H / 2.0, 22.0);
+            place(&r.title, 38.0, ROW_H / 2.0, rw - 38.0 - detail_w - 20.0);
+            place(&r.detail, rw - detail_w - 12.0, ROW_H / 2.0, detail_w);
+        }
+        self.paint_rows();
+    }
+
+    fn paint_rows(&self) {
+        for (i, r) in self.palette.rows.iter().enumerate() {
+            let on = i == self.palette.selected;
+            set_bg(&r.row, &white(if on { 0.10 } else { 0.0 }));
+            r.icon.setTextColor(Some(&rgb(if on { ACCENT } else { MUTED }, 1.0)));
+        }
+    }
+
+    fn paint_tabs(&self) {
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let v = &tab.view;
+            let active = i == self.active;
+            let hover = self.hover_tab == Some(tab.id);
+            set_bg(&v.pill, &white(if active { 0.11 } else if hover { 0.05 } else { 0.0 }));
+            let title = if !tab.title.is_empty() {
+                tab.title.clone()
+            } else if !tab.url.is_empty() {
+                omnibox::display_url(&tab.url)
+            } else {
+                "New Tab".into()
+            };
+            if v.title.stringValue().to_string() != title {
+                set_text(&v.title, &title);
+            }
+            v.title.setTextColor(Some(&rgb(if active { TEXT } else { MUTED }, 1.0)));
+            // The ⌘N hint and the × share one slot.
+            let show_close = hover || (active && self.tabs.len() > 1 && hover);
+            v.close.setHidden(!show_close);
+            v.hint.setHidden(show_close || v.title.isHidden());
+            match self.icons.get(&tab.icon_url) {
+                Some(img) => {
+                    v.icon.setImage(Some(img));
+                    v.icon.setContentTintColor(None);
+                }
+                None => {
+                    v.icon.setImage(self.globe.as_deref());
+                    v.icon.setContentTintColor(Some(&rgb(FAINT, 1.0)));
+                }
+            }
+        }
+    }
+
+    fn refresh(&mut self) {
+        self.paint_tabs();
+        self.refresh_status();
+    }
+
+    fn refresh_status(&mut self) {
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        let title = if tab.title.is_empty() { "Dim".to_string() } else { tab.title.clone() };
+        set_text(&self.title, &title);
+        set_text(&self.address_text, &omnibox::display_url(&tab.url));
+        let (can_back, can_fwd) = unsafe { (tab.web.canGoBack(), tab.web.canGoForward()) };
+        self.back.1.setContentTintColor(Some(&rgb(if can_back { MUTED } else { FAINT }, if can_back { 1.0 } else { 0.5 })));
+        self.forward.1.setContentTintColor(Some(&rgb(if can_fwd { MUTED } else { FAINT }, if can_fwd { 1.0 } else { 0.5 })));
+        self.reload.1.setImage(symbol_image(if tab.loading { "xmark" } else { "arrow.clockwise" }, 10.5).as_deref());
+
+        let mut parts: Vec<String> = Vec::new();
+        if !self.notice.is_empty() {
+            parts.push(self.notice.clone());
+        } else {
+            if self.bookmarks.contains(&tab.url) {
+                parts.push("★".into());
+            }
+            if (tab.zoom - 1.0).abs() > 0.01 {
+                parts.push(format!("{:.0}%", tab.zoom * 100.0));
+            }
+            if tab.loading {
+                parts.push("loading".into());
+            } else if let Some(ms) = tab.load_ms {
+                parts.push(if ms >= 1000 { format!("{:.2} s", ms as f64 / 1000.0) } else { format!("{ms} ms") });
+            }
+            let n = self.tabs.len();
+            parts.push(format!("{n} tab{}", if n == 1 { "" } else { "s" }));
+        }
+        set_text(&self.info, &parts.join("  ·  "));
+
+        // Progress hairline under the tab bar.
+        let w = self.root.bounds().size.width;
+        let show = tab.loading && tab.progress < 1.0;
+        self.progress.setHidden(!show);
+        if show {
+            let f = self.content.frame();
+            self.progress.setFrame(rect(0.0, f.origin.y, (w * tab.progress.max(0.08)).round(), 2.0));
+        }
+    }
+
+    fn save_session(&self) {
+        let f = self.window.frame();
+        let session = Session {
+            urls: self.tabs.iter().map(|t| t.url.clone()).filter(|u| !u.is_empty()).collect(),
+            titles: self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.title.clone()).collect(),
+            active: self.active,
+            bounds: Some([f.origin.x as i32, f.origin.y as i32, f.size.width as i32, f.size.height as i32]),
+        };
+        session.save(&self.data_dir);
+    }
+
+    // ---- control socket -------------------------------------------------
+
+    fn control(&mut self, req: &str, reply: Sender<String>) {
+        let (verb, rest) = req.split_once(' ').unwrap_or((req, ""));
+        let ok = r#"{"ok":true}"#.to_string();
+        let out = match verb {
+            "state" => self.state_json(),
+            "open" | "open-bg" => {
+                let url = omnibox::classify(rest).to_url();
+                self.add_tab(Some(&url), None, verb == "open-bg");
+                self.layout();
+                ok
+            }
+            "cmd" => match Command::from_name(rest) {
+                Some(cmd) => {
+                    self.run(cmd);
+                    ok
+                }
+                None => r#"{"ok":false,"error":"unknown command"}"#.into(),
+            },
+            "type" => {
+                if self.palette.open {
+                    let text = format!("{}{}", self.palette_text(), rest);
+                    set_text(&self.palette.input, &text);
+                    // Caret at the end, as after real typing.
+                    if let Some(editor) = self.palette.input.currentEditor() {
+                        editor.setSelectedRange(NSRange::new(text.encode_utf16().count(), 0));
+                    }
+                    self.palette_changed();
+                    ok
+                } else {
+                    r#"{"ok":false,"error":"palette is closed"}"#.into()
+                }
+            }
+            "key" => {
+                let key = match rest {
+                    "enter" => Some(Key::Enter(false)),
+                    "shift+enter" => Some(Key::Enter(true)),
+                    "esc" | "escape" => Some(Key::Escape),
+                    "up" => Some(Key::Up),
+                    "down" => Some(Key::Down),
+                    _ => None,
+                };
+                match key {
+                    Some(k) => {
+                        self.palette_key(k);
+                        ok
+                    }
+                    None => r#"{"ok":false,"error":"unknown key"}"#.into(),
+                }
+            }
+            "click" => {
+                let role = match rest.split(' ').next().unwrap_or("") {
+                    "tab" => Some(Role::Tab),
+                    "close" => Some(Role::TabClose),
+                    "plus" => Some(Role::NewTab),
+                    "back" => Some(Role::Back),
+                    "forward" => Some(Role::Forward),
+                    "reload" => Some(Role::Reload),
+                    "address" => Some(Role::Address),
+                    _ => None,
+                };
+                let index: usize = rest.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+                let id = self.tabs.get(index).map(|t| t.id).unwrap_or(0);
+                match role {
+                    Some(r) => {
+                        self.click(r, id);
+                        ok
+                    }
+                    None => r#"{"ok":false,"error":"unknown target"}"#.into(),
+                }
+            }
+            "hover" | "unhover" => {
+                let index: usize = rest.parse().unwrap_or(0);
+                match self.tabs.get(index).map(|t| t.id) {
+                    Some(id) => {
+                        self.hover(Role::Tab, id, verb == "hover");
+                        ok
+                    }
+                    None => r#"{"ok":false,"error":"no such tab"}"#.into(),
+                }
+            }
+            "eval" => {
+                let Some(tab) = self.tabs.get(self.active) else {
+                    let _ = reply.send(r#"{"ok":false,"error":"no tab"}"#.into());
+                    return;
+                };
+                let js = format!(
+                    "(()=>{{try{{const v=({});return JSON.stringify(v===undefined?null:v)}}catch(e){{return JSON.stringify({{error:String(e)}})}}}})()",
+                    rest
+                );
+                let block = RcBlock::new(move |value: *mut AnyObject, _err: *mut NSError| {
+                    let text = unsafe { value.as_ref() }
+                        .and_then(|v| v.downcast_ref::<NSString>())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| "null".into());
+                    let _ = reply.send(format!(r#"{{"ok":true,"value":{text}}}"#));
+                });
+                unsafe { tab.web.evaluateJavaScript_completionHandler(&ns(&js), Some(&block)) };
+                return;
+            }
+            "quit" => {
+                let _ = reply.send(ok);
+                self.run(Command::Quit);
+                return;
+            }
+            _ => r#"{"ok":false,"error":"unknown verb"}"#.into(),
+        };
+        let _ = reply.send(out);
+    }
+
+    fn state_json(&self) -> String {
+        let tabs: Vec<String> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let f = t.view.pill.frame();
+                format!(
+                    r#"{{"id":{},"title":{},"url":{},"active":{},"loading":{},"sleeping":{},"icon":{},"x":{},"w":{},"close_visible":{}}}"#,
+                    t.id,
+                    json(&t.title),
+                    json(&t.url),
+                    i == self.active,
+                    t.loading,
+                    t.pending.is_some(),
+                    self.icons.contains_key(&t.icon_url),
+                    f.origin.x,
+                    f.size.width,
+                    !t.view.close.isHidden()
+                )
+            })
+            .collect();
+        let items: Vec<String> = self.palette.items.iter().map(|i| format!(r#"{{"title":{},"detail":{}}}"#, json(&i.title), json(&i.detail))).collect();
+        let f = self.window.frame();
+        // screencapture wants a top-left origin on the main display.
+        let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
+        format!(
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"layout":{{"vertical":{},"sidebar":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            tabs.join(","),
+            self.palette.open,
+            self.palette.mode,
+            json(&self.palette_text()),
+            self.palette.selected,
+            items.join(","),
+            json(&self.address_text.stringValue().to_string()),
+            json(&self.info.stringValue().to_string()),
+            self.config.vertical_tabs,
+            !self.sidebar.isHidden(),
+            self.content.frame().origin.x,
+            serde_json::to_string(&self.downloads).unwrap_or_else(|_| "[]".into()),
+            json(&self.title.stringValue().to_string()),
+            self.window.windowNumber(),
+            f.origin.x as i64,
+            (screen_h - f.origin.y - f.size.height) as i64,
+            f.size.width as i64,
+            f.size.height as i64
+        )
+    }
+}
