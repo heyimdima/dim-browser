@@ -58,3 +58,5 @@ pub const PALETTE_FOOTER_H: i32 = 26;
 pub const PALETTE_INPUT_H: i32 = 38;
 
 pub const PROMPT_W: i32 = 640;
+/// Height of a tab row in the sidebar.
+pub const SIDE_ROW_H: i32 = 30;

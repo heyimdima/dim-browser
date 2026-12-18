@@ -134,8 +134,8 @@ impl Dim {
         add(&panel, &sep);
         add(&panel, &body);
         outer.set_flex_for_view(Some(&mut body.view()), 1);
-        if let Some(c) = &self.chrome {
-            c.tabstrip.add_child_view_at(Some(&mut panel.view()), at as i32);
+        if let Some(strip) = self.strip() {
+            strip.add_child_view_at(Some(&mut panel.view()), at as i32);
         }
         self.tabs.insert(at, Tab {
             id,
@@ -172,6 +172,9 @@ impl Dim {
             load_started: None,
             load_ms: None,
         });
+        if let Some(t) = self.tab(id) {
+            self.style_tab(t);
+        }
         self.refresh_tab(id);
         id
     }
@@ -350,7 +353,8 @@ impl Dim {
         let Some(i) = self.index_of(id) else { return };
         let tab = self.tabs.remove(i);
         if let Some(c) = &self.chrome {
-            c.tabstrip.remove_child_view(Some(&mut tab.panel.view()));
+            let strip = if c.tabs_in_sidebar.get() { &c.sidestrip } else { &c.tabstrip };
+            strip.remove_child_view(Some(&mut tab.panel.view()));
             if let Some(v) = &tab.view {
                 c.content.remove_child_view(Some(&mut v.view()));
             }
@@ -384,20 +388,25 @@ impl Dim {
     pub(super) fn update_tab_widths(&mut self) {
         let (Some(c), Some(w)) = (&self.chrome, &self.window) else { return };
         let n = self.tabs.len().max(1) as i32;
-        // Like Ghostty: tabs split the bar's width equally, then "+".
-        let avail = w.bounds().width - TAB_PLUS_W - 1;
-        if avail <= 0 {
-            return;
-        }
-        let tw = (avail / n).max(TAB_MIN_W);
-        let strip = (tw * n).min(avail.max(TAB_MIN_W));
+        let (tw, strip) = if self.vertical_tabs() {
+            // Sidebar rows are as wide as the sidebar.
+            (SIDEBAR_W.get(), STRIP_W.get())
+        } else {
+            // Like Ghostty: tabs split the bar's width equally, then "+".
+            let avail = w.bounds().width - TAB_PLUS_W - 2;
+            if avail <= 0 {
+                return;
+            }
+            let tw = (avail / n).max(TAB_MIN_W);
+            (tw, (tw * n).min(avail.max(TAB_MIN_W)))
+        };
         if tw == TAB_W.get() && strip == STRIP_W.get() {
             return;
         }
         TAB_W.set(tw);
         STRIP_W.set(strip);
-        let titlebar = c.tabbar.clone();
-        let tabstrip = c.tabstrip.clone();
+        let bar = if self.vertical_tabs() { c.sidebar.clone() } else { c.tabbar.clone() };
+        let strip_panel = if self.vertical_tabs() { c.sidestrip.clone() } else { c.tabstrip.clone() };
         // New labels first, then one layout pass (otherwise stale elided text
         // stays clipped).
         self.refresh_all_tabs();
@@ -405,9 +414,9 @@ impl Dim {
             t.panel.invalidate_layout();
             t.row.invalidate_layout();
         }
-        tabstrip.invalidate_layout();
-        titlebar.invalidate_layout();
-        titlebar.layout();
+        strip_panel.invalidate_layout();
+        bar.invalidate_layout();
+        bar.layout();
         for t in &self.tabs {
             t.row.layout();
         }
@@ -468,7 +477,7 @@ impl Dim {
             } else {
                 SURFACE
             },
-            indicator: active,
+            indicator: active && !self.vertical_tabs(),
             slot_color: match (closes, t.hover_close) {
                 (true, true) => TEXT,
                 (true, false) => TEXT_MUTED,

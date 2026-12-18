@@ -235,6 +235,12 @@ impl Dim {
             "window": window,
             "status": status,
             "prompt": self.prompts.queue.front().map(|p| p.origin.clone()),
+            "layout": json!({
+                "vertical_tabs": self.config.vertical_tabs,
+                "sidebar_visible": self.chrome.as_ref().is_some_and(|c| c.sidebar.is_visible() != 0),
+                "tabbar_visible": self.chrome.as_ref().is_some_and(|c| c.tabbar.is_visible() != 0),
+                "content": self.chrome.as_ref().map(|c| rect(c.content.bounds())),
+            }),
             "drag_regions": super::DRAG_REGIONS.with(|r| r.borrow().clone()),
             "find": self.find.map(|(i, n)| json!({ "index": i, "count": n })),
         })

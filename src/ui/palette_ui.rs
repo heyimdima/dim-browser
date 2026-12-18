@@ -33,6 +33,8 @@ pub(super) struct PaletteUi {
     pub mode: PaletteMode,
     pub open: bool,
     pub opened_at: Instant,
+    /// When a find was last started (find can bounce focus to the page).
+    pub find_at: Instant,
     pub last_find: String,
 }
 
@@ -129,6 +131,7 @@ impl Dim {
             mode: PaletteMode::All,
             open: false,
             opened_at: Instant::now(),
+            find_at: Instant::now(),
             last_find: String::new(),
         }
     }
@@ -211,6 +214,9 @@ impl Dim {
         }
         if !next {
             h.stop_finding(1);
+        }
+        if let Some(p) = self.palette.as_mut() {
+            p.find_at = Instant::now();
         }
         // find_next must be true or Chromium never activates/scrolls.
         h.find(Some(&cs(text)), forward as i32, 0, 1);

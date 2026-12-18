@@ -20,6 +20,14 @@ pub(super) struct Chrome {
     pub title_rule: Panel,
     pub tabbar: Panel,
     pub tabstrip: Panel,
+    pub sidebar: Panel,
+    pub side_rule: Panel,
+    pub side_new: LabelButton,
+    pub side_new_rule: Panel,
+    pub sidestrip: Panel,
+    pub side_fill: Panel,
+    /// Which strip the tab panels currently live in (true = sidebar).
+    pub tabs_in_sidebar: Cell<bool>,
     pub new_tab: LabelButton,
     pub plus_cell: Panel,
     pub plus_sep: Panel,
@@ -74,9 +82,15 @@ impl Chrome {
         self.new_tab.set_enabled_text_colors(TEXT_MUTED);
         self.new_tab.set_text_color(ButtonState::HOVERED, TEXT);
         // The bars themselves, their hairlines and the page backdrop.
-        for p in [&self.titlebar, &self.tabbar, &self.status] {
+        for p in [&self.titlebar, &self.tabbar, &self.status, &self.sidebar, &self.sidestrip, &self.side_fill] {
             p.set_background_color(SURFACE);
         }
+        for p in [&self.side_rule, &self.side_new_rule] {
+            p.set_background_color(BORDER);
+        }
+        self.side_new.set_background_color(self.plus_bg.get());
+        self.side_new.set_enabled_text_colors(TEXT_MUTED);
+        self.side_new.set_text_color(ButtonState::HOVERED, TEXT);
         for p in [&self.title_rule, &self.status_rule, &self.plus_sep, &self.plus_end, &self.progress, &self.divider] {
             p.set_background_color(BORDER);
         }
@@ -103,6 +117,7 @@ impl Chrome {
         if self.plus_bg.replace(bg) != bg {
             self.new_tab.set_background_color(bg);
             self.plus_cell.set_background_color(bg);
+            self.side_new.set_background_color(bg);
         }
     }
 
@@ -197,6 +212,29 @@ impl Dim {
         // visible) | divider | docked DevTools.
         let body = panel_create(None).expect("body");
         let bl = box_layout(&body, true, AxisAlignment::STRETCH, 0, insets(0, 0, 0, 0)).expect("body layout");
+        // Sidebar (vertical tabs, like Arc): "+ New Tab" over the tab list.
+        SIDEBAR_W.set(self.config.sidebar_width);
+        let sidebar = panel_create(Some(&mut SidebarDelegate::new())).expect("sidebar");
+        let sbl = box_layout(&sidebar, false, AxisAlignment::STRETCH, 0, insets(0, 0, 0, 0)).expect("sidebar layout");
+        let side_new = label_button(&mut PlusDelegate::new(), "+   New Tab", FONT);
+        side_new.set_horizontal_alignment(HorizontalAlignment::LEFT);
+        side_new.set_minimum_size(Some(&Size { width: 10, height: SIDE_ROW_H }));
+        side_new.set_insets(Some(&insets(0, 14, 0, 0)));
+        side_new.set_tooltip_text(Some(&cs("New tab (⌘T)")));
+        let side_new_rule = panel_create(Some(&mut SizedPanel::new(1, 1, false))).expect("rule");
+        let sidestrip = panel_create(None).expect("sidestrip");
+        box_layout(&sidestrip, false, AxisAlignment::STRETCH, 0, insets(0, 0, 0, 0));
+        let side_fill = panel_create(None).expect("side fill");
+        add(&sidebar, &side_new);
+        add(&sidebar, &side_new_rule);
+        add(&sidebar, &sidestrip);
+        add(&sidebar, &side_fill);
+        sbl.set_flex_for_view(Some(&mut side_fill.view()), 1);
+        sidebar.set_visible(0);
+        let side_rule = panel_create(Some(&mut SizedPanel::new(1, 1, false))).expect("side rule");
+        side_rule.set_visible(0);
+        add(&body, &sidebar);
+        add(&body, &side_rule);
         let content = panel_create(None).expect("content");
         content.set_to_fill_layout();
         content.set_background_color(BG);
@@ -287,6 +325,13 @@ impl Dim {
             title_rule,
             tabbar,
             tabstrip,
+            sidebar,
+            side_rule,
+            side_new,
+            side_new_rule,
+            sidestrip,
+            side_fill,
+            tabs_in_sidebar: Cell::new(false),
             new_tab,
             plus_cell,
             plus_sep,
@@ -318,6 +363,7 @@ impl Dim {
             palette_btn,
         });
 
+        self.apply_tab_layout();
         // Restore the last session (lazily) + any URLs from the command line.
         let session = Session::load(&self.data_dir);
         let cli: Vec<String> = std::env::args()
@@ -325,12 +371,24 @@ impl Dim {
             .filter(|a| !a.starts_with('-'))
             .map(|a| omnibox::classify(&a).to_url())
             .collect();
-        let urls: Vec<String> = session.urls.into_iter().filter(|u| !is_start_page(u)).collect();
+        let titles = session.titles;
+        let restored: Vec<(String, String)> = session
+            .urls
+            .into_iter()
+            .enumerate()
+            .map(|(i, u)| (u, titles.get(i).cloned().unwrap_or_default()))
+            .filter(|(u, _)| !is_start_page(u))
+            .collect();
+        let urls: Vec<String> = restored.iter().map(|(u, _)| u.clone()).collect();
         if !urls.is_empty() {
             let active = session.active.min(urls.len() - 1);
             let mut ids = Vec::new();
-            for u in urls {
+            for (u, title) in restored {
                 let id = self.add_tab(u, self.tabs.len());
+                if let Some(t) = self.tab_mut(id) {
+                    t.title = title;
+                }
+                self.refresh_tab(id);
                 self.mru.push(id);
                 ids.push(id);
             }
@@ -409,7 +467,14 @@ impl Dim {
         if !is_active {
             return;
         }
-        if p.opened_at.elapsed().as_millis() > 400 {
+        let find = p.mode == PaletteMode::Find;
+        if find && p.find_at.elapsed().as_millis() < 800 {
+            // Starting a search can hand focus to the page: take it back so
+            // ↩ keeps stepping through matches.
+            p.input.request_focus();
+        } else if find {
+            // Clicking the page keeps the find bar open (esc closes it).
+        } else if p.opened_at.elapsed().as_millis() > 400 {
             self.close_palette(false);
         } else {
             // The page (or its autofocus script) grabbed focus right after
@@ -507,10 +572,11 @@ impl Dim {
         self.fullscreen = on;
         super::PAGE_FULLSCREEN.set(on);
         if let Some(c) = &self.chrome {
-            for p in [&c.titlebar, &c.title_rule, &c.tabbar, &c.progress, &c.status_rule, &c.status] {
+            for p in [&c.titlebar, &c.title_rule, &c.progress, &c.status_rule, &c.status] {
                 p.set_visible((!on) as i32);
             }
         }
+        self.apply_tab_layout();
         if let Some(w) = &self.window {
             if (w.is_fullscreen() != 0) != on {
                 w.set_fullscreen(on as i32);
@@ -539,6 +605,7 @@ impl Dim {
         let kept: Vec<&super::Tab> = self.tabs.iter().filter(|t| !is_start_page(&t.url)).collect();
         let active = kept.iter().position(|t| Some(t.id) == self.active).unwrap_or(0);
         let urls: Vec<String> = kept.iter().map(|t| t.url.clone()).collect();
+        let titles: Vec<String> = kept.iter().map(|t| t.title.clone()).collect();
         let bounds = self
             .window
             .as_ref()
@@ -547,6 +614,6 @@ impl Dim {
                 let b = w.bounds();
                 [b.x, b.y, b.width, b.height]
             });
-        Session { urls, active, bounds }.save(&self.data_dir);
+        Session { urls, titles, active, bounds }.save(&self.data_dir);
     }
 }

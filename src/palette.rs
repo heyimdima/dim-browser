@@ -85,7 +85,7 @@ pub fn build(
         let input = omnibox::classify(text);
         let title = match &input {
             Input::Url(u) => format!("Go to {}", omnibox::display_url(u)),
-            Input::Search(q) => format!("Search Google for “{q}”"),
+            Input::Search(q) => format!("Search {} for “{q}”", omnibox::search_name()),
         };
         Item {
             action: Action::Open(input.to_url()),

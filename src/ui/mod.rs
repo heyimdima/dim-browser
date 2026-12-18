@@ -13,13 +13,14 @@ mod devtools_ui;
 mod palette_ui;
 mod prompt;
 mod run;
+mod sidebar;
 mod tabs;
 mod views;
 mod window;
 
 use crate::{
     commands::Command,
-    store::{self, History},
+    store::{self, Config, History},
 };
 use cef::*;
 use std::{
@@ -186,8 +187,6 @@ wrap_task! {
     }
 }
 
-/// Background tabs untouched this long release their renderer.
-const SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 /// Housekeeping interval: session autosave + idle-tab check.
 const TICK_MS: i64 = 20_000;
 /// Console lines kept for `dimctl console`.
@@ -325,6 +324,7 @@ fn apply_preferences() {
 
 pub struct Dim {
     data_dir: PathBuf,
+    config: Config,
     history: History,
     window: Option<Window>,
     chrome: Option<Chrome>,
@@ -361,7 +361,11 @@ pub struct Dim {
 impl Dim {
     fn new() -> Self {
         let data_dir = store::data_dir();
+        let config = Config::load(&data_dir);
+        crate::omnibox::set_search_url(&config.search_url);
         Self {
+            sleep_after: std::time::Duration::from_secs(config.sleep_after_minutes * 60),
+            config,
             history: History::load(&data_dir),
             data_dir,
             window: None,
@@ -387,7 +391,6 @@ impl Dim {
             console: VecDeque::new(),
             session_dirty: false,
             favicons: std::collections::HashMap::new(),
-            sleep_after: SLEEP_AFTER,
         }
     }
 
@@ -606,7 +609,9 @@ impl Dim {
                     if std::mem::take(&mut self.session_dirty) {
                         self.save_session();
                     }
-                    self.sleep_idle_tabs(self.sleep_after, true);
+                    if !self.sleep_after.is_zero() {
+                        self.sleep_idle_tabs(self.sleep_after, true);
+                    }
                     schedule_tick();
                 }
             }

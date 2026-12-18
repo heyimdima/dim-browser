@@ -206,6 +206,20 @@ $D click 140 $((h-14)) >/dev/null; settle 0.5
 check "clicking the url opens the address palette" "s['palette']['open'] and s['palette']['mode']=='Navigate'"
 $D key esc >/dev/null; settle 0.3
 
+echo "sidebar (vertical tabs)"
+$D cmd toggle-vertical-tabs >/dev/null; settle 0.8
+check "tabs move to a left sidebar" "s['layout']['vertical_tabs'] and s['layout']['sidebar_visible'] and not s['layout']['tabbar_visible'] and s['layout']['content'][0] > 200"
+check "sidebar rows stack vertically" "s['tabs'][1]['panel_bounds'][1] == s['tabs'][0]['panel_bounds'][1] + 30"
+$D click 60 80 >/dev/null; settle 0.5
+check "clicking a sidebar row activates that tab" "s['tabs'][0]['active']"
+$D cmd toggle-sidebar >/dev/null; settle 0.6
+check "sidebar hides, page takes the full width" "not s['layout']['sidebar_visible'] and s['layout']['content'][0] == 0"
+$D cmd select-tab-2 >/dev/null; settle 0.4
+check "shortcuts still switch tabs with the sidebar hidden" "s['tabs'][1]['active']"
+$D cmd toggle-sidebar >/dev/null; settle 0.4
+$D cmd toggle-vertical-tabs >/dev/null; settle 0.8
+check "back to the top tab bar" "s['layout']['tabbar_visible'] and not s['layout']['sidebar_visible'] and s['tabs'][1]['panel_bounds'][1] == 0"
+
 echo "tab sleeping"
 for u in https://example.com/?s=1 https://example.com/?s=2; do $D open-bg "$u" >/dev/null; done; settle 3
 $D cmd sleep-other-tabs >/dev/null; settle 1

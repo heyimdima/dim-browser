@@ -12,6 +12,8 @@ use std::cell::{Cell, RefCell};
 thread_local! {
     /// Current tab width; tab panels read it as their preferred size.
     pub(super) static TAB_W: Cell<i32> = const { Cell::new(TAB_MAX_W) };
+    /// Sidebar width (vertical tabs).
+    pub(super) static SIDEBAR_W: Cell<i32> = const { Cell::new(220) };
     /// Width of the whole tab strip (tabs end where "+" begins).
     pub(super) static STRIP_W: Cell<i32> = const { Cell::new(TAB_MAX_W) };
     /// Docked DevTools width (drag its left edge to change).
@@ -274,6 +276,18 @@ wrap_panel_delegate! {
     impl ViewDelegate {
         fn preferred_size(&self, _view: Option<&mut View>) -> Size {
             Size { width: DEVTOOLS_W.get(), height: 100 }
+        }
+    }
+
+    impl PanelDelegate {}
+}
+
+wrap_panel_delegate! {
+    pub(super) struct SidebarDelegate {}
+
+    impl ViewDelegate {
+        fn preferred_size(&self, _view: Option<&mut View>) -> Size {
+            Size { width: SIDEBAR_W.get(), height: 100 }
         }
     }
 

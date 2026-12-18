@@ -166,6 +166,9 @@ impl History {
 #[derive(Default, Serialize, Deserialize)]
 pub struct Session {
     pub urls: Vec<String>,
+    /// Titles of those tabs, so restored (not yet loaded) tabs read well.
+    #[serde(default)]
+    pub titles: Vec<String>,
     pub active: usize,
     /// Window bounds [x, y, width, height] in screen DIPs.
     #[serde(default)]
@@ -183,6 +186,58 @@ impl Session {
     pub fn save(&self, dir: &Path) {
         if let Ok(bytes) = serde_json::to_vec_pretty(self) {
             write_atomic(&dir.join("session.json"), &bytes);
+        }
+    }
+}
+
+/// User settings (`config.json` in the data folder). Unknown or missing
+/// keys fall back to defaults, so the file can be edited by hand.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Tabs in a left sidebar (like Arc) instead of the top tab bar.
+    pub vertical_tabs: bool,
+    /// Whether that sidebar is showing.
+    pub sidebar_visible: bool,
+    pub sidebar_width: i32,
+    /// Search URL; the query is appended.
+    pub search_url: String,
+    /// Minutes before an untouched background tab may sleep (0 = never).
+    pub sleep_after_minutes: u64,
+    /// Ask GitHub once a day whether a newer Dim exists.
+    pub check_for_updates: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            vertical_tabs: false,
+            sidebar_visible: true,
+            sidebar_width: 220,
+            search_url: crate::omnibox::SEARCH_URL.to_string(),
+            sleep_after_minutes: 15,
+            check_for_updates: true,
+        }
+    }
+}
+
+impl Config {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("config.json")
+    }
+
+    pub fn load(dir: &Path) -> Self {
+        let mut c: Config = fs::read(Self::path(dir))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        c.sidebar_width = c.sidebar_width.clamp(140, 480);
+        c
+    }
+
+    pub fn save(&self, dir: &Path) {
+        if let Ok(bytes) = serde_json::to_vec_pretty(self) {
+            write_atomic(&Self::path(dir), &bytes);
         }
     }
 }

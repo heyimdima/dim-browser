@@ -2,6 +2,29 @@
 
 pub const SEARCH_URL: &str = "https://www.google.com/search?q=";
 
+static SEARCH: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Use a different search engine (from config.json).
+pub fn set_search_url(url: &str) {
+    if url.starts_with("http") {
+        *SEARCH.write().unwrap() = Some(url.to_string());
+    }
+}
+
+fn search_url() -> String {
+    SEARCH.read().unwrap().clone().unwrap_or_else(|| SEARCH_URL.to_string())
+}
+
+/// "Google", "DuckDuckGo", ... for palette labels.
+pub fn search_name() -> String {
+    let url = search_url();
+    let host = display_url(&url);
+    let host = host.split('/').next().unwrap_or("");
+    let name = host.rsplit('.').nth(1).unwrap_or(host);
+    let mut c = name.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_else(|| "the web".into())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Input {
     Url(String),
@@ -13,7 +36,7 @@ impl Input {
     pub fn to_url(&self) -> String {
         match self {
             Input::Url(u) => u.clone(),
-            Input::Search(q) => format!("{SEARCH_URL}{}", percent_encode(q)),
+            Input::Search(q) => format!("{}{}", search_url(), percent_encode(q)),
         }
     }
 }

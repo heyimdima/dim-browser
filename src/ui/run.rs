@@ -33,8 +33,8 @@ impl Dim {
                     let j = if cmd == Command::MoveTabLeft { i.checked_sub(1) } else { Some(i + 1) };
                     if let Some(j) = j.filter(|&j| j < self.tabs.len()) {
                         self.tabs.swap(i, j);
-                        if let Some(c) = &self.chrome {
-                            c.tabstrip.reorder_child_view(Some(&mut View::from(&self.tabs[j].panel)), j as i32);
+                        if let Some(strip) = self.strip() {
+                            strip.reorder_child_view(Some(&mut View::from(&self.tabs[j].panel)), j as i32);
                         }
                         self.session_dirty = true;
                         self.relayout();
@@ -62,6 +62,8 @@ impl Dim {
                 let after = self.tabs.iter().filter(|t| t.view.is_some()).count();
                 self.set_notice(format!("slept {} tab{}", before - after, if before - after == 1 { "" } else { "s" }));
             }
+            Command::ToggleVerticalTabs => self.toggle_vertical_tabs(),
+            Command::ToggleSidebar => self.toggle_sidebar(),
             Command::NextTab | Command::PrevTab => {
                 let n = self.tabs.len();
                 if let Some(i) = self.active.and_then(|a| self.index_of(a)).filter(|_| n > 1) {
