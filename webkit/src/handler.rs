@@ -32,6 +32,21 @@ define_class!(
             }
         }
 
+        #[unsafe(method(toggleBlocker:))]
+        fn toggle_blocker(&self, _sender: &NSMenuItem) {
+            dispatch(Event::ToggleBlocker);
+        }
+
+        // Not public API: WebKit reports each request a rule list acted on.
+        // If WebKit stops calling it, only the blocked counter is lost.
+        #[unsafe(method(_webView:contentRuleListWithIdentifier:performedAction:forURL:))]
+        fn rule_list_action(&self, web: &WKWebView, _identifier: &NSString, action: &AnyObject, _url: &NSURL) {
+            let blocked: bool = unsafe { msg_send![action, blockedLoad] };
+            if blocked {
+                dispatch(Event::Blocked(ptr(web)));
+            }
+        }
+
         // KVO on each web view; the context is the tab id.
         #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
         fn observe(&self, _key: Option<&NSString>, _object: *mut AnyObject, _change: *mut AnyObject, context: *mut c_void) {

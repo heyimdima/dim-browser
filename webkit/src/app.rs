@@ -6,7 +6,7 @@ use crate::handler::Handler;
 use crate::palette::{self, Item, Sources, TabInfo};
 use crate::store::{self, Bookmarks, Config, History, Session};
 use crate::views::*;
-use crate::{control, menu, omnibox};
+use crate::{blocker, control, menu, omnibox};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -73,6 +73,10 @@ pub fn download_target(suggested: &str) -> std::path::PathBuf {
 
 pub enum Event {
     Download(usize, Download),
+    /// The compiled block list is ready (None: compile failed).
+    Rules(Option<Retained<WKContentRuleList>>),
+    Blocked(usize),
+    ToggleBlocker,
     Click(Role, u32),
     Middle(Role, u32),
     Hover(Role, u32, bool),
@@ -117,6 +121,8 @@ struct Tab {
     /// The address that failed, while its error page is showing.
     failed: Option<String>,
     zoom: f64,
+    /// Requests the blocker stopped on the current page.
+    blocked: u32,
     view: TabView,
 }
 
@@ -159,6 +165,7 @@ pub struct App {
     side_rule: Retained<NSView>,
     /// Which container the tab pills currently sit in.
     pills_vertical: Option<bool>,
+    rules: Option<Retained<WKContentRuleList>>,
     downloading: HashMap<usize, (String, String)>,
     /// Finished downloads (name, path), newest first.
     downloads: Vec<(String, String)>,
@@ -387,6 +394,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         side_new_text,
         side_rule,
         pills_vertical: None,
+        rules: None,
         downloading: HashMap::new(),
         downloads: Vec::new(),
         content,
@@ -419,6 +427,8 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         test: std::env::var_os("DIM_TEST").is_some(),
         data_dir,
     };
+
+    app_state.load_rules();
 
     // Show the window first: creating the first web view is the slowest
     // part of launch, and the chrome does not need to wait for it.
@@ -567,6 +577,9 @@ impl App {
             if self.ephemeral {
                 config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(self.mtm));
             }
+            if let (true, Some(rules)) = (self.config.block_trackers, &self.rules) {
+                config.userContentController().addContentRuleList(rules);
+            }
             let prefs = config.preferences();
             prefs.setElementFullscreenEnabled(true);
             // Web Inspector (right-click → Inspect Element, or ⌥⌘I).
@@ -643,6 +656,7 @@ impl App {
             pending: None,
             failed: None,
             zoom: 1.0,
+            blocked: 0,
             view: TabView { pill, icon, title, hint, close, close_icon },
         });
         self.tabs.len() - 1
@@ -755,6 +769,24 @@ impl App {
     pub fn handle(&mut self, ev: Event) {
         match ev {
             Event::Click(role, arg) => self.click(role, arg),
+            Event::Rules(rules) => {
+                self.rules = rules;
+                self.apply_rules();
+            }
+            Event::Blocked(ptr) => {
+                if let Some(i) = self.index_of_web(ptr) {
+                    self.tabs[i].blocked += 1;
+                    if i == self.active {
+                        self.refresh_status();
+                    }
+                }
+            }
+            Event::ToggleBlocker => {
+                self.config.block_trackers = !self.config.block_trackers;
+                self.config.save(&self.data_dir);
+                self.apply_rules();
+                self.set_notice(if self.config.block_trackers { "blocking on — reload to apply" } else { "blocking off — reload to apply" });
+            }
             Event::Download(key, state) => match state {
                 Download::Started(name, path) => {
                     self.set_notice(&format!("↓ {name}"));
@@ -891,6 +923,7 @@ impl App {
         if loading && !tab.loading {
             tab.started = Some(Instant::now());
             tab.load_ms = None;
+            tab.blocked = 0;
         }
         if !loading && tab.loading {
             tab.load_ms = tab.started.take().map(|t| t.elapsed().as_millis());
@@ -957,6 +990,43 @@ impl App {
         self.tabs[i].url = shown;
         unsafe { self.tabs[i].web.loadHTMLString_baseURL(&ns(&html), None) };
         self.refresh();
+    }
+
+    // ---- content blocking -------------------------------------------------
+
+    /// Fetch the compiled rule list, compiling it only when the rules changed.
+    fn load_rules(&mut self) {
+        let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(self.mtm) }) else { return };
+        let json = blocker::rules(&blocker::extra_hosts(&self.data_dir));
+        let id = ns(&blocker::identifier(&json));
+        let (store2, id2) = (store.clone(), id.clone());
+        let found = RcBlock::new(move |list: *mut WKContentRuleList, _err: *mut NSError| {
+            if let Some(list) = unsafe { Retained::retain(list) } {
+                dispatch(Event::Rules(Some(list)));
+                return;
+            }
+            let compiled = RcBlock::new(|list: *mut WKContentRuleList, err: *mut NSError| {
+                if let Some(err) = unsafe { err.as_ref() } {
+                    eprintln!("dimw: block list did not compile: {}", err.localizedDescription());
+                }
+                dispatch(Event::Rules(unsafe { Retained::retain(list) }));
+            });
+            unsafe { store2.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&id2), Some(&ns(&json)), Some(&compiled)) };
+        });
+        unsafe { store.lookUpContentRuleListForIdentifier_completionHandler(Some(&id), Some(&found)) };
+    }
+
+    /// Put the rule list on (or take it off) every open tab.
+    fn apply_rules(&mut self) {
+        for tab in &self.tabs {
+            let controller = unsafe { tab.web.configuration().userContentController() };
+            unsafe {
+                controller.removeAllContentRuleLists();
+                if let (true, Some(rules)) = (self.config.block_trackers, &self.rules) {
+                    controller.addContentRuleList(rules);
+                }
+            }
+        }
     }
 
     // ---- favicons -------------------------------------------------------
@@ -1487,6 +1557,9 @@ impl App {
             if (tab.zoom - 1.0).abs() > 0.01 {
                 parts.push(format!("{:.0}%", tab.zoom * 100.0));
             }
+            if tab.blocked > 0 {
+                parts.push(format!("{} blocked", tab.blocked));
+            }
             if tab.loading {
                 parts.push("loading".into());
             } else if let Some(ms) = tab.load_ms {
@@ -1637,13 +1710,14 @@ impl App {
             .map(|(i, t)| {
                 let f = t.view.pill.frame();
                 format!(
-                    r#"{{"id":{},"title":{},"url":{},"active":{},"loading":{},"sleeping":{},"icon":{},"x":{},"w":{},"close_visible":{}}}"#,
+                    r#"{{"id":{},"title":{},"url":{},"active":{},"loading":{},"sleeping":{},"blocked":{},"icon":{},"x":{},"w":{},"close_visible":{}}}"#,
                     t.id,
                     json(&t.title),
                     json(&t.url),
                     i == self.active,
                     t.loading,
                     t.pending.is_some(),
+                    t.blocked,
                     self.icons.contains_key(&t.icon_url),
                     f.origin.x,
                     f.size.width,

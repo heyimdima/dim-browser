@@ -14,6 +14,7 @@ mod palette;
 mod store;
 
 mod app;
+mod blocker;
 mod control;
 mod handler;
 mod menu;

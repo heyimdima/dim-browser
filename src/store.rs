@@ -213,6 +213,8 @@ pub struct Config {
     pub sleep_after_minutes: u64,
     /// Ask GitHub once a day whether a newer Dim exists.
     pub check_for_updates: bool,
+    /// Block common ad and tracker hosts (WebKit build).
+    pub block_trackers: bool,
 }
 
 impl Default for Config {
@@ -224,6 +226,7 @@ impl Default for Config {
             search_url: crate::omnibox::SEARCH_URL.to_string(),
             sleep_after_minutes: 15,
             check_for_updates: true,
+            block_trackers: true,
         }
     }
 }

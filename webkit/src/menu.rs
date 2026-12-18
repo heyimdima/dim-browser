@@ -138,6 +138,11 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication, handler: &Handler) {
             target.addItem(&NSMenuItem::separatorItem(mtm));
             continue;
         }
+        if *menu == "View" && *title == "Find in Page…" {
+            let block = item(mtm, "Block Ads and Trackers", Some(sel!(toggleBlocker:)), "", 0);
+            unsafe { block.setTarget(Some(handler)) };
+            target.addItem(&block);
+        }
         let it = item(mtm, title, Some(sel!(menu:)), key, *mods);
         unsafe { it.setTarget(Some(handler)) };
         it.setTag(i as isize);
