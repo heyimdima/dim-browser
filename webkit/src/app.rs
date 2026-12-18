@@ -32,6 +32,8 @@ const STATUS_H: f64 = 28.0;
 const PILL_H: f64 = 26.0;
 const SIDE_ROW_H: f64 = 30.0;
 const SIDEBAR_W: i32 = 280;
+/// How dark the frosted chrome is (0 = clear glass, 1 = solid).
+const CHROME_TINT: f64 = 0.62;
 const SPACE_COLORS: &[(&str, u32)] = &[
     ("Blue", 0x74A7FF),
     ("Red", 0xF2777A),
@@ -109,6 +111,8 @@ pub fn download_target(suggested: &str) -> std::path::PathBuf {
 pub enum Event {
     Download(usize, Download),
     Context(Role, u32),
+    /// Sidebar resize: pointer x in the window, and whether the drag ended.
+    Drag(f64, bool),
     Scroll { dx: f64, began: bool, gesture: bool, momentum: bool },
     SpaceMenu(isize),
     /// The compiled block list is ready (None: compile failed).
@@ -231,6 +235,8 @@ pub struct App {
     last_wheel: Instant,
     side_edge: Retained<DimView>,
     side_peek: Retained<DimView>,
+    side_resize: Retained<DimView>,
+    resizing: bool,
     /// The hidden sidebar is floating over the page (mouse at the edge).
     peeking: bool,
     /// Which container the tab pills currently sit in.
@@ -410,7 +416,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     fx.setFrame(root.bounds());
     root.addSubview(&fx);
     let tint = NSView::new(mtm);
-    set_bg(&tint, &rgb(BG, 0.62));
+    set_bg(&tint, &rgb(BG, CHROME_TINT));
     tint.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
     tint.setFrame(root.bounds());
     root.addSubview(&tint);
@@ -469,19 +475,23 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     let side_peek = DimView::new(mtm, Role::SidePeek, 0);
     side_peek.setHidden(true);
     let peek_fx = NSVisualEffectView::new(mtm);
-    peek_fx.setMaterial(NSVisualEffectMaterial::HUDWindow);
-    peek_fx.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
+    // Same recipe as the rest of the chrome, so the sidebar looks the
+    // same floating as docked.
+    peek_fx.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
+    peek_fx.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
     peek_fx.setState(NSVisualEffectState::Active);
     peek_fx.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
     side_peek.addSubview(&peek_fx);
-    // Dark tint so tab titles stay readable over a bright page.
     let peek_tint = NSView::new(mtm);
-    set_bg(&peek_tint, &rgb(BG, 0.60));
+    set_bg(&peek_tint, &rgb(BG, CHROME_TINT));
     peek_tint.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
     side_peek.addSubview(&peek_tint);
     root.addSubview(&side_peek);
     root.addSubview(&sidebar);
     root.addSubview(&side_rule);
+    let side_resize = DimView::new(mtm, Role::SideResize, 0);
+    side_resize.setHidden(true);
+    root.addSubview(&side_resize);
 
     let status = DimView::new(mtm, Role::None, 0);
     root.addSubview(&status);
@@ -537,6 +547,8 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         last_wheel: Instant::now(),
         side_edge,
         side_peek,
+        side_resize,
+        resizing: false,
         peeking: false,
         pills_vertical: None,
         rules: None,
@@ -990,6 +1002,19 @@ impl App {
     pub fn handle(&mut self, ev: Event) {
         match ev {
             Event::Click(role, arg) => self.click(role, arg),
+            Event::Drag(x, done) => {
+                let w = self.root.bounds().size.width;
+                self.resizing = !done;
+                self.config.sidebar_width = x.clamp(160.0, 520.0f64.min(w * 0.6)) as i32;
+                if done {
+                    self.config.save(&self.data_dir);
+                    // A floating sidebar closes if the drag ended outside it.
+                    if self.peeking && x > self.config.sidebar_width as f64 + 4.0 {
+                        self.peeking = false;
+                    }
+                }
+                self.layout();
+            }
             Event::Context(Role::Space, i) => self.space_context_menu(i as usize),
             Event::Context(..) => {}
             Event::Scroll { dx, began, gesture, momentum } => self.space_scroll(dx, began, gesture, momentum),
@@ -1121,7 +1146,7 @@ impl App {
             Role::Scrim => self.close_palette(),
             Role::Space => self.switch_space(arg as usize),
             Role::SpaceAdd => self.new_space(""),
-            Role::SpaceBar => {}
+            Role::SpaceBar | Role::SideResize => {}
             Role::ExtAction => {
                 if let Some((_, ctx)) = self.extensions.get(arg as usize) {
                     let tab = self.tabs.get(self.active).map(|t| ExtTab::proto(&t.ext));
@@ -1164,7 +1189,7 @@ impl App {
                 self.peeking = true;
                 self.layout();
             }
-            Role::SidePeek if !inside && self.peeking => {
+            Role::SidePeek if !inside && self.peeking && !self.resizing => {
                 self.peeking = false;
                 self.layout();
             }
@@ -1878,7 +1903,7 @@ impl App {
         let vertical = self.config.vertical_tabs;
         // The sidebar is either docked (the page makes room) or, when
         // hidden, floats over the page while the mouse is at the left edge.
-        let panel_w = (self.config.sidebar_width as f64).clamp(140.0, 420.0).min(w * 0.5);
+        let panel_w = (self.config.sidebar_width as f64).clamp(160.0, 520.0).min(w * 0.6);
         let docked = vertical && self.config.sidebar_visible;
         let floating = vertical && !docked && self.peeking;
         let side_w = if docked { panel_w } else { 0.0 };
@@ -1894,6 +1919,8 @@ impl App {
         self.side_rule.setFrame(rect(panel_w - 1.0, content_y, 1.0, content_h));
         self.side_peek.setHidden(!floating);
         self.side_peek.setFrame(rect(0.0, content_y, panel_w, content_h));
+        self.side_resize.setHidden(!docked && !floating);
+        self.side_resize.setFrame(rect(panel_w - 3.0, content_y, 7.0, content_h));
         self.side_edge.setHidden(!vertical || docked || floating);
         self.side_edge.setFrame(rect(0.0, content_y, 5.0, content_h));
         if self.pills_vertical != Some(vertical) {
@@ -2043,10 +2070,7 @@ impl App {
             if v.title.stringValue().to_string() != title {
                 set_text(&v.title, &title);
             }
-            // Over a page there is less contrast, so titles go brighter.
-            let floating = !self.side_peek.isHidden();
-            v.title.setTextColor(Some(&rgb(if active || floating { TEXT } else { MUTED }, if active || !floating { 1.0 } else { 0.85 })));
-            v.hint.setTextColor(Some(&rgb(if floating { MUTED } else { FAINT }, 1.0)));
+            v.title.setTextColor(Some(&rgb(if active { TEXT } else { MUTED }, 1.0)));
             // The ⌘N hint and the × share one slot.
             let show_close = hover || (active && self.tabs.len() > 1 && hover);
             v.close.setHidden(!show_close);
@@ -2446,6 +2470,12 @@ impl App {
                     }
                     None => r#"{"ok":true,"class":null}"#.into(),
                 }
+            }
+            "drag-sidebar" => {
+                let x: f64 = rest.parse().unwrap_or(280.0);
+                self.handle(Event::Drag(x - 40.0, false));
+                self.handle(Event::Drag(x, true));
+                ok
             }
             "peek" | "unpeek" => {
                 if verb == "peek" {

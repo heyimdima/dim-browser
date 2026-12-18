@@ -33,6 +33,8 @@ pub enum Role {
     /// One space's dot/chip (index).
     Space,
     SpaceAdd,
+    /// Drag handle on the sidebar's right edge.
+    SideResize,
 }
 
 pub struct ViewIvars {
@@ -91,6 +93,32 @@ define_class!(
                 return;
             }
             dispatch(Event::Click(self.role(), self.arg()));
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            if self.role() == Role::SideResize {
+                dispatch(Event::Drag(event.locationInWindow().x, false));
+            } else {
+                let _: () = unsafe { msg_send![super(self), mouseDragged: event] };
+            }
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            if self.role() == Role::SideResize {
+                dispatch(Event::Drag(event.locationInWindow().x, true));
+            } else {
+                let _: () = unsafe { msg_send![super(self), mouseUp: event] };
+            }
+        }
+
+        // The resize handle shows the left-right resize cursor.
+        #[unsafe(method(resetCursorRects))]
+        fn reset_cursor_rects(&self) {
+            if self.role() == Role::SideResize {
+                self.addCursorRect_cursor(self.bounds(), &resize_cursor());
+            }
         }
 
         #[unsafe(method(rightMouseDown:))]
@@ -178,6 +206,11 @@ impl DimView {
     pub fn set_arg(&self, arg: u32) {
         self.ivars().arg.set(arg);
     }
+}
+
+#[allow(deprecated)]
+fn resize_cursor() -> Retained<NSCursor> {
+    NSCursor::resizeLeftRightCursor()
 }
 
 pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
