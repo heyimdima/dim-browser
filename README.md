@@ -11,6 +11,7 @@ bar. A command palette handles everything else.
 ```sh
 cargo run --bin bundle -- --release          # builds target/bundle/Dim.app (optimized, signed ad-hoc)
 cargo run --bin bundle -- --release --dmg    # + target/bundle/Dim.dmg to drag into /Applications
+cargo run --bin bundle -- --release --dmg --notarize   # signed + notarized for distribution
 open target/bundle/Dim.app
 
 dim github.com localhost:3000         # opens tabs, or hands URLs to a running Dim
@@ -29,7 +30,11 @@ command-line tools.
 | ⌘T | URL or search in a new tab |
 | `:3000` | Typed anywhere in the palette → `http://localhost:3000` |
 | ⌘W / ⇧⌘T | Close tab / reopen closed tab |
-| ⌘D | Duplicate tab |
+| ⌘D | Bookmark this page (again to remove) |
+| ⌘P | Print |
+| ⇧⌘S | Show or hide the tab sidebar |
+| ⌘, | Open the settings file |
+| ⌥⌘L | Open the downloads folder |
 | ⌘1–8, ⌘9 | Jump to tab / last tab |
 | ⌃⇥ ⌃⇧⇥ · ⇧⌘] ⇧⌘[ · ⌥⌘→ ⌥⌘← | Next / previous tab |
 | ⌃⇧PgUp / ⌃⇧PgDn | Move tab left / right |
@@ -42,9 +47,51 @@ command-line tools.
 | ⇧⌘C / ⌥⇧⌘C | Copy URL / copy as a Markdown link |
 | ↩ / esc | Allow / deny a permission prompt (camera, mic, location, …) |
 
-Palette-only commands include Clear Site Data (cookies, storage, cache), Toggle
-HTTP Cache for This Tab, Sleep Other Tabs, Close Other Tabs and Close Tabs to
-the Right.
+Palette-only commands include Duplicate Tab, Clear Site Data (cookies,
+storage, cache), Toggle HTTP Cache for This Tab, Sleep Other Tabs, Close Other
+Tabs, Close Tabs to the Right, Clear Browsing History, Check for Updates, and
+Tabs: Switch Between Sidebar and Top Bar.
+
+## Tabs on top or in a sidebar
+
+By default tabs sit in a slim bar under the title bar. "Tabs: Switch Between
+Sidebar and Top Bar" moves them into a left sidebar (like Arc), and ⇧⌘S
+hides or shows it; ⌘1–9 keep working while it's hidden. The list scrolls
+when there are more tabs than fit. The choice is saved in `config.json`.
+
+## Bookmarks, downloads, history
+
+- ⌘D bookmarks the page. Bookmarked pages show ★ in the status line, are
+  starred in palette suggestions, and are listed on the start page.
+- Downloads go to `~/Downloads` with progress in the status line. Finished
+  downloads can be found from ⌘K (reveals the file in Finder).
+- "Clear Browsing History" empties the history used for suggestions.
+
+## Certificates
+
+A page with an untrusted certificate (self-signed dev servers, expired
+certificates) shows a bar instead of failing. Cancel is the default and Esc
+cancels; continuing takes a deliberate click on "Proceed anyway".
+
+## Settings
+
+⌘, opens `config.json` in your text editor. Changes apply after restarting
+Dim.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `vertical_tabs` | `false` | Tabs in the sidebar instead of the top bar |
+| `sidebar_visible` | `true` | Whether that sidebar is showing |
+| `sidebar_width` | `220` | Sidebar width in points (140–480) |
+| `search_url` | Google | Search URL; the query is appended |
+| `sleep_after_minutes` | `15` | Idle time before a background tab sleeps (0 = never) |
+| `check_for_updates` | `true` | Ask GitHub once a day for a newer release |
+
+## Updates
+
+Dim asks GitHub's public releases API which version is newest, at most once
+a day, and sends nothing about you. A newer version shows as `↑ x.y.z` in the
+status line; "Check for Updates" then opens the download page.
 
 ## Start page
 
@@ -146,7 +193,7 @@ dimctl key enter | type hello | click 200 300 | move 200 300 | eval 'document.ti
 
 ```sh
 cargo test                      # unit tests: omnibox, fuzzy, palette, keymap, bridge
-scripts/e2e.sh                  # 54 end-to-end checks against a real Dim (debug)
+scripts/e2e.sh                  # 68 end-to-end checks against a real Dim (debug)
 E2E_RELEASE=1 scripts/e2e.sh    # the same against the optimized, signed bundle
 ```
 
@@ -206,6 +253,22 @@ The costs of Alloy, and what Dim does about them:
   middle-click opening tabs.
 - Websites see a standard Chromium 158 user agent and client hints.
 
+## Releasing
+
+Release bundles are signed component by component with the hardened runtime
+and the entitlements Chromium needs (`resources/mac/entitlements.plist`).
+
+- With a **Developer ID Application** certificate in the keychain, that
+  identity is used automatically (`--identity "<name>"` to pick one);
+  otherwise the build is ad-hoc signed and only suitable for your own Mac.
+- `--notarize` submits the DMG to Apple and staples the result. Store the
+  credentials once with `xcrun notarytool store-credentials dim-notary`.
+- The Developer ID and notarization steps have not been exercised yet; the
+  hardened-runtime configuration itself passes the full test suite with an
+  ad-hoc identity.
+- `site/` is the static download page for dimbrowser.com. Its button links
+  to the `Dim.dmg` asset of the latest GitHub release.
+
 ## Data
 
 Cookies are encrypted with Chromium's built-in fixed key, as on Linux without
@@ -226,9 +289,13 @@ icons are cached in memory per site.
 - Google may refuse to sign you in from embedded Chromium ("This browser may
   not be secure"). Searching works normally.
 - Not done yet:
-  - drag-to-reorder tabs and middle-click to close a tab
-  - split panes and vertical tabs
-  - a settings file (keymap, search engine)
+  - a password manager and form autofill
+  - Safe Browsing (phishing and malware warnings)
   - multiple windows and private windows
+  - drag-to-reorder tabs and middle-click to close a tab
+  - split panes, a configurable keymap
   - extensions and an ad blocker
-  - Developer ID signing and notarization (builds are ad-hoc signed today), Linux/Windows
+  - automatic in-place updates (today Dim only tells you a new version exists)
+  - Intel Macs, Linux and Windows (builds are Apple silicon only)
+- The sidebar's scrolling with many tabs, the real print dialog, and the
+  Developer ID / notarization steps have not been tested end to end.

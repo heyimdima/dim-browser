@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dim — a fast, keyboard-first browser for developers</title>
+<meta name="description" content="Dim is a minimal browser for developers: a native Rust shell around the Chromium engine, driven by a command palette.">
+<meta property="og:title" content="Dim — a fast, keyboard-first browser for developers">
+<meta property="og:description" content="A native Rust shell around the Chromium engine, driven by a command palette.">
+<meta property="og:image" content="https://dimbrowser.com/dim.png">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0D0F12; --surface: #121418; --elevated: #1A1D23; --border: #22262E;
+    --text: #D7DCE3; --muted: #8A93A3; --faint: #555D6B; --accent: #74A7FF;
+    --mono: Menlo, ui-monospace, "SF Mono", Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body { margin: 0; color: var(--text); font: 15px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 0 24px; }
+
+  header { display: flex; align-items: center; justify-content: space-between; height: 56px; border-bottom: 1px solid var(--border); }
+  .mark { font: 600 20px var(--sans); letter-spacing: -.03em; color: var(--text); }
+  .mark span { color: var(--accent); }
+  header nav { font: 13px var(--mono); display: flex; gap: 22px; }
+  header nav a { color: var(--muted); }
+
+  .hero { padding: 84px 0 44px; }
+  h1 { margin: 0; font: 600 clamp(34px, 6vw, 56px)/1.05 var(--sans); letter-spacing: -.035em; max-width: 14em; }
+  .lede { margin: 20px 0 0; max-width: 38em; color: var(--muted); font-size: 17px; }
+  .cta { margin-top: 34px; display: flex; flex-wrap: wrap; align-items: center; gap: 16px 22px; }
+  .button { display: inline-block; background: var(--accent); color: #0D0F12; font: 600 15px var(--sans); padding: 11px 20px; border-radius: 4px; }
+  .button:hover { text-decoration: none; filter: brightness(1.08); }
+  .meta { font: 12px var(--mono); color: var(--faint); }
+
+  .shot { margin: 28px 0 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); }
+  .shot img { display: block; width: 100%; height: auto; }
+
+  section { padding: 64px 0 0; }
+  h2 { margin: 0 0 22px; font: 400 12px var(--mono); color: var(--faint); text-transform: uppercase; letter-spacing: .12em; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 1px; background: var(--border); border: 1px solid var(--border); }
+  .cell { background: var(--bg); padding: 22px; }
+  .cell h3 { margin: 0 0 6px; font: 600 15px var(--sans); }
+  .cell p { margin: 0; color: var(--muted); font-size: 14px; }
+
+  table { width: 100%; border-collapse: collapse; font: 13px var(--mono); }
+  td { padding: 8px 0; border-bottom: 1px solid var(--border); color: var(--muted); }
+  td:first-child { width: 11em; color: var(--text); font-family: var(--sans); white-space: nowrap; }
+
+  .install { background: var(--surface); border: 1px solid var(--border); padding: 22px; font-size: 14px; color: var(--muted); }
+  .install ol { margin: 0; padding-left: 1.3em; }
+  .install li + li { margin-top: 6px; }
+  .install strong { color: var(--text); font-weight: 600; }
+
+  footer { margin-top: 72px; border-top: 1px solid var(--border); padding: 22px 0 48px; font: 12px var(--mono); color: var(--faint); display: flex; flex-wrap: wrap; gap: 8px 22px; justify-content: space-between; }
+  footer a { color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <a class="mark" href="/">dim<span>.</span></a>
+    <nav>
+      <a href="#keys">keys</a>
+      <a href="#install">install</a>
+      <a href="https://github.com/heyimdima/dim-browser">github</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="hero">
+      <h1>The browser that stays out of your way.</h1>
+      <p class="lede">Dim is a minimal browser for developers. A native shell written in Rust around the Chromium engine: one command palette for tabs, history, commands and addresses, a terminal-style status line, and nothing else on screen.</p>
+      <div class="cta">
+        <a class="button" href="https://github.com/heyimdima/dim-browser/releases/latest/download/Dim.dmg">Download for macOS</a>
+        <span class="meta">Apple silicon · macOS 11 or later · <a href="https://github.com/heyimdima/dim-browser/releases/latest">release notes</a></span>
+      </div>
+    </div>
+
+    <figure class="shot">
+      <img src="dim.png" width="2560" height="1640" alt="Dim's command palette open over the start page, listing commands and history that match the letters “re”.">
+    </figure>
+
+    <section>
+      <h2>What it does</h2>
+      <div class="grid">
+        <div class="cell"><h3>One palette for everything</h3><p>⌘K finds open tabs, commands, bookmarks and history with fuzzy matching. ⌘L and ⌘T use the same palette as the address bar.</p></div>
+        <div class="cell"><h3>Chromium inside</h3><p>Pages render with the same engine as Chrome, so sites and web standards behave the way you expect.</p></div>
+        <div class="cell"><h3>DevTools, docked</h3><p>⌥⌘I opens Chrome's DevTools beside the page. Right-click → Inspect Element selects the node.</p></div>
+        <div class="cell"><h3>Built for local work</h3><p>Type <code>:3000</code> to open localhost. Self-signed certificates ask instead of failing. Clear site data or disable the cache from the palette.</p></div>
+        <div class="cell"><h3>Light on memory</h3><p>Restored tabs don't load until you open them, and background tabs you haven't touched go to sleep.</p></div>
+        <div class="cell"><h3>Tabs where you want them</h3><p>A slim tab bar on top, or a sidebar on the left that hides with ⇧⌘S.</p></div>
+        <div class="cell"><h3>Scriptable</h3><p><code>dimctl</code> reads and drives the browser from your terminal: open tabs, run commands, read console output.</p></div>
+        <div class="cell"><h3>No telemetry</h3><p>Dim sends nothing about you. Its only automatic request is a daily update check, which you can switch off in the settings file.</p></div>
+        <div class="cell"><h3>Open source</h3><p>The whole shell is on GitHub. Build it yourself with Cargo.</p></div>
+      </div>
+    </section>
+
+    <section id="keys">
+      <h2>Keys</h2>
+      <table>
+        <tr><td>⌘K</td><td>command palette</td></tr>
+        <tr><td>⌘L · ⌘T</td><td>go to address · open in a new tab</td></tr>
+        <tr><td>⌘F</td><td>find in page</td></tr>
+        <tr><td>⌘1–9 · ⌃⇥</td><td>switch tabs</td></tr>
+        <tr><td>⌘D</td><td>bookmark this page</td></tr>
+        <tr><td>⇧⌘S</td><td>show or hide the sidebar</td></tr>
+        <tr><td>⌥⌘I</td><td>developer tools</td></tr>
+        <tr><td>⌘,</td><td>settings file</td></tr>
+      </table>
+    </section>
+
+    <section id="install">
+      <h2>Install</h2>
+      <div class="install">
+        <ol>
+          <li>Download <strong>Dim.dmg</strong> and open it.</li>
+          <li>Drag <strong>Dim</strong> into your Applications folder.</li>
+          <li>Open Dim. If macOS says it can't check the app, open <strong>System Settings → Privacy &amp; Security</strong> and choose <strong>Open Anyway</strong>. Early builds aren't notarized by Apple yet.</li>
+        </ol>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>dim — built with Rust on the Chromium Embedded Framework</span>
+    <span><a href="https://github.com/heyimdima/dim-browser">source</a> · <a href="https://github.com/heyimdima/dim-browser/issues">report a problem</a></span>
+  </footer>
+</div>
+</body>
+</html>
