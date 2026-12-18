@@ -166,6 +166,7 @@ pub fn setup_menu() {
     submenu(mtm, &bar, "Dim", vec![
         item(mtm, "About Dim", sel!(orderFrontStandardAboutPanel:), "", none),
         sep(),
+        cmd_item("Check for Updates…", C::CheckForUpdates, "", none),
         cmd_item("Settings…", C::OpenSettings, ",", cmd_),
         sep(),
         item(mtm, "Hide Dim", sel!(hide:), "h", cmd_),

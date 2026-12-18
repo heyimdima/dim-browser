@@ -17,6 +17,9 @@ fi
 
 export DIM_DATA_DIR="$(mktemp -d /tmp/dim-e2e.XXXX)"
 export DIM_DOWNLOAD_DIR="$DIM_DATA_DIR/downloads"; mkdir -p "$DIM_DOWNLOAD_DIR"
+export DIM_NO_UPDATE_CHECK=1
+echo '{"tag_name":"v99.1.0"}' > "$DIM_DATA_DIR/latest.json"
+export DIM_UPDATE_URL="file://$DIM_DATA_DIR/latest.json"
 SHOTS="${SHOTS:-$DIM_DATA_DIR/shots}"; mkdir -p "$SHOTS"
 PAGES="file://$PWD/tests/pages"
 pass=0; fail=0
@@ -205,6 +208,14 @@ $D key esc >/dev/null; settle 0.3
 $D click 140 $((h-14)) >/dev/null; settle 0.5
 check "clicking the url opens the address palette" "s['palette']['open'] and s['palette']['mode']=='Navigate'"
 $D key esc >/dev/null; settle 0.3
+
+echo "updates"
+$D cmd check-for-updates >/dev/null; settle 1.5
+check "update check reports a newer version" "'↑ 99.1.0' in s['status']['info']"
+n=$(q "len(s['tabs'])")
+$D cmd check-for-updates >/dev/null; settle 1
+check "running it again opens the download page" "len(s['tabs'])==$((n+1)) and any('releases/latest' in t['url'] or 'github.com' in t['url'] for t in s['tabs'] if t['active'])"
+$D cmd close-tab >/dev/null; settle 0.5
 
 echo "bookmarks + history"
 $D open https://example.com/?mark >/dev/null; $D wait 10 >/dev/null; settle 0.5

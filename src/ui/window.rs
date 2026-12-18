@@ -413,6 +413,9 @@ impl Dim {
         if let Some(c) = &self.chrome {
             c.paint_static();
         }
+        if self.config.check_for_updates {
+            crate::update::check_daily(&self.data_dir);
+        }
         super::schedule_repaint();
         super::schedule_tick();
         self.relayout();
@@ -506,6 +509,9 @@ impl Dim {
             info.push(super::run::progress_bar(t.progress));
         } else if let Some(ms) = t.load_ms.filter(|_| !is_start_page(&t.url)) {
             info.push(super::run::human_ms(ms));
+        }
+        if let Some(v) = &self.update {
+            info.push(format!("↑ {v}"));
         }
         if self.bookmarks.contains(&t.url) {
             info.push("★".to_string());

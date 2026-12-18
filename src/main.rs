@@ -12,10 +12,15 @@ mod palette;
 mod store;
 mod theme;
 mod ui;
+mod update;
 
 use cef::{args::Args, *};
 
 fn main() {
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        println!("Dim {}", update::VERSION);
+        return;
+    }
     // Single instance: `dim <url>` while Dim is running opens the URL there.
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if !argv.iter().any(|a| a.starts_with("--type=")) {

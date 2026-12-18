@@ -124,6 +124,15 @@ impl Dim {
                 self.recently_closed.clear();
                 self.set_notice("browsing history cleared");
             }
+            Command::CheckForUpdates => {
+                if self.update.is_some() {
+                    // Already known: go get it.
+                    self.open_tab(crate::update::RELEASES_PAGE.to_string(), true);
+                } else {
+                    self.set_notice("checking for updates…");
+                    crate::update::check(true);
+                }
+            }
             Command::OpenSettings => {
                 // Make sure the file exists with every key, then open it in
                 // the default text editor.

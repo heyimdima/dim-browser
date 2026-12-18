@@ -99,6 +99,7 @@ pub enum Action {
     /// The OS/Chromium theme changed: repaint everything from scratch.
     Repaint,
     NoticeExpired(u64),
+    UpdateChecked { outcome: crate::update::Outcome, manual: bool },
     Download { name: String, path: String, state: DownloadState },
     Control { req: String, reply: mpsc::Sender<String> },
     Quit,
@@ -361,6 +362,8 @@ pub struct Dim {
     console: VecDeque<String>,
     /// Tabs changed since the session was last written.
     session_dirty: bool,
+    /// A newer released version, once the update check found one.
+    update: Option<String>,
     /// Site icons by origin, ready to show the instant a tab lands there.
     favicons: std::collections::HashMap<String, Image>,
     /// How long a background tab must sit untouched before it may sleep.
@@ -401,6 +404,7 @@ impl Dim {
             find: None,
             console: VecDeque::new(),
             session_dirty: false,
+            update: None,
             favicons: std::collections::HashMap::new(),
         }
     }
@@ -607,6 +611,19 @@ impl Dim {
                         self.set_notice(format!("Downloaded {name} → {folder}"));
                     }
                 }
+            }
+            Action::UpdateChecked { outcome, manual } => {
+                use crate::update::{Outcome, VERSION};
+                match outcome {
+                    Outcome::Newer(v) => {
+                        self.set_notice(format!("Dim {v} is available — ⌘K → “Check for Updates” to get it"));
+                        self.update = Some(v);
+                    }
+                    Outcome::UpToDate if manual => self.set_notice(format!("Dim {VERSION} is up to date")),
+                    Outcome::Failed if manual => self.set_notice("couldn't check for updates"),
+                    _ => {}
+                }
+                self.refresh_status();
             }
             Action::NoticeExpired(seq) => {
                 if seq == self.notice_seq {
