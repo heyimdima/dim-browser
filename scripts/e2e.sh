@@ -268,11 +268,9 @@ check "Settings is in the Dim menu with its shortcut" True "$(j "'Settings‚Ä¶ ‚å
 check "settings window opens" True "$(j "s['settings']['open']")"
 q settings set tabs sidebar
 check "choosing Sidebar moves the tabs" "True 280" "$(j "str(s['layout']['vertical'])+' '+str(int(s['layout']['content_x']))")"
-q settings set width 360
-check "the width slider resizes it" 360 "$(j "int(s['layout']['content_x'])")"
 q settings set sidebar off
 check "unticking keeps the sidebar closed" 0 "$(j "int(s['layout']['content_x'])")"
-q settings set sidebar on; q settings set width 280; q settings set tabs top
+q settings set sidebar on; q settings set tabs top
 check "back to the top bar" False "$(j "s['layout']['vertical']")"
 q settings set search 1
 q cmd palette; q type "rust lang"

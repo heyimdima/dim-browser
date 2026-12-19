@@ -2615,7 +2615,6 @@ impl App {
         match tag {
             settings::TABS => self.config.vertical_tabs = ui.tabs_vertical(),
             settings::SIDEBAR => self.config.sidebar_visible = ui.sidebar_open(),
-            settings::WIDTH => self.config.sidebar_width = ui.width.doubleValue().round() as i32,
             settings::SEARCH | settings::CUSTOM => {
                 if let Some(url) = ui.search_url() {
                     self.config.search_url = url;
@@ -4309,7 +4308,7 @@ impl App {
                 ok
             }
             "settings" => {
-                // settings open | close | set <tabs|sidebar|width|search|custom|block|updates> <value>
+                // settings open | close | set <tabs|sidebar|search|custom|block|updates> <value>
                 let mut parts = rest.splitn(3, ' ');
                 let (what, name, value) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
                 match what {
@@ -4334,10 +4333,6 @@ impl App {
                             "sidebar" => {
                                 ui.sidebar.setState(state);
                                 settings::SIDEBAR
-                            }
-                            "width" => {
-                                ui.width.setDoubleValue(value.parse().unwrap_or(280.0));
-                                settings::WIDTH
                             }
                             "search" => {
                                 ui.search.selectItemAtIndex(value.parse().unwrap_or(0));

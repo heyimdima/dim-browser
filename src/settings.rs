@@ -15,7 +15,6 @@ use objc2_foundation::*;
 
 pub const TABS: isize = 1;
 pub const SIDEBAR: isize = 2;
-pub const WIDTH: isize = 3;
 pub const SEARCH: isize = 4;
 pub const CUSTOM: isize = 5;
 pub const BLOCK: isize = 6;
@@ -42,8 +41,6 @@ pub struct SettingsUi {
     pub window: Retained<NSWindow>,
     pub tabs: Retained<NSSegmentedControl>,
     pub sidebar: Retained<NSButton>,
-    pub width: Retained<NSSlider>,
-    width_text: Retained<NSTextField>,
     pub search: Retained<NSPopUpButton>,
     pub custom: Retained<NSTextField>,
     pub block: Retained<NSButton>,
@@ -98,16 +95,6 @@ impl SettingsUi {
         root.addSubview(&tabs);
         y += 32.0;
         let sidebar = checkbox("Keep the sidebar open", SIDEBAR, y);
-        y += 30.0;
-        caption("Sidebar width", y);
-        let width = unsafe { NSSlider::sliderWithValue_minValue_maxValue_target_action(280.0, 160.0, 520.0, Some(target), action, mtm) };
-        width.setTag(WIDTH);
-        width.setContinuous(true);
-        width.setFrame(rect(X, y, 200.0, 22.0));
-        root.addSubview(&width);
-        let width_text = label(mtm, "", &font(12.0, true, false), &rgb(0x8F98A8, 1.0));
-        width_text.setFrame(rect(X + 210.0, y + 3.0, 80.0, 18.0));
-        root.addSubview(&width_text);
         y += 44.0;
 
         caption("Search with", y);
@@ -171,7 +158,7 @@ impl SettingsUi {
         window.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
         window.setContentView(Some(&root));
         window.center();
-        let ui = Self { window, tabs, sidebar, width, width_text, search, custom, block, updates, list, scroll, handler: handler.retain(), rows: Default::default() };
+        let ui = Self { window, tabs, sidebar, search, custom, block, updates, list, scroll, handler: handler.retain(), rows: Default::default() };
         ui.sync_permissions();
         ui
     }
@@ -181,9 +168,6 @@ impl SettingsUi {
         self.tabs.setSelectedSegment(if config.vertical_tabs { 1 } else { 0 });
         set(&self.sidebar, config.sidebar_visible);
         self.sidebar.setEnabled(config.vertical_tabs);
-        self.width.setEnabled(config.vertical_tabs);
-        self.width.setDoubleValue(config.sidebar_width as f64);
-        self.width_text.setStringValue(&NSString::from_str(&format!("{} px", config.sidebar_width)));
         let engine = ENGINES.iter().position(|e| e.1 == config.search_url);
         self.search.selectItemAtIndex(engine.unwrap_or(ENGINES.len()) as isize);
         self.custom.setHidden(engine.is_some());
