@@ -2,7 +2,8 @@
 # Build the app bundle.
 #
 #   scripts/bundle.sh              target/Dim.app for local use (ad-hoc signed)
-#   scripts/bundle.sh --release    target/dist/Dim.app + Dim.dmg, signed with your Developer ID
+#   scripts/bundle.sh --release    target/dist/Dim.app + Dim.dmg (universal:
+#                                  Apple silicon and Intel), signed with your Developer ID
 #                            (hardened runtime), notarized and stapled.
 #                            Needs the notary profile from:
 #                              xcrun notarytool store-credentials dim-notary
@@ -29,7 +30,18 @@ FEED="${DIM_FEED_URL:-https://dimbrowser.com/appcast.xml}"
 # Public half of the update-signing key (the private half is in the
 # releaser's keychain; see vendor/Sparkle/bin/generate_keys).
 ED_KEY="UBy2J48q8VSaJpUklS1TeBM1k5GmqzKN0MYSI3ssYmg="
-cargo build --release
+if [ -n "$RELEASE" ]; then
+  # A release runs on Apple silicon and Intel Macs: build both and join them.
+  rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null 2>&1 || true
+  cargo build --release --target aarch64-apple-darwin
+  cargo build --release --target x86_64-apple-darwin
+  mkdir -p target/universal
+  lipo -create -output target/universal/dim target/aarch64-apple-darwin/release/dim target/x86_64-apple-darwin/release/dim
+  BIN=target/universal/dim
+else
+  cargo build --release
+  BIN=target/release/dim
+fi
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 # DIM_BUILD_VERSION labels a build with another version (updater testing).
 VERSION="${DIM_BUILD_VERSION:-$VERSION}"
@@ -46,7 +58,7 @@ mkdir -p "$OUT"
 APP="$OUT/$NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/dim "$APP/Contents/MacOS/dim"
+cp "$BIN" "$APP/Contents/MacOS/dim"
 cp resources/mac/dim.icns "$APP/Contents/Resources/dim.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

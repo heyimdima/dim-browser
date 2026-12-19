@@ -12,7 +12,7 @@ with AppKit; pages are rendered by WebKit, the engine built into macOS.
 - **Terminal-style status line**: address, load time, blocked count, download progress.
 - **Downloads panel** from the button at the bottom right: speed, pause and resume, show in Finder.
 
-Requires macOS 15.4 or later on Apple silicon.
+Requires macOS 15.4 or later, on Apple silicon or Intel.
 
 ## Build and run
 
