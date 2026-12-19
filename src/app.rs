@@ -4009,7 +4009,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"settings":{{"open":{},"number":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"app_menu":{},"settings":{{"open":{},"number":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.palette.open,
             self.palette.mode,
@@ -4035,6 +4035,12 @@ impl App {
             self.content.frame().origin.x,
             serde_json::to_string(&self.downloading.values().map(|d| (d.name.clone(), d.progress())).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&self.downloads).unwrap_or_else(|_| "[]".into()),
+            {
+                // Titles in the app ("Dim") menu, with their shortcut key.
+                let app = NSApplication::sharedApplication(self.mtm);
+                let items = app.mainMenu().and_then(|m| m.itemAtIndex(0)).and_then(|i| i.submenu()).map(|m| m.itemArray().iter().filter(|i| !i.isSeparatorItem()).map(|i| format!("{}{}", i.title(), if i.keyEquivalent().length() > 0 { format!(" ⌘{}", i.keyEquivalent()) } else { String::new() })).collect::<Vec<_>>()).unwrap_or_default();
+                serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
+            },
             self.settings.as_ref().map(|ui| ui.window.isVisible()).unwrap_or(false),
             self.settings.as_ref().map(|ui| ui.window.windowNumber()).unwrap_or(0),
             serde_json::to_string(&self.config).unwrap_or_else(|_| "{}".into()),

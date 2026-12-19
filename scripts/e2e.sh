@@ -247,6 +247,7 @@ fi
 if section settings; then
 echo "settings"
 q settings open; sleep 0.3
+check "Settings is in the Dim menu with its shortcut" True "$(j "'Settings… ⌘,' in s['app_menu']")"
 check "settings window opens" True "$(j "s['settings']['open']")"
 q settings set tabs sidebar
 check "choosing Sidebar moves the tabs" "True 280" "$(j "str(s['layout']['vertical'])+' '+str(int(s['layout']['content_x']))")"

@@ -27,7 +27,6 @@ const ITEMS: &[(&str, &str, &str, usize, Option<Command>)] = &[
     ("File", "", "", 0, None),
     ("File", "Show Downloads Folder", "l", CMD | ALT, Some(Command::ShowDownloads)),
     ("File", "Print…", "p", CMD, Some(Command::Print)),
-    ("File", "Settings…", ",", CMD, Some(Command::OpenSettings)),
     ("View", "Reload", "r", CMD, Some(Command::Reload)),
     ("View", "Hard Reload", "r", CMD | SHIFT, Some(Command::HardReload)),
     ("View", "Stop", ".", CMD, Some(Command::Stop)),
@@ -66,6 +65,7 @@ const ITEMS: &[(&str, &str, &str, usize, Option<Command>)] = &[
     ("Tab", "Copy as Markdown Link", "c", CMD | SHIFT | ALT, Some(Command::CopyMarkdownLink)),
     // Shown in the Dim menu instead (see `install`).
     ("", "Check for Updates…", "", 0, Some(Command::CheckForUpdates)),
+    ("", "Settings…", ",", CMD, Some(Command::OpenSettings)),
 ];
 
 pub fn command_for(tag: isize) -> Option<Command> {
@@ -119,11 +119,14 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication, handler: &Handler) ->
     unsafe { default.setTarget(Some(handler)) };
     dim.addItem(&default);
     dim.addItem(&NSMenuItem::separatorItem(mtm));
-    let updates = item(mtm, "Check for Updates…", Some(sel!(menu:)), "", 0);
-    unsafe { updates.setTarget(Some(handler)) };
-    updates.setTag(ITEMS.iter().position(|i| i.4 == Some(Command::CheckForUpdates)).map(|i| i as isize).unwrap_or(-1));
-    dim.addItem(&updates);
-    dim.addItem(&NSMenuItem::separatorItem(mtm));
+    // Commands that belong in the app menu, as on every Mac app.
+    for (title, key, mods, command) in [("Check for Updates…", "", 0, Command::CheckForUpdates), ("Settings…", ",", CMD, Command::OpenSettings)] {
+        let it = item(mtm, title, Some(sel!(menu:)), key, mods);
+        unsafe { it.setTarget(Some(handler)) };
+        it.setTag(ITEMS.iter().position(|i| i.4 == Some(command)).map(|i| i as isize).unwrap_or(-1));
+        dim.addItem(&it);
+        dim.addItem(&NSMenuItem::separatorItem(mtm));
+    }
     dim.addItem(&item(mtm, "Hide Dim", Some(sel!(hide:)), "h", CMD));
     dim.addItem(&item(mtm, "Hide Others", Some(sel!(hideOtherApplications:)), "h", CMD | ALT));
     dim.addItem(&NSMenuItem::separatorItem(mtm));
