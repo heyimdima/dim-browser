@@ -2108,7 +2108,6 @@ impl App {
             Role::SideEdge if inside => {
                 self.w.peeking = true;
                 self.animated(|a| a.layout());
-                self.tap(NSHapticFeedbackPattern::Alignment);
             }
             Role::SidePeek if !inside && self.w.peeking && !self.w.resizing => {
                 self.w.peeking = false;
@@ -3175,7 +3174,6 @@ impl App {
                 }
                 self.config.save(&self.data_dir);
                 self.each_win(|a| a.animated(|b| b.layout()));
-                self.tap(NSHapticFeedbackPattern::Alignment);
             }
             Command::ShowDownloads => {
                 let dir = download_target("x");

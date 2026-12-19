@@ -11,7 +11,7 @@ with AppKit; pages are rendered by WebKit, the engine built into macOS.
 - **Web extensions**, including ones installed for Safari, with a consent prompt.
 - **Windows and private windows**: each window has its own tabs and spaces; a private window keeps no history and forgets its site data.
 - **Site permissions**: camera, microphone and location are asked per site and listed in Settings.
-- **Subtle motion and trackpad taps** when switching spaces, moving tabs and opening the sidebar (one short duration throughout; off in Settings, and off when the system's Reduce Motion is on).
+- **Subtle motion** when switching spaces, moving tabs and opening the sidebar, with a light trackpad tap for spaces and tabs (one short duration throughout; off in Settings, and off when the system's Reduce Motion is on).
 - **Terminal-style status line**: address, load time, blocked count, download progress.
 - **Downloads panel** from the button at the bottom right: speed, pause and resume, show in Finder.
 

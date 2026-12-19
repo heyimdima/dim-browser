@@ -199,7 +199,7 @@ impl SettingsUi {
         p.note("Turn this off to always show their names in the top bar.");
         p.caption("Motion");
         let motion = p.checkbox("Animations and trackpad feedback", MOTION);
-        p.note("Brief movement and a light tap when you switch spaces, move tabs or open the sidebar. Follows the system’s Reduce Motion setting.");
+        p.note("Brief movement when you switch spaces, move tabs or open the sidebar, with a light tap for spaces and tabs. Follows the system’s Reduce Motion setting.");
         p.caption("Default browser");
         p.button("Make Dim the Default Browser…", DEFAULT_BROWSER);
         p.y += 8.0;
