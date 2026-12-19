@@ -27,7 +27,7 @@ const ITEMS: &[(&str, &str, &str, usize, Option<Command>)] = &[
     ("File", "", "", 0, None),
     ("File", "Show Downloads Folder", "l", CMD | ALT, Some(Command::ShowDownloads)),
     ("File", "Print…", "p", CMD, Some(Command::Print)),
-    ("File", "Settings File…", ",", CMD, Some(Command::OpenSettings)),
+    ("File", "Settings…", ",", CMD, Some(Command::OpenSettings)),
     ("View", "Reload", "r", CMD, Some(Command::Reload)),
     ("View", "Hard Reload", "r", CMD | SHIFT, Some(Command::HardReload)),
     ("View", "Stop", ".", CMD, Some(Command::Stop)),

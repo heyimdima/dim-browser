@@ -59,6 +59,16 @@ impl Updater {
         }
     }
 
+    /// Turn the scheduled checks on or off (Sparkle remembers this).
+    pub fn set_automatic(&self, automatic: bool) {
+        unsafe {
+            let updater: *mut AnyObject = msg_send![&*self.controller, updater];
+            if let Some(updater) = updater.as_ref() {
+                let _: () = msg_send![updater, setAutomaticallyChecksForUpdates: automatic];
+            }
+        }
+    }
+
     /// Show Sparkle's "check for updates" flow.
     pub fn check(&self) {
         let none: *const AnyObject = std::ptr::null();

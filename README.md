@@ -35,7 +35,7 @@ open target/Dim.app
 | `⇧⌘S` | show or hide the sidebar |
 | `⌘D` | bookmark this page |
 | `⌥⌘I` | Web Inspector |
-| `⌘,` | settings file |
+| `⌘,` | settings |
 
 Spaces: hover the top bar to see names, click `+` to add one, swipe
 horizontally on it to switch (or hold `⌘` and swipe anywhere in the window),
@@ -51,7 +51,7 @@ Everything lives in `~/Library/Application Support/Dim`:
 
 | File | Contents |
 |---|---|
-| `config.json` | settings (search URL, sidebar, blocking, update check) |
+| `config.json` | settings; edit them in the Settings window (`⌘,`) or by hand |
 | `session.json`, `spaces.json` | open tabs, spaces, folders |
 | `history.json`, `bookmarks.json` | history and bookmarks |
 | `downloads.json` | finished and stopped downloads |

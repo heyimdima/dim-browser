@@ -7,6 +7,7 @@ use crate::palette::{self, Item, Sources, TabInfo};
 use crate::store::{self, Bookmarks, Config, History, Session};
 use crate::views::*;
 use crate::ext::{ExtTab, ExtWindow};
+use crate::settings::{self, SettingsUi};
 use crate::{blocker, control, ext, menu, omnibox, updater};
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -284,6 +285,8 @@ pub enum Event {
     /// One full-list chunk came back from WebKit (found or compiled).
     FullRule { id: String, list: Option<Retained<WKContentRuleList>>, rules: usize, fresh: bool },
     ToggleBlocker,
+    /// A Settings control changed (its tag).
+    Setting(isize),
     /// The top bar was double-clicked.
     TitleDoubleClick,
     /// Sparkle found a newer release (its version).
@@ -427,6 +430,8 @@ pub struct App {
     update: Option<String>,
     /// Sparkle, in release builds.
     updater: Option<updater::Updater>,
+    /// The Settings window, built the first time it is opened.
+    settings: Option<SettingsUi>,
     rules: Option<Retained<WKContentRuleList>>,
     /// Runs web extensions (same format Safari uses) in every tab.
     ext_controller: Retained<WKWebExtensionController>,
@@ -803,6 +808,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         pills_vertical: None,
         update: None,
         updater: None,
+        settings: None,
         rules: None,
         ext_controller: unsafe { WKWebExtensionController::new(mtm) },
         extensions: Vec::new(),
@@ -1541,6 +1547,7 @@ impl App {
                     _ => self.window.zoom(None),
                 }
             }
+            Event::Setting(tag) => self.setting_changed(tag),
             Event::ToggleBlocker => {
                 self.config.block_trackers = !self.config.block_trackers;
                 self.config.save(&self.data_dir);
@@ -2308,6 +2315,50 @@ impl App {
         }
     }
 
+    // ---- settings ------------------------------------------------------
+
+    /// Apply one change from the Settings window straight away.
+    fn setting_changed(&mut self, tag: isize) {
+        let Some(ui) = &self.settings else { return };
+        match tag {
+            settings::TABS => self.config.vertical_tabs = ui.tabs_vertical(),
+            settings::SIDEBAR => self.config.sidebar_visible = ui.sidebar_open(),
+            settings::WIDTH => self.config.sidebar_width = ui.width.doubleValue().round() as i32,
+            settings::SEARCH | settings::CUSTOM => {
+                if let Some(url) = ui.search_url() {
+                    self.config.search_url = url;
+                    omnibox::set_search_url(&self.config.search_url);
+                } else {
+                    // "Custom…" chosen but nothing typed yet: show the field.
+                    ui.custom.setHidden(false);
+                    ui.window.makeFirstResponder(Some(&ui.custom));
+                    return;
+                }
+            }
+            settings::BLOCK => {
+                self.config.block_trackers = ui.block_on();
+                self.apply_rules();
+            }
+            settings::UPDATES => {
+                self.config.check_for_updates = ui.updates_on();
+                if let Some(updater) = &self.updater {
+                    updater.set_automatic(self.config.check_for_updates);
+                }
+            }
+            settings::DEFAULT_BROWSER => return self.handle(Event::MakeDefault),
+            settings::OPEN_FILE => {
+                self.config.save(&self.data_dir);
+                let path = Config::path(&self.data_dir);
+                NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&ns(&path.to_string_lossy())));
+                return;
+            }
+            _ => return,
+        }
+        self.peeking = false;
+        self.config.save(&self.data_dir);
+        self.layout();
+    }
+
     // ---- downloads -----------------------------------------------------
 
     fn save_downloads(&self) {
@@ -2682,9 +2733,13 @@ impl App {
                 }
             }
             Command::OpenSettings => {
-                self.config.save(&self.data_dir);
-                let path = Config::path(&self.data_dir);
-                NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&ns(&path.to_string_lossy())));
+                if self.settings.is_none() {
+                    self.settings = Some(SettingsUi::new(self.mtm, &self.handler));
+                }
+                if let Some(ui) = &self.settings {
+                    ui.sync(&self.config);
+                    ui.window.makeKeyAndOrderFront(None);
+                }
             }
             Command::Print => {
                 if let Some(web) = web {
@@ -3030,6 +3085,10 @@ impl App {
         self.sync_ext();
         self.layout_palette();
         self.refresh();
+        // Keep an open Settings window in step with changes made elsewhere.
+        if let Some(ui) = self.settings.as_ref().filter(|ui| ui.window.isVisible()) {
+            ui.sync(&self.config);
+        }
     }
 
     fn layout_palette(&mut self) {
@@ -3795,6 +3854,61 @@ impl App {
                 }
                 ok
             }
+            "settings" => {
+                // settings open | close | set <tabs|sidebar|width|search|custom|block|updates> <value>
+                let mut parts = rest.splitn(3, ' ');
+                let (what, name, value) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                match what {
+                    "open" => self.run(Command::OpenSettings),
+                    "close" => {
+                        if let Some(ui) = &self.settings {
+                            ui.window.close();
+                        }
+                    }
+                    "set" => {
+                        let Some(ui) = &self.settings else {
+                            let _ = reply.send(r#"{"ok":false,"error":"settings are not open"}"#.into());
+                            return;
+                        };
+                        let state = if value == "on" { NSControlStateValueOn } else { NSControlStateValueOff };
+                        let tag = match name {
+                            "tabs" => {
+                                ui.tabs.setSelectedSegment(if value == "sidebar" { 1 } else { 0 });
+                                settings::TABS
+                            }
+                            "sidebar" => {
+                                ui.sidebar.setState(state);
+                                settings::SIDEBAR
+                            }
+                            "width" => {
+                                ui.width.setDoubleValue(value.parse().unwrap_or(280.0));
+                                settings::WIDTH
+                            }
+                            "search" => {
+                                ui.search.selectItemAtIndex(value.parse().unwrap_or(0));
+                                settings::SEARCH
+                            }
+                            "custom" => {
+                                ui.search.selectItemAtIndex(settings::ENGINES.len() as isize);
+                                ui.custom.setStringValue(&ns(value));
+                                settings::CUSTOM
+                            }
+                            "block" => {
+                                ui.block.setState(state);
+                                settings::BLOCK
+                            }
+                            "updates" => {
+                                ui.updates.setState(state);
+                                settings::UPDATES
+                            }
+                            _ => 0,
+                        };
+                        self.setting_changed(tag);
+                    }
+                    _ => {}
+                }
+                ok
+            }
             "downloads" => {
                 // downloads toggle | downloads act <row> | downloads clear
                 let (what, arg) = rest.split_once(' ').unwrap_or((rest, "0"));
@@ -3895,7 +4009,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"settings":{{"open":{},"number":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.palette.open,
             self.palette.mode,
@@ -3921,6 +4035,9 @@ impl App {
             self.content.frame().origin.x,
             serde_json::to_string(&self.downloading.values().map(|d| (d.name.clone(), d.progress())).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&self.downloads).unwrap_or_else(|_| "[]".into()),
+            self.settings.as_ref().map(|ui| ui.window.isVisible()).unwrap_or(false),
+            self.settings.as_ref().map(|ui| ui.window.windowNumber()).unwrap_or(0),
+            serde_json::to_string(&self.config).unwrap_or_else(|_| "{}".into()),
             serde_json::to_string(&self.ext_menu.itemArray().iter().map(|i| i.title().to_string()).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
             !self.dl.button.isHidden(),
             self.dl.popover.isShown(),

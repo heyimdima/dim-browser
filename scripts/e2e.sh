@@ -244,6 +244,30 @@ q cmd toggle-vertical-tabs
 check "back to the top bar" False "$(j "s['layout']['vertical']")"
 fi
 
+if section settings; then
+echo "settings"
+q settings open; sleep 0.3
+check "settings window opens" True "$(j "s['settings']['open']")"
+q settings set tabs sidebar
+check "choosing Sidebar moves the tabs" "True 280" "$(j "str(s['layout']['vertical'])+' '+str(int(s['layout']['content_x']))")"
+q settings set width 360
+check "the width slider resizes it" 360 "$(j "int(s['layout']['content_x'])")"
+q settings set sidebar off
+check "unticking keeps the sidebar closed" 0 "$(j "int(s['layout']['content_x'])")"
+q settings set sidebar on; q settings set width 280; q settings set tabs top
+check "back to the top bar" False "$(j "s['layout']['vertical']")"
+q settings set search 1
+q cmd palette; q type "rust lang"
+check "the search engine changes" True "$(j "s['palette']['items'][0]['title'].startswith('Search Duckduckgo')")"
+q key esc; q settings set search 0
+q settings set block off
+check "blocking can be switched off" False "$(j "s['blocker']['on']")"
+q settings set block on
+check "settings are saved to config.json" "True https://www.google.com/search?q=" "$(python3 -c "import json; c=json.load(open('$DIM_DATA_DIR/config.json')); print(c['block_trackers'], c['search_url'])")"
+q settings close
+check "settings window closes" False "$(j "s['settings']['open']")"
+fi
+
 if section spaces; then
 echo "spaces"
 N=$(j "len(T)")

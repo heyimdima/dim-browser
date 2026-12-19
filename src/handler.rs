@@ -45,6 +45,12 @@ define_class!(
             dispatch(Event::Update(version.map(|v| v.to_string())));
         }
 
+        // A control in the Settings window changed.
+        #[unsafe(method(settingChanged:))]
+        fn setting_changed(&self, sender: &NSControl) {
+            dispatch(Event::Setting(sender.tag()));
+        }
+
         #[unsafe(method(extMenu:))]
         fn ext_menu(&self, sender: &NSMenuItem) {
             dispatch(Event::ExtMenu(sender.tag()));
