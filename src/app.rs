@@ -2347,6 +2347,29 @@ impl App {
             menu.addItem(&make(&format!("Add “{app}” (installed for Safari)…"), ((k as isize) << 8) | 4, false));
         }
         menu.addItem(&make("Add Unpacked Extension…", 3, false));
+        self.sync_settings_extensions();
+    }
+
+    /// Show the same list in the Settings window's Extensions pane.
+    fn sync_settings_extensions(&self) {
+        let Some(ui) = &self.settings else { return };
+        let added: Vec<settings::ExtRow> = self
+            .ext_items
+            .iter()
+            .map(|item| {
+                let running = self.ext_paths.iter().position(|p| *p == item.path);
+                let name = running.map(|i| self.extensions[i].0.clone()).unwrap_or_else(|| std::path::Path::new(&item.path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
+                settings::ExtRow { name, enabled: item.enabled, running: running.is_some() }
+            })
+            .collect();
+        let safari: Vec<(usize, String)> = self
+            .safari_found
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !self.ext_items.iter().any(|i| &i.path == *p))
+            .map(|(k, p)| (k, p.split('/').find(|c| c.ends_with(".app")).map(|c| c.trim_end_matches(".app").to_string()).unwrap_or_else(|| p.clone())))
+            .collect();
+        ui.sync_extensions(&added, &safari);
     }
 
     fn ext_menu_action(&mut self, tag: isize) {
@@ -2637,6 +2660,16 @@ impl App {
                 }
             }
             settings::DEFAULT_BROWSER => return self.handle(Event::MakeDefault),
+            settings::CHECK_NOW => return self.run(Command::CheckForUpdates),
+            settings::OPEN_FOLDER => {
+                NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&ns(&self.data_dir.to_string_lossy())));
+                return;
+            }
+            // Extensions pane: the same actions as the Extensions menu.
+            t if t >= settings::EXT_ADD_FOLDER => return self.ext_menu_action(3),
+            t if t >= settings::EXT_ADD_SAFARI => return self.ext_menu_action(((t - settings::EXT_ADD_SAFARI) << 8) | 4),
+            t if t >= settings::EXT_REMOVE => return self.ext_menu_action(((t - settings::EXT_REMOVE) << 8) | 2),
+            t if t >= settings::EXT_TOGGLE => return self.ext_menu_action(((t - settings::EXT_TOGGLE) << 8) | 1),
             t if t >= settings::FORGET => {
                 // Forget one site permission; the site will ask again.
                 let row = ui.rows.borrow().get((t - settings::FORGET) as usize).cloned();
@@ -3081,8 +3114,10 @@ impl App {
                 }
                 if let Some(ui) = &self.settings {
                     ui.sync(&self.config);
+                    ui.sync_permissions();
                     ui.window.makeKeyAndOrderFront(None);
                 }
+                self.sync_settings_extensions();
             }
             Command::Print => {
                 if let Some(web) = web {
@@ -4314,6 +4349,12 @@ impl App {
                 match what {
                     "open" => self.run(Command::OpenSettings),
                     "forget" => self.setting_changed(settings::FORGET + name.parse::<isize>().unwrap_or(0)),
+                    "pane" => {
+                        if let Some(ui) = &self.settings {
+                            ui.show_pane(name.parse().unwrap_or(0));
+                        }
+                    }
+                    "ext-toggle" => self.setting_changed(settings::EXT_TOGGLE + name.parse::<isize>().unwrap_or(0)),
                     "close" => {
                         if let Some(ui) = &self.settings {
                             ui.window.close();
@@ -4460,7 +4501,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.w.palette.open,
             json(&self.w.palette.count.stringValue().to_string()),
@@ -4497,6 +4538,9 @@ impl App {
             },
             self.settings.as_ref().map(|ui| ui.window.isVisible()).unwrap_or(false),
             self.settings.as_ref().map(|ui| ui.window.windowNumber()).unwrap_or(0),
+            self.settings.as_ref().map(|ui| ui.pane()).unwrap_or(0),
+            serde_json::to_string(&settings::PANES.iter().map(|p| p.0).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
+            serde_json::to_string(&self.settings.as_ref().map(|ui| ui.extension_texts()).unwrap_or_default()).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&self.config).unwrap_or_else(|_| "{}".into()),
             serde_json::to_string(&self.ext_menu.itemArray().iter().map(|i| i.title().to_string()).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
             !self.w.dl.button.isHidden(),

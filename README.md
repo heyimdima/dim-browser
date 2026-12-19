@@ -53,7 +53,7 @@ Everything lives in `~/Library/Application Support/Dim`:
 
 | File | Contents |
 |---|---|
-| `config.json` | settings; edit them in the Settings window (`⌘,`) or by hand |
+| `config.json` | settings; edit them in Settings (`⌘,`) or by hand |
 | `session.json`, `spaces.json` | open tabs, spaces, folders (first window) |
 | `windows/<n>/` | the same for each further window |
 | `permissions.json` | per-site camera, microphone and location answers |

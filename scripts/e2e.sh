@@ -266,6 +266,10 @@ echo "settings"
 q settings open; sleep 0.3
 check "Settings is in the Dim menu with its shortcut" True "$(j "'Settings… ⌘,' in s['app_menu']")"
 check "settings window opens" True "$(j "s['settings']['open']")"
+check "it has five panes, starting on General" "General Search Privacy Extensions Advanced 0" "$(j "' '.join(s['settings']['panes'])+' '+str(s['settings']['pane'])")"
+q settings pane 2
+check "panes switch" 2 "$(j "s['settings']['pane']")"
+check "an empty extensions pane says so and offers to add one" True "$(j "'Add an Unpacked Extension…' in s['settings']['extensions']")"
 q settings set tabs sidebar
 check "choosing Sidebar moves the tabs" "True 280" "$(j "str(s['layout']['vertical'])+' '+str(int(s['layout']['content_x']))")"
 q settings set sidebar off
@@ -370,6 +374,13 @@ until_ev "(document.documentElement.dataset.dimBg||'').includes('background')" t
 check "background script answers and sees tabs" true "$(ev "JSON.parse(document.documentElement.dataset.dimBg).tabCount >= 2")"
 q click ext 0; sleep 0.5
 check "popup click does not crash" True "$(j "len(T)>0")"
+q settings open; q settings pane 3; sleep 0.3
+check "the Extensions pane lists it" True "$(j "'Dim Test Extension' in s['settings']['extensions']")"
+q settings ext-toggle 0
+check "unticking it there switches it off" "0 False" "$(j "str(len(s['extensions']))+' '+str(s['ext_items'][0]['enabled'])")"
+q settings ext-toggle 0; until_is "len(s['extensions'])" 1
+check "ticking it switches it back on" 1 "$(j "len(s['extensions'])")"
+q settings close
 q ext toggle 0
 check "disable unloads it" "0 False" "$(j "str(len(s['extensions']))+' '+str(s['ext_items'][0]['enabled'])")"
 q ext toggle 0; until_is "len(s['extensions'])" 1
