@@ -168,6 +168,8 @@ pub enum Event {
     /// One full-list chunk came back from WebKit (found or compiled).
     FullRule { id: String, list: Option<Retained<WKContentRuleList>>, rules: usize, fresh: bool },
     ToggleBlocker,
+    /// The top bar was double-clicked.
+    TitleDoubleClick,
     /// A newer release exists (its version), or a manual check found none.
     Update(Option<String>, bool),
     /// "Proceed anyway" was clicked on a certificate error page.
@@ -776,6 +778,20 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     }
     app_state.layout();
     mark("tabs created");
+    // The top bar drags the window, so AppKit never hands its clicks to
+    // our view; watch for a double-click there ourselves.
+    let monitor = RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+        let ev = unsafe { event.as_ref() };
+        if ev.clickCount() == 2 {
+            let hit = ev.window(MainThreadMarker::new().unwrap()).and_then(|w| w.contentView()).and_then(|c| unsafe { c.superview() }).and_then(|top| top.hitTest(ev.locationInWindow()));
+            if hit.as_ref().and_then(|v| v.downcast_ref::<DimView>()).map(|d| d.role() == Role::SpaceBar).unwrap_or(false) {
+                dispatch(Event::TitleDoubleClick);
+            }
+        }
+        event.as_ptr()
+    });
+    // Lives as long as the app.
+    std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDown, &monitor) });
     APP.with(|a| *a.borrow_mut() = Some(app_state));
     control::serve();
 }
@@ -1269,6 +1285,17 @@ impl App {
                     self.update = version;
                 }
                 self.refresh_status();
+            }
+            Event::TitleDoubleClick => {
+                // What a Mac title bar does, following the setting in
+                // System Settings → Desktop & Dock ("Double-click a
+                // window's title bar to"). The default fills the screen.
+                let action = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleActionOnDoubleClick")).map(|s| s.to_string()).unwrap_or_default();
+                match action.as_str() {
+                    "Minimize" => self.window.miniaturize(None),
+                    "None" => {}
+                    _ => self.window.zoom(None),
+                }
             }
             Event::ToggleBlocker => {
                 self.config.block_trackers = !self.config.block_trackers;
@@ -3275,6 +3302,10 @@ impl App {
                 let x: f64 = rest.parse().unwrap_or(280.0);
                 self.handle(Event::Drag(x - 40.0, false));
                 self.handle(Event::Drag(x, true));
+                ok
+            }
+            "title-double-click" => {
+                self.handle(Event::TitleDoubleClick);
                 ok
             }
             "peek" | "unpeek" => {

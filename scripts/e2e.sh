@@ -235,6 +235,11 @@ check "swipe left goes to the next space" 1 "$(j "s['spaces']['active']")"
 check "space remembers its tab" two "$(j "a['title']")"
 q space rename 1 Office
 check "rename" Office "$(j "s['spaces']['list'][1]['name']")"
+SIZE=$(j "str(s['window']['bounds']['width'])+'x'+str(s['window']['bounds']['height'])")
+q title-double-click; sleep 0.6
+check "double-clicking the top bar fills the screen" True "$(j "s['window']['bounds']['width']>1280 or s['window']['bounds']['height']>820")"
+q title-double-click; sleep 0.6
+check "double-clicking again restores the size" "$SIZE" "$(j "str(s['window']['bounds']['width'])+'x'+str(s['window']['bounds']['height'])")"
 q space hover on; check "hover expands the bar" True "$(j "s['spaces']['hover']")"; q space hover off
 q space delete 1
 check "delete moves its tabs to the neighbour" "1 True" "$(j "str(len(s['spaces']['list']))+' '+str(all(t['space']==0 for t in T))")"
