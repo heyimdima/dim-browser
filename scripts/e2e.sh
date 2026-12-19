@@ -183,6 +183,18 @@ check "the palette offers to cancel it" True "$(j "s['palette']['items'][0]['tit
 q key enter; sleep 0.4
 check "cancelling stops it and removes the partial file" "0 no" "$(j "len(s['downloading'])") $([ -f "$DIM_DOWNLOAD_DIR/slow.bin" ] && echo yes || echo no)"
 q cmd close-tab
+check "the downloads button is showing" True "$(j "s['dl']['button']")"
+q downloads toggle; sleep 0.3
+check "the panel lists the cancelled download first" "True stopped slow.bin Cancelled" "$(j "str(s['dl']['open'])+' '+' '.join(s['dl']['rows'][0])")"
+check "and finished ones with their size" True "$(j "any(r[0]=='done' and r[1]=='attached.txt' and r[2]=='8 bytes' for r in s['dl']['rows'])")"
+q downloads act 0; until_is "len(s['downloading'])" 1
+until_is "'/s' in s['dl']['rows'][0][2] and not s['dl']['rows'][0][2].endswith(' 0 bytes/s')" True 6
+check "restart downloads it again and shows the speed" "active slow.bin True" "$(j "s['dl']['rows'][0][0]+' '+s['dl']['rows'][0][1]+' '+str('/s' in s['dl']['rows'][0][2])")"
+check "a restart replaces the cancelled entry" 0 "$(j "sum(1 for r in s['dl']['rows'] if r[0]=='stopped')")"
+q downloads act 0; sleep 0.4
+check "cancel from the panel" "stopped 0" "$(j "s['dl']['rows'][0][0]+' '+str(len(s['downloading']))")"
+q downloads toggle; sleep 0.3
+check "the panel closes" False "$(j "s['dl']['open']")"
 fi
 
 if section tabs; then
@@ -321,6 +333,9 @@ check "other tabs wait unloaded" True "$(j "all(t['sleeping'] for t in T if not 
 check "folder tab keeps its folder" True "$(j "any(t['folder'] for t in T)")"
 check "a sleeping tab keeps its site icon" "True True" "$(j "next(str(t['sleeping'])+' '+str(t['icon']) for t in T if t['title']=='iconpage')")"
 check "finished downloads are remembered" True "$(j "any(d[0]=='attached.txt' for d in s['downloads'])")"
+q downloads toggle; sleep 0.3
+check "and so is the cancelled one, ready to restart" True "$(j "any(r[0]=='stopped' and r[1]=='slow.bin' for r in s['dl']['rows'])")"
+q downloads toggle
 fi
 
 echo

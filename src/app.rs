@@ -102,10 +102,99 @@ struct ExtItem {
 struct ActiveDownload {
     name: String,
     path: String,
+    /// Where it came from, so it can be started again.
+    url: String,
     download: Retained<WKDownload>,
+    started: Instant,
+    /// Bytes and time at the last tick, and the smoothed rate (bytes/s).
+    last_bytes: i64,
+    last_at: Instant,
+    speed: f64,
+}
+
+/// A download that was cancelled or failed; it can be restarted.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct StoppedDownload {
+    name: String,
+    url: String,
+    failed: bool,
+}
+
+/// `downloads.json`.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct DownloadsFile {
+    done: Vec<(String, String)>,
+    stopped: Vec<StoppedDownload>,
+}
+
+/// What a row of the downloads panel refers to.
+#[derive(Clone, Copy)]
+enum DownloadRow {
+    Active(usize),
+    Stopped(usize),
+    Done(usize),
+}
+
+struct DownloadRowView {
+    row: Retained<NSView>,
+    name: Retained<NSTextField>,
+    detail: Retained<NSTextField>,
+    track: Retained<NSView>,
+    bar: Retained<NSView>,
+    button: Retained<DimView>,
+    icon: Retained<NSImageView>,
+}
+
+/// The downloads button and the panel it opens.
+struct DownloadsUi {
+    button: Retained<DimView>,
+    button_icon: Retained<NSImageView>,
+    popover: Retained<NSPopover>,
+    panel: Retained<DimView>,
+    title: Retained<NSTextField>,
+    clear: Retained<DimView>,
+    clear_text: Retained<NSTextField>,
+    empty: Retained<NSTextField>,
+    rows: Vec<DownloadRowView>,
+    /// What each visible row is, top to bottom.
+    shown: Vec<DownloadRow>,
+}
+
+const DL_W: f64 = 340.0;
+const DL_ROW_H: f64 = 48.0;
+const DL_ROWS: usize = 8;
+
+fn bytes_text(n: f64) -> String {
+    if n >= 1_073_741_824.0 {
+        format!("{:.2} GB", n / 1_073_741_824.0)
+    } else if n >= 1_048_576.0 {
+        format!("{:.1} MB", n / 1_048_576.0)
+    } else if n >= 1024.0 {
+        format!("{:.0} KB", n / 1024.0)
+    } else {
+        format!("{:.0} bytes", n.max(0.0))
+    }
 }
 
 impl ActiveDownload {
+    fn bytes(&self) -> (i64, i64) {
+        let progress: Option<Retained<NSProgress>> = unsafe { msg_send![&*self.download, progress] };
+        progress.map(|p| (p.completedUnitCount(), p.totalUnitCount())).unwrap_or((0, 0))
+    }
+
+    /// "12.4 of 80.0 MB · 2.1 MB/s"
+    fn detail(&self) -> String {
+        let (done, total) = self.bytes();
+        let size = if total > 0 { format!("{} of {}", bytes_text(done as f64), bytes_text(total as f64)) } else { bytes_text(done as f64) };
+        format!("{size} · {}/s", bytes_text(self.speed))
+    }
+
+    fn fraction(&self) -> f64 {
+        let (done, total) = self.bytes();
+        if total > 0 { (done as f64 / total as f64).clamp(0.0, 1.0) } else { 0.0 }
+    }
+
     /// "42%" when the size is known, otherwise how much has arrived.
     fn progress(&self) -> String {
         let progress: Option<Retained<NSProgress>> = unsafe { msg_send![&*self.download, progress] };
@@ -355,6 +444,8 @@ pub struct App {
     full_expected: usize,
     full_building: bool,
     downloading: HashMap<usize, ActiveDownload>,
+    stopped: Vec<StoppedDownload>,
+    dl: DownloadsUi,
     download_ticking: bool,
     /// Finished downloads (name, path), newest first.
     downloads: Vec<(String, String)>,
@@ -659,6 +750,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
 
     mark("chrome built");
     let palette = build_palette(mtm, &root, &handler);
+    let dl = build_downloads(mtm, &status);
     mark("palette built");
 
     let mut app_state = App {
@@ -716,6 +808,8 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         full_expected: 0,
         full_building: false,
         downloading: HashMap::new(),
+        stopped: Vec::new(),
+        dl,
         download_ticking: false,
         downloads: Vec::new(),
         content,
@@ -757,13 +851,16 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         app_state.ext_controller.didOpenWindow(&ExtWindow::proto(&ext_window));
         app_state.ext_controller.didFocusWindow(Some(&ExtWindow::proto(&ext_window)));
     }
-    app_state.downloads = std::fs::read(app_state.data_dir.join("downloads.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Vec<(String, String)>>(&b).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|d| std::path::Path::new(&d.1).exists())
-        .collect();
+    {
+        // Current format, or the plain list earlier builds wrote.
+        let bytes = std::fs::read(app_state.data_dir.join("downloads.json")).unwrap_or_default();
+        let file = serde_json::from_slice::<DownloadsFile>(&bytes)
+            .ok()
+            .or_else(|| serde_json::from_slice::<Vec<(String, String)>>(&bytes).ok().map(|done| DownloadsFile { done, stopped: Vec::new() }))
+            .unwrap_or_default();
+        app_state.downloads = file.done.into_iter().filter(|d| std::path::Path::new(&d.1).exists()).collect();
+        app_state.stopped = file.stopped;
+    }
     app_state.load_rules();
     // Tests leave the updater off unless they ask for it.
     if !app_state.test || std::env::var_os("DIM_TEST_UPDATER").is_some() {
@@ -875,6 +972,58 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDown, &monitor) });
     APP.with(|a| *a.borrow_mut() = Some(app_state));
     control::serve();
+}
+
+fn build_downloads(mtm: MainThreadMarker, status: &DimView) -> DownloadsUi {
+    let (button, button_icon) = icon_button(mtm, Role::Downloads, "arrow.down.circle", 12.5, &rgb(MUTED, 1.0));
+    button.setToolTip(Some(ns_string!("Downloads")));
+    button.setHidden(true);
+    status.addSubview(&button);
+
+    let panel = DimView::new(mtm, Role::None, 0);
+    // Darken the popover's glass so text reads over a bright page.
+    set_bg(&panel, &rgb(BG, 0.72));
+    let title = label(mtm, "Downloads", &font(12.0, false, true), &rgb(TEXT, 1.0));
+    panel.addSubview(&title);
+    let clear = DimView::new(mtm, Role::DownloadsClear, 0);
+    set_radius(&clear, 5.0);
+    let clear_text = label(mtm, "Clear", &font(11.0, false, false), &rgb(MUTED, 1.0));
+    clear_text.setAlignment(NSTextAlignment::Center);
+    clear.addSubview(&clear_text);
+    panel.addSubview(&clear);
+    let empty = label(mtm, "No downloads yet", &font(12.0, false, false), &rgb(FAINT, 1.0));
+    empty.setAlignment(NSTextAlignment::Center);
+    panel.addSubview(&empty);
+    let mut rows = Vec::new();
+    for i in 0..DL_ROWS {
+        let row = NSView::new(mtm);
+        let name = label(mtm, "", &font(12.5, false, false), &rgb(TEXT, 1.0));
+        let detail = label(mtm, "", &font(10.5, true, false), &rgb(MUTED, 1.0));
+        let track = NSView::new(mtm);
+        set_bg(&track, &white(0.10));
+        set_radius(&track, 1.0);
+        let bar = NSView::new(mtm);
+        set_bg(&bar, &rgb(ACCENT, 1.0));
+        set_radius(&bar, 1.0);
+        let (button, icon) = icon_button(mtm, Role::DownloadAction, "xmark", 10.0, &rgb(MUTED, 1.0));
+        button.set_arg(i as u32);
+        row.addSubview(&name);
+        row.addSubview(&detail);
+        row.addSubview(&track);
+        row.addSubview(&bar);
+        row.addSubview(&button);
+        panel.addSubview(&row);
+        rows.push(DownloadRowView { row, name, detail, track, bar, button, icon });
+    }
+    let controller = NSViewController::new(mtm);
+    controller.setView(&panel);
+    let popover = NSPopover::new(mtm);
+    popover.setContentViewController(Some(&controller));
+    popover.setBehavior(NSPopoverBehavior::Transient);
+    // No animation, like the rest of Dim: it opens and closes at once.
+    popover.setAnimates(false);
+    popover.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
+    DownloadsUi { button, button_icon, popover, panel, title, clear, clear_text, empty, rows, shown: Vec::new() }
 }
 
 fn build_palette(mtm: MainThreadMarker, root: &DimView, handler: &Handler) -> PaletteUi {
@@ -1382,8 +1531,13 @@ impl App {
             }
             Event::Download(key, state) => match state {
                 Download::Started(name, path, download) => {
-                    self.downloading.insert(key, ActiveDownload { name, path, download });
-                    self.refresh_status();
+                    let url = unsafe { download.originalRequest() }.and_then(|r| r.URL()).and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
+                    // A restart replaces its stopped entry.
+                    self.stopped.retain(|s| s.url != url);
+                    let now = Instant::now();
+                    self.downloading.insert(key, ActiveDownload { name, path, url, download, started: now, last_bytes: 0, last_at: now, speed: 0.0 });
+                    self.layout();
+                    self.refresh_downloads();
                     if !self.download_ticking {
                         self.download_ticking = true;
                         self.handle(Event::DownloadTick);
@@ -1396,6 +1550,7 @@ impl App {
                         self.downloads.insert(0, (d.name, d.path));
                         self.downloads.truncate(50);
                         self.save_downloads();
+                        self.refresh_downloads();
                     }
                 }
                 Download::Failed => {
@@ -1403,6 +1558,7 @@ impl App {
                     if let Some(d) = self.downloading.remove(&key) {
                         let _ = std::fs::remove_file(&d.path);
                         self.set_notice(&format!("download failed: {}", d.name));
+                        self.stop_entry(d.name, d.url, true);
                     }
                 }
             },
@@ -1413,7 +1569,19 @@ impl App {
                     let when = dispatch2::DispatchTime::NOW.time(400_000_000);
                     let _ = dispatch2::DispatchQueue::main().after(when, || dispatch(Event::DownloadTick));
                 }
+                // Transfer rate, smoothed so it does not jump around.
+                for d in self.downloading.values_mut() {
+                    let (bytes, _) = d.bytes();
+                    let dt = d.last_at.elapsed().as_secs_f64();
+                    if dt >= 0.2 {
+                        let rate = (bytes - d.last_bytes).max(0) as f64 / dt;
+                        d.speed = if d.speed == 0.0 { rate } else { d.speed * 0.6 + rate * 0.4 };
+                        d.last_bytes = bytes;
+                        d.last_at = Instant::now();
+                    }
+                }
                 self.refresh_status();
+                self.refresh_downloads();
             }
             Event::Middle(Role::Tab, id) => {
                 if let Some(i) = self.index_of(id) {
@@ -1488,6 +1656,15 @@ impl App {
             Role::Space => self.switch_space(arg as usize),
             Role::SpaceAdd => self.new_space(""),
             Role::SpaceBar | Role::SideResize => {}
+            Role::Downloads => self.toggle_downloads(),
+            Role::DownloadAction => self.download_action(arg as usize),
+            Role::DownloadsClear => {
+                self.downloads.clear();
+                self.stopped.clear();
+                self.save_downloads();
+                self.layout();
+                self.refresh_downloads();
+            }
             Role::Folder => {
                 if let Some(f) = self.folders.iter_mut().find(|f| f.id == arg) {
                     f.open = !f.open;
@@ -1544,6 +1721,13 @@ impl App {
                 }
             }
             Role::FolderAdd => set_bg(&self.folder_add, &white(if inside { 0.12 } else { 0.0 })),
+            Role::Downloads => set_bg(&self.dl.button, &white(if inside { 0.10 } else { 0.0 })),
+            Role::DownloadsClear => set_bg(&self.dl.clear, &white(if inside { 0.10 } else { 0.0 })),
+            Role::DownloadAction => {
+                if let Some(v) = self.dl.rows.get(arg as usize) {
+                    set_bg(&v.button, &white(if inside { 0.12 } else { 0.0 }));
+                }
+            }
             Role::SpaceAdd => set_bg(&self.space_add, &white(if inside { 0.12 } else { 0.0 })),
             Role::SideEdge if inside => {
                 self.peeking = true;
@@ -2099,9 +2283,22 @@ impl App {
     // ---- downloads -----------------------------------------------------
 
     fn save_downloads(&self) {
-        if let Ok(bytes) = serde_json::to_vec_pretty(&self.downloads) {
+        let file = DownloadsFile { done: self.downloads.clone(), stopped: self.stopped.clone() };
+        if let Ok(bytes) = serde_json::to_vec_pretty(&file) {
             let _ = std::fs::write(self.data_dir.join("downloads.json"), bytes);
         }
+    }
+
+    /// Remember a cancelled or failed download so it can be restarted.
+    fn stop_entry(&mut self, name: String, url: String, failed: bool) {
+        if !url.is_empty() {
+            self.stopped.retain(|s| s.url != url);
+            self.stopped.insert(0, StoppedDownload { name, url, failed });
+            self.stopped.truncate(20);
+        }
+        self.save_downloads();
+        self.layout();
+        self.refresh_downloads();
     }
 
     fn cancel_download(&mut self, key: usize) {
@@ -2110,6 +2307,109 @@ impl App {
             // WebKit leaves the partial file behind.
             let _ = std::fs::remove_file(&d.path);
             self.set_notice(&format!("cancelled {}", d.name));
+            self.stop_entry(d.name, d.url, false);
+        }
+    }
+
+    /// Start a stopped download again from its address.
+    fn restart_download(&mut self, i: usize) {
+        let (Some(entry), Some(tab)) = (self.stopped.get(i).cloned(), self.tabs.get(self.active)) else { return };
+        let Some(url) = NSURL::URLWithString(&ns(&entry.url)) else { return };
+        let handler = self.handler.clone();
+        let block = RcBlock::new(move |download: std::ptr::NonNull<WKDownload>| {
+            unsafe { download.as_ref().setDelegate(Some(ProtocolObject::from_ref(&*handler))) };
+        });
+        unsafe { tab.web.startDownloadUsingRequest_completionHandler(&NSURLRequest::requestWithURL(&url), &block) };
+    }
+
+    fn toggle_downloads(&mut self) {
+        if self.dl.popover.isShown() {
+            self.dl.popover.close();
+            return;
+        }
+        self.refresh_downloads();
+        let button = &self.dl.button;
+        self.dl.popover.showRelativeToRect_ofView_preferredEdge(button.bounds(), button, NSRectEdge::MinY);
+        self.refresh_downloads();
+    }
+
+    /// Fill the downloads panel: running first, then stopped, then finished.
+    fn refresh_downloads(&mut self) {
+        let active = !self.downloading.is_empty();
+        self.dl.button_icon.setContentTintColor(Some(&rgb(if active { ACCENT } else { MUTED }, 1.0)));
+        let mut keys: Vec<usize> = self.downloading.keys().copied().collect();
+        keys.sort_by_key(|k| std::cmp::Reverse(self.downloading[k].started));
+        let mut shown: Vec<DownloadRow> = keys.into_iter().map(DownloadRow::Active).collect();
+        shown.extend((0..self.stopped.len()).map(DownloadRow::Stopped));
+        shown.extend((0..self.downloads.len()).map(DownloadRow::Done));
+        shown.truncate(DL_ROWS);
+        let n = shown.len();
+        let head = 34.0;
+        let h = head + if n == 0 { 56.0 } else { n as f64 * DL_ROW_H + 6.0 };
+        // The popover places and sizes the panel itself.
+        self.dl.popover.setContentSize(NSSize::new(DL_W, h));
+        place(&self.dl.title, 14.0, head / 2.0 + 2.0, 160.0);
+        let can_clear = !self.stopped.is_empty() || !self.downloads.is_empty();
+        self.dl.clear.setHidden(!can_clear);
+        self.dl.clear.setFrame(rect(DL_W - 58.0, 8.0, 46.0, 20.0));
+        place(&self.dl.clear_text, 0.0, 10.0, 46.0);
+        self.dl.empty.setHidden(n > 0);
+        place(&self.dl.empty, 0.0, head + 24.0, DL_W);
+        for (i, v) in self.dl.rows.iter().enumerate() {
+            let Some(target) = shown.get(i) else {
+                v.row.setHidden(true);
+                continue;
+            };
+            v.row.setHidden(false);
+            // The panel is flipped (top-left origin); rows are plain views,
+            // so their own contents are laid out from the bottom.
+            v.row.setFrame(rect(0.0, head + i as f64 * DL_ROW_H, DL_W, DL_ROW_H));
+            let (name, detail, fraction, symbol, tip) = match *target {
+                DownloadRow::Active(key) => {
+                    let d = &self.downloading[&key];
+                    (d.name.clone(), d.detail(), Some(d.fraction()), "xmark", "Cancel")
+                }
+                DownloadRow::Stopped(s) => {
+                    let e = &self.stopped[s];
+                    (e.name.clone(), if e.failed { "Failed".to_string() } else { "Cancelled".to_string() }, None, "arrow.clockwise", "Download again")
+                }
+                DownloadRow::Done(d) => {
+                    let (name, path) = &self.downloads[d];
+                    let size = std::fs::metadata(path).map(|m| bytes_text(m.len() as f64)).unwrap_or_else(|_| "Moved or deleted".into());
+                    (name.clone(), size, None, "magnifyingglass", "Show in Finder")
+                }
+            };
+            set_text(&v.name, &name);
+            set_text(&v.detail, &detail);
+            let text_w = DL_W - 14.0 - 44.0;
+            let nh = v.name.fittingSize().height;
+            let dh = v.detail.fittingSize().height;
+            v.name.setFrame(rect(14.0, DL_ROW_H - 8.0 - nh, text_w, nh));
+            v.detail.setFrame(rect(14.0, DL_ROW_H - 8.0 - nh - 2.0 - dh, text_w, dh));
+            v.track.setHidden(fraction.is_none());
+            v.bar.setHidden(fraction.is_none());
+            if let Some(f) = fraction {
+                v.track.setFrame(rect(14.0, 4.0, text_w, 2.0));
+                v.bar.setFrame(rect(14.0, 4.0, (text_w * f).round(), 2.0));
+            }
+            v.button.setFrame(rect(DL_W - 38.0, (DL_ROW_H - 24.0) / 2.0, 26.0, 24.0));
+            v.icon.setFrame(rect(0.0, 0.0, 26.0, 24.0));
+            v.icon.setImage(symbol_image(symbol, 10.5).as_deref());
+            v.button.setToolTip(Some(&ns(tip)));
+        }
+        self.dl.shown = shown;
+    }
+
+    fn download_action(&mut self, row: usize) {
+        match self.dl.shown.get(row).copied() {
+            Some(DownloadRow::Active(key)) => self.cancel_download(key),
+            Some(DownloadRow::Stopped(i)) => self.restart_download(i),
+            Some(DownloadRow::Done(i)) => {
+                if let Some((_, path)) = self.downloads.get(i) {
+                    NSWorkspace::sharedWorkspace().selectFile_inFileViewerRootedAtPath(Some(&ns(path)), ns_string!(""));
+                }
+            }
+            None => {}
         }
     }
 
@@ -2675,6 +2975,14 @@ impl App {
             right += 28.0;
             b.0.setFrame(rect(w - right, by, 26.0, 22.0));
             b.1.setFrame(rect(5.0, 3.0, 16.0, 16.0));
+        }
+        // The downloads button appears once there is something to show.
+        let has_downloads = !self.downloading.is_empty() || !self.stopped.is_empty() || !self.downloads.is_empty();
+        self.dl.button.setHidden(!has_downloads);
+        if has_downloads {
+            right += 28.0;
+            self.dl.button.setFrame(rect(w - right, by, 26.0, 22.0));
+            self.dl.button_icon.setFrame(rect(0.0, 0.0, 26.0, 22.0));
         }
         place(&self.hint_text, 0.0, 11.0, 34.0);
         let info_w = 230.0_f64.min((w - bx - right) * 0.4);
@@ -3451,6 +3759,17 @@ impl App {
                 }
                 ok
             }
+            "downloads" => {
+                // downloads toggle | downloads act <row> | downloads clear
+                let (what, arg) = rest.split_once(' ').unwrap_or((rest, "0"));
+                match what {
+                    "toggle" => self.toggle_downloads(),
+                    "act" => self.download_action(arg.parse().unwrap_or(0)),
+                    "clear" => self.click(Role::DownloadsClear, 0),
+                    _ => {}
+                }
+                ok
+            }
             "cancel-download" => {
                 if let Some(key) = self.downloading.keys().next().copied() {
                     self.cancel_download(key);
@@ -3540,7 +3859,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"dl":{{"button":{},"open":{},"rows":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.palette.open,
             self.palette.mode,
@@ -3566,6 +3885,13 @@ impl App {
             self.content.frame().origin.x,
             serde_json::to_string(&self.downloading.values().map(|d| (d.name.clone(), d.progress())).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&self.downloads).unwrap_or_else(|_| "[]".into()),
+            !self.dl.button.isHidden(),
+            self.dl.popover.isShown(),
+            serde_json::to_string(&self.dl.shown.iter().enumerate().map(|(i, r)| {
+                let kind = match r { DownloadRow::Active(_) => "active", DownloadRow::Stopped(_) => "stopped", DownloadRow::Done(_) => "done" };
+                let v = &self.dl.rows[i];
+                (kind.to_string(), v.name.stringValue().to_string(), v.detail.stringValue().to_string())
+            }).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
             json(&self.title.stringValue().to_string()),
             self.window.windowNumber(),
             f.origin.x as i64,

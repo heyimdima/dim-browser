@@ -38,6 +38,11 @@ pub enum Role {
     /// A folder row in the sidebar (folder id).
     Folder,
     FolderAdd,
+    /// The downloads button in the status line.
+    Downloads,
+    /// A row's button in the downloads panel (row index).
+    DownloadAction,
+    DownloadsClear,
 }
 
 pub struct ViewIvars {

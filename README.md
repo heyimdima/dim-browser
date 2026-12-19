@@ -10,6 +10,7 @@ with AppKit; pages are rendered by WebKit, the engine built into macOS.
 - **Ad and tracker blocking** from EasyList and EasyPrivacy, compiled into WebKit's own blocker.
 - **Web extensions**, including ones installed for Safari, with a consent prompt.
 - **Terminal-style status line**: address, load time, blocked count, download progress.
+- **Downloads panel** from the button at the bottom right: speed, cancel, restart, show in Finder.
 
 Requires macOS 15.4 or later on Apple silicon.
 
@@ -53,7 +54,7 @@ Everything lives in `~/Library/Application Support/Dim`:
 | `config.json` | settings (search URL, sidebar, blocking, update check) |
 | `session.json`, `spaces.json` | open tabs, spaces, folders |
 | `history.json`, `bookmarks.json` | history and bookmarks |
-| `downloads.json` | finished downloads (shown in the palette) |
+| `downloads.json` | finished and stopped downloads |
 | `icons/` | cached site icons |
 | `filters/` | downloaded filter lists |
 | `extensions/extensions.json` | extensions you added |
