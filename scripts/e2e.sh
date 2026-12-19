@@ -129,7 +129,15 @@ check "reopen closed tab" "$((N+1))" "$(j "len(T)")"
 q cmd close-tab
 q cmd select-tab-1; q cmd find; q type needle
 check "find mode" Find "$(j "s['palette']['mode']")"
-q key enter; q key esc
+until_is "s['palette']['find']" "1 of 3" 4
+check "find counts the matches" "1 of 3" "$(j "s['palette']['find']")"
+q key enter
+check "enter steps to the next match" "2 of 3" "$(j "s['palette']['find']")"
+q key shift+enter; q key shift+enter
+check "shift-enter steps back and wraps" "3 of 3" "$(j "s['palette']['find']")"
+q settext zzzznotthere; until_is "s['palette']['find']" "no matches" 4
+check "a missing term says so" "no matches" "$(j "s['palette']['find']")"
+q key esc
 check "find leaves the tab alive" links "$(j "a['title']")"
 q open "http://127.0.0.1:1/nothing"; until_is "a['title']" "Can’t open page"
 check "error page" "Can’t open page" "$(j "a['title']")"
@@ -215,7 +223,10 @@ q cmd prev-tab;     check "previous tab" links "$(j "a['title']")"
 q cmd last-tab;     check "last tab" two "$(j "a['title']")"
 q cmd move-tab-left
 check "move tab left" "links two home" "$(j "' '.join(t['title'] for t in T)")"
+q drag-hold 0 60 45
+check "a dragged tab shows a preview under the pointer" True "$(j "s['dragging']")"
 q drag-tab 0 600 45
+check "and the preview goes away on release" False "$(j "s['dragging']")"
 check "drag reorders in the top bar" "two home links" "$(j "' '.join(t['title'] for t in sorted(T,key=lambda t:t['x']))")"
 q hover 0
 check "hover shows the close button" True "$(j "T[0]['close_visible']")"

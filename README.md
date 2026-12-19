@@ -3,7 +3,7 @@
 A fast, minimal browser for the Mac. The shell is written in Rust and drawn
 with AppKit; pages are rendered by WebKit, the engine built into macOS.
 
-- **Command palette** (`⌘K`) for tabs, commands, bookmarks, history and addresses.
+- **Command palette** (`⌘K`) for tabs, commands, history and addresses.
 - **Spaces** in the top bar, each with its own tabs.
 - **Folders** that keep tabs like bookmarks: closing a kept tab puts it to sleep at its saved address.
 - **Tabs on top or in a sidebar** that docks, resizes, hides, and floats back at the left edge.
@@ -33,7 +33,6 @@ open target/Dim.app
 | `⌘1`–`⌘9` · `⌃Tab` | switch tabs (within the current space) |
 | `⌃⌘[` · `⌃⌘]` | previous · next space |
 | `⇧⌘S` | show or hide the sidebar |
-| `⌘D` | bookmark this page |
 | `⌥⌘I` | Web Inspector |
 | `⌘,` | settings |
 
@@ -53,7 +52,7 @@ Everything lives in `~/Library/Application Support/Dim`:
 |---|---|
 | `config.json` | settings; edit them in the Settings window (`⌘,`) or by hand |
 | `session.json`, `spaces.json` | open tabs, spaces, folders |
-| `history.json`, `bookmarks.json` | history and bookmarks |
+| `history.json` | history |
 | `downloads.json` | finished and stopped downloads |
 | `icons/` | cached site icons |
 | `filters/` | downloaded filter lists |

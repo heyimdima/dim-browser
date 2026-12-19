@@ -4,7 +4,7 @@
 use crate::commands::{Command, PaletteMode};
 use crate::handler::Handler;
 use crate::palette::{self, Item, Sources, TabInfo};
-use crate::store::{self, Bookmarks, Config, History, Session};
+use crate::store::{self, Config, History, Session};
 use crate::views::*;
 use crate::ext::{ExtTab, ExtWindow};
 use crate::settings::{self, SettingsUi};
@@ -261,6 +261,8 @@ pub fn download_target(suggested: &str) -> std::path::PathBuf {
 pub enum Event {
     Download(usize, Download),
     Context(Role, u32),
+    /// How many times the find text occurs on the page (text, count).
+    FindCount(String, usize),
     /// Refresh the progress readout while downloads run.
     DownloadTick,
     /// A tab is being dragged: pointer in window coordinates.
@@ -373,6 +375,10 @@ struct PaletteUi {
     items: Vec<Item>,
     selected: usize,
     found: Option<bool>,
+    /// Find in page: "2 of 5" beside the input.
+    count: Retained<NSTextField>,
+    find_total: usize,
+    find_index: usize,
     /// Where the pointer was when the rows were last laid out. A row only
     /// takes the selection once the pointer has moved from there, so a
     /// mouse left resting under the palette cannot change what Enter runs.
@@ -404,6 +410,10 @@ pub struct App {
     rows: Vec<(f64, f64, RowTarget)>,
     drag_origin: Option<(f64, f64)>,
     dragging: bool,
+    /// A picture of the dragged tab that follows the pointer, and where
+    /// in the tab it was grabbed.
+    drag_ghost: Option<Retained<NSImageView>>,
+    drag_grab: (f64, f64),
     spaces: Vec<SpaceDef>,
     /// The space on screen.
     space: usize,
@@ -485,7 +495,6 @@ pub struct App {
     title_h: f64,
     data_dir: std::path::PathBuf,
     history: History,
-    bookmarks: Bookmarks,
     #[allow(dead_code)]
     config: Config,
     user_agent_suffix: String,
@@ -789,6 +798,8 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         rows: Vec::new(),
         drag_origin: None,
         dragging: false,
+        drag_ghost: None,
+        drag_grab: (0.0, 0.0),
         spaces: Vec::new(),
         space: 0,
         space_last: HashMap::new(),
@@ -850,7 +861,6 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         notice_seq: 0,
         title_h,
         history: History::load(&data_dir),
-        bookmarks: Bookmarks::load(&data_dir),
         config,
         user_agent_suffix: format!("Version/{} Safari/605.1.15", safari_version()),
         ephemeral: std::env::var_os("DIM_EPHEMERAL").is_some(),
@@ -1094,6 +1104,9 @@ fn build_palette(mtm: MainThreadMarker, root: &DimView, handler: &Handler) -> Pa
         cell.setWraps(false);
     }
     fx.addSubview(&input);
+    let count = label(mtm, "", &font(12.0, true, false), &rgb(MUTED, 1.0));
+    count.setAlignment(NSTextAlignment::Right);
+    fx.addSubview(&count);
     let rule = NSView::new(mtm);
     set_bg(&rule, &white(0.08));
     fx.addSubview(&rule);
@@ -1126,6 +1139,9 @@ fn build_palette(mtm: MainThreadMarker, root: &DimView, handler: &Handler) -> Pa
         items: Vec::new(),
         selected: 0,
         found: None,
+        count,
+        find_total: 0,
+        find_index: 0,
         pointer: NSPoint::new(-1.0, -1.0),
     }
 }
@@ -1587,6 +1603,13 @@ impl App {
                     }
                 }
             },
+            Event::FindCount(text, n) => {
+                if self.palette.open && self.palette.mode == PaletteMode::Find && self.palette_text() == text {
+                    self.palette.find_total = n;
+                    self.palette.find_index = if n > 0 { 1 } else { 0 };
+                    self.show_find_count();
+                }
+            }
             Event::DownloadTick => {
                 if self.downloading.is_empty() {
                     self.download_ticking = false;
@@ -2690,12 +2713,6 @@ impl App {
                     }
                 }
             }
-            Command::ToggleBookmark => {
-                if let Some(tab) = self.tabs.get(self.active) {
-                    let on = self.bookmarks.toggle(&tab.url, &tab.title);
-                    self.set_notice(if on { "bookmarked" } else { "bookmark removed" });
-                }
-            }
             Command::ClearHistory => {
                 self.history.clear();
                 self.set_notice("history cleared");
@@ -2825,11 +2842,11 @@ impl App {
         let text = self.palette_text();
         if self.palette.mode == PaletteMode::Find {
             self.palette.items.clear();
-            self.find(&text, true);
+            self.find(&text, true, true);
         } else {
             let infos: Vec<TabInfo> = self.tabs.iter().map(|t| TabInfo { id: t.id, title: &t.title, url: &t.url }).collect();
             let active: Vec<(String, usize)> = self.downloading.iter().map(|(k, d)| (format!("{} ({})", d.name, d.progress()), *k)).collect();
-            let src = Sources { tabs: &infos, history: self.history.entries(), bookmarks: self.bookmarks.items(), downloads: &self.downloads, active_downloads: &active };
+            let src = Sources { tabs: &infos, history: self.history.entries(), bookmarks: &[], downloads: &self.downloads, active_downloads: &active };
             self.palette.items = palette::build(self.palette.mode, &text, &src, ROWS, now());
         }
         self.palette.selected = 0;
@@ -2837,10 +2854,46 @@ impl App {
         self.layout_palette();
     }
 
-    fn find(&mut self, text: &str, forward: bool) {
+    /// Show "2 of 5" (or "no matches") beside the find field.
+    fn show_find_count(&self) {
+        let p = &self.palette;
+        let text = if p.mode != PaletteMode::Find || self.palette_text().is_empty() {
+            String::new()
+        } else if p.find_total == 0 {
+            "no matches".to_string()
+        } else {
+            format!("{} of {}", p.find_index, p.find_total)
+        };
+        set_text(&p.count, &text);
+    }
+
+    /// `fresh` is a new search term (count it); otherwise step to the
+    /// next or previous match.
+    fn find(&mut self, text: &str, forward: bool, fresh: bool) {
         let Some(tab) = self.tabs.get(self.active) else { return };
         if text.is_empty() {
+            self.palette.find_total = 0;
+            self.show_find_count();
             return;
+        }
+        if fresh {
+            // WebKit's find does not report a count, so count the visible
+            // text ourselves.
+            self.palette.find_index = 0;
+            let js = format!(
+                "(()=>{{const t={}.toLowerCase();const s=(document.body?document.body.innerText:'').toLowerCase();let n=0,i=0;while(t&&(i=s.indexOf(t,i))>=0){{n++;i+=t.length}}return n}})()",
+                json(text)
+            );
+            let term = text.to_string();
+            let block = RcBlock::new(move |value: *mut AnyObject, _err: *mut NSError| {
+                let n = unsafe { value.as_ref() }.and_then(|v| v.downcast_ref::<NSNumber>()).map(|n| n.as_usize()).unwrap_or(0);
+                dispatch(Event::FindCount(term.clone(), n));
+            });
+            unsafe { tab.web.evaluateJavaScript_completionHandler(&ns(&js), Some(&block)) };
+        } else if self.palette.find_total > 0 {
+            let n = self.palette.find_total;
+            self.palette.find_index = if forward { self.palette.find_index % n + 1 } else { (self.palette.find_index + n - 2) % n + 1 };
+            self.show_find_count();
         }
         let config = unsafe { WKFindConfiguration::new(self.mtm) };
         unsafe {
@@ -2871,7 +2924,7 @@ impl App {
             Key::Enter(shift) => {
                 if self.palette.mode == PaletteMode::Find {
                     let text = self.palette_text();
-                    self.find(&text, !shift);
+                    self.find(&text, !shift, false);
                     return;
                 }
                 let Some(item) = self.palette.items.get(self.palette.selected).cloned() else { return };
@@ -3105,7 +3158,12 @@ impl App {
         let from_top = |y: f64, hh: f64| h - y - hh;
         p.glass.setFrame(rect(14.0, from_top(0.0, INPUT_H), 22.0, INPUT_H));
         let ih = p.input.fittingSize().height;
-        p.input.setFrame(rect(44.0, from_top((INPUT_H - ih) / 2.0, ih).round(), w - 60.0, ih));
+        let finding = p.mode == PaletteMode::Find;
+        let count_w = if finding { 110.0 } else { 0.0 };
+        p.input.setFrame(rect(44.0, from_top((INPUT_H - ih) / 2.0, ih).round(), w - 60.0 - count_w, ih));
+        p.count.setHidden(!finding);
+        let ch = p.count.fittingSize().height.max(14.0);
+        p.count.setFrame(rect(w - count_w - 14.0, from_top((INPUT_H - ch) / 2.0, ch).round(), count_w, ch));
         p.rule.setFrame(rect(0.0, from_top(INPUT_H, 1.0), w, 1.0));
         p.rule.setHidden(n == 0);
         for (i, r) in p.rows.iter().enumerate() {
@@ -3199,9 +3257,6 @@ impl App {
                 parts.push(format!("↑ {v}"));
             }
             parts.extend(downloading);
-            if self.bookmarks.contains(&tab.url) {
-                parts.push("★".into());
-            }
             if (tab.zoom - 1.0).abs() > 0.01 {
                 parts.push(format!("{:.0}%", tab.zoom * 100.0));
             }
@@ -3347,6 +3402,12 @@ impl App {
     fn tab_drag(&mut self, id: u32, x: f64, y: f64, done: bool) {
         if done {
             self.drag_origin = None;
+            if let Some(ghost) = self.drag_ghost.take() {
+                ghost.removeFromSuperview();
+            }
+            if let Some(i) = self.index_of(id) {
+                self.tabs[i].view.pill.setAlphaValue(1.0);
+            }
             if std::mem::take(&mut self.dragging) {
                 self.save_session();
             }
@@ -3361,6 +3422,33 @@ impl App {
         }
         self.dragging = true;
         let Some(i) = self.index_of(id) else { return };
+        // The pointer carries a picture of the tab; its slot in the strip
+        // is dimmed to show where it will land.
+        let at = self.root.convertPoint_fromView(NSPoint::new(x, y), None);
+        if self.drag_ghost.is_none() {
+            let pill = &self.tabs[i].view.pill;
+            let bounds = pill.bounds();
+            if let Some(rep) = pill.bitmapImageRepForCachingDisplayInRect(bounds) {
+                pill.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+                let image = NSImage::initWithSize(NSImage::alloc(), bounds.size);
+                image.addRepresentation(&rep);
+                let ghost = NSImageView::new(self.mtm);
+                ghost.setImage(Some(&image));
+                let frame = self.root.convertRect_fromView(bounds, Some(pill));
+                ghost.setFrame(frame);
+                set_bg(&ghost, &rgb(0x2A2F3A, 1.0));
+                set_radius(&ghost, 7.0);
+                // Hold it where it was grabbed (the mouse-down point).
+                let down = self.root.convertPoint_fromView(NSPoint::new(ox, oy), None);
+                self.drag_grab = (down.x - frame.origin.x, down.y - frame.origin.y);
+                self.root.addSubview(&ghost);
+                self.drag_ghost = Some(ghost);
+            }
+            self.tabs[i].view.pill.setAlphaValue(0.3);
+        }
+        if let Some(ghost) = &self.drag_ghost {
+            ghost.setFrameOrigin(NSPoint::new(at.x - self.drag_grab.0, at.y - self.drag_grab.1));
+        }
         let vertical = self.config.vertical_tabs;
         // Pointer along the tab strip's axis.
         let p = if vertical { self.strip.convertPoint_fromView(NSPoint::new(x, y), None).y } else { self.tabbar.convertPoint_fromView(NSPoint::new(x, y), None).x };
@@ -3793,6 +3881,17 @@ impl App {
                 }
                 ok
             }
+            "drag-hold" => {
+                // drag-hold <tab index> <x> <y>: like drag-tab but the
+                // button stays down (drag-tab ends it), to inspect the preview.
+                let v: Vec<f64> = rest.split(' ').filter_map(|p| p.parse().ok()).collect();
+                if let (Some(id), true) = (self.tabs.get(v.first().copied().unwrap_or(0.0) as usize).map(|t| t.id), v.len() >= 3) {
+                    let h = self.root.bounds().size.height;
+                    self.tab_drag(id, v[1] - 20.0, h - v[2] - 20.0, false);
+                    self.tab_drag(id, v[1], h - v[2], false);
+                }
+                ok
+            }
             "drag-tab" => {
                 // drag-tab <tab index> <x> <y>  (window point, top-left origin)
                 let v: Vec<f64> = rest.split(' ').filter_map(|p| p.parse().ok()).collect();
@@ -4009,9 +4108,10 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"app_menu":{},"settings":{{"open":{},"number":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"app_menu":{},"settings":{{"open":{},"number":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.palette.open,
+            json(&self.palette.count.stringValue().to_string()),
             self.palette.mode,
             json(&self.palette_text()),
             self.palette.selected,
@@ -4025,6 +4125,7 @@ impl App {
             self.config.block_trackers,
             self.full.len(),
             self.full_building,
+            self.drag_ghost.is_some(),
             serde_json::to_string(&self.folders).unwrap_or_else(|_| "[]".into()),
             self.space,
             self.spaces_hover,

@@ -43,7 +43,6 @@ const ITEMS: &[(&str, &str, &str, usize, Option<Command>)] = &[
     ("History", "Back", "[", CMD, Some(Command::Back)),
     ("History", "Forward", "]", CMD, Some(Command::Forward)),
     ("History", "", "", 0, None),
-    ("History", "Bookmark This Page", "d", CMD, Some(Command::ToggleBookmark)),
     ("History", "Clear Browsing History", "", 0, Some(Command::ClearHistory)),
     ("Tab", "Next Tab", "\t", CTRL, Some(Command::NextTab)),
     ("Tab", "Previous Tab", "\t", CTRL | SHIFT, Some(Command::PrevTab)),
