@@ -21,9 +21,6 @@ export DIM_TEST=1 DIM_EPHEMERAL=1
 export DIM_TEST_PROMPT=hello DIM_TEST_AUTH=dim:secret DIM_TEST_UPLOAD="$TMP/upload-me.txt"
 mkdir -p "$DIM_DATA_DIR" "$DIM_DOWNLOAD_DIR"
 echo "upload" > "$DIM_TEST_UPLOAD"
-# The update check reads this instead of asking GitHub.
-echo '{"tag_name":"v99.0.0"}' > "$TMP/release.json"
-export DIM_UPDATE_URL="file://$TMP/release.json"
 
 PASS=0; FAIL=0; APP_PID=; SRV_PID=
 cleanup() {
@@ -78,8 +75,7 @@ loaded
 check "engine is webkit" webkit "$(j "s['engine']")"
 check "one tab" 1 "$(j "len(T)")"
 check "page title" links "$(j "a['title']")"
-until_is "'↑ 99.0.0' in s['status']['info']" True 5
-check "update check reports a newer release" True "$(j "'↑ 99.0.0' in s['status']['info']")"
+check "no updater outside a release build" False "$(j "s['updater']")"
 check "address shown" "127.0.0.1:$PORT/links.html" "$(j "s['status']['address']")"
 
 if section palette; then

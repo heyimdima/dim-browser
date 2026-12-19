@@ -7,7 +7,7 @@ use crate::palette::{self, Item, Sources, TabInfo};
 use crate::store::{self, Bookmarks, Config, History, Session};
 use crate::views::*;
 use crate::ext::{ExtTab, ExtWindow};
-use crate::{blocker, control, ext, menu, omnibox, update};
+use crate::{blocker, control, ext, menu, omnibox, updater};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -170,8 +170,8 @@ pub enum Event {
     ToggleBlocker,
     /// The top bar was double-clicked.
     TitleDoubleClick,
-    /// A newer release exists (its version), or a manual check found none.
-    Update(Option<String>, bool),
+    /// Sparkle found a newer release (its version).
+    Update(Option<String>),
     /// "Proceed anyway" was clicked on a certificate error page.
     CertProceed(usize),
     MakeDefault,
@@ -303,8 +303,10 @@ pub struct App {
     peeking: bool,
     /// Which container the tab pills currently sit in.
     pills_vertical: Option<bool>,
-    /// Version of a newer release, once the daily check has found one.
+    /// Version of a newer release, once Sparkle has found one.
     update: Option<String>,
+    /// Sparkle, in release builds.
+    updater: Option<updater::Updater>,
     rules: Option<Retained<WKContentRuleList>>,
     /// Runs web extensions (same format Safari uses) in every tab.
     ext_controller: Retained<WKWebExtensionController>,
@@ -671,6 +673,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         peeking: false,
         pills_vertical: None,
         update: None,
+        updater: None,
         rules: None,
         ext_controller: unsafe { WKWebExtensionController::new(mtm) },
         extensions: Vec::new(),
@@ -725,7 +728,11 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         app_state.ext_controller.didFocusWindow(Some(&ExtWindow::proto(&ext_window)));
     }
     app_state.load_rules();
-    app_state.check_for_updates(false);
+    // Tests leave the updater off unless they ask for it.
+    if !app_state.test || std::env::var_os("DIM_TEST_UPDATER").is_some() {
+        let automatic = app_state.config.check_for_updates && std::env::var_os("DIM_NO_UPDATE_CHECK").is_none();
+        app_state.updater = updater::start(&app_state.handler, automatic);
+    }
     app_state.load_extensions();
     app_state.load_full_rules();
 
@@ -741,7 +748,20 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     mark("window on screen");
 
     // Restore the session; only the active tab loads now.
-    let cli: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect();
+    // URLs on the command line. `-Key value` pairs are macOS defaults
+    // overrides (e.g. -SUEnableAutomaticChecks NO), not addresses.
+    let mut cli: Vec<String> = Vec::new();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg.starts_with("--") {
+            continue;
+        }
+        if arg.starts_with('-') {
+            args.next();
+            continue;
+        }
+        cli.push(arg);
+    }
     let saved: SpacesFile = std::fs::read(app_state.data_dir.join("spaces.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     app_state.spaces = saved.spaces.clone();
     if app_state.spaces.is_empty() {
@@ -1275,16 +1295,11 @@ impl App {
                     ws.setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(&app, &ns(scheme), None);
                 }
             }
-            Event::Update(version, manual) => {
-                match &version {
-                    Some(v) => self.set_notice(&format!("Dim {v} is available")),
-                    None if manual => self.set_notice(&format!("Dim {} is up to date", update::VERSION)),
-                    None => {}
-                }
+            Event::Update(version) => {
                 if version.is_some() {
                     self.update = version;
+                    self.refresh_status();
                 }
-                self.refresh_status();
             }
             Event::TitleDoubleClick => {
                 // What a Mac title bar does, following the setting in
@@ -1861,25 +1876,6 @@ impl App {
         self.layout();
     }
 
-    /// Ask (off the main thread) whether a newer release exists. The daily
-    /// check is silent unless there is one; a manual check always answers.
-    fn check_for_updates(&mut self, manual: bool) {
-        if !manual {
-            let off = !self.config.check_for_updates || std::env::var_os("DIM_NO_UPDATE_CHECK").is_some();
-            let test_without_url = self.test && std::env::var_os("DIM_UPDATE_URL").is_none();
-            if off || test_without_url || !update::due(&self.data_dir) {
-                return;
-            }
-        }
-        std::thread::Builder::new()
-            .name("dim-update".into())
-            .spawn(move || {
-                let newer = update::latest().and_then(|tag| update::newer_than_current(&tag));
-                dispatch2::DispatchQueue::main().exec_async(move || dispatch(Event::Update(newer, manual)));
-            })
-            .ok();
-    }
-
     // ---- content blocking -------------------------------------------------
 
     /// Fetch the compiled rule list, compiling it only when the rules changed.
@@ -2226,16 +2222,10 @@ impl App {
                     }
                 }
             }
-            Command::CheckForUpdates => {
-                if let Some(v) = self.update.clone() {
-                    // Already known: take the user to the download.
-                    self.set_notice(&format!("Dim {v} is available"));
-                    self.add_tab(Some(update::RELEASES_PAGE), None, false);
-                    self.layout();
-                } else {
-                    self.check_for_updates(true);
-                }
-            }
+            Command::CheckForUpdates => match &self.updater {
+                Some(updater) => updater.check(),
+                None => self.set_notice("updates are available in the installed app"),
+            },
             Command::Quit => {
                 // Save here: the terminate callback cannot reach this state
                 // while we are still inside a handler.
@@ -3304,6 +3294,13 @@ impl App {
                 self.handle(Event::Drag(x, true));
                 ok
             }
+            "probe-update" => {
+                match &self.updater {
+                    Some(u) => u.probe(),
+                    None => {}
+                }
+                ok
+            }
             "title-double-click" => {
                 self.handle(Event::TitleDoubleClick);
                 ok
@@ -3387,7 +3384,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.palette.open,
             self.palette.mode,
@@ -3396,6 +3393,8 @@ impl App {
             items.join(","),
             json(&self.address_text.stringValue().to_string()),
             json(&self.info.stringValue().to_string()),
+            self.updater.is_some(),
+            json(self.update.as_deref().unwrap_or("")),
             serde_json::to_string(&self.extensions.iter().map(|e| e.0.clone()).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&self.ext_items).unwrap_or_else(|_| "[]".into()),
             self.config.block_trackers,

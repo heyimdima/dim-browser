@@ -61,8 +61,8 @@ Website data (logins, site storage) is kept by WebKit under
 
 ## Network requests Dim makes on its own
 
-- A daily update check against this repository's GitHub releases. Turn it off
-  with `"check_for_updates": false` or `DIM_NO_UPDATE_CHECK=1`.
+- A daily update check against `dimbrowser.com/appcast.xml` (release builds
+  only). Turn it off with `"check_for_updates": false` or `DIM_NO_UPDATE_CHECK=1`.
 - EasyList and EasyPrivacy from `easylist.to`, refreshed every four days. Turn
   blocking off with View → Block Ads and Trackers.
 
@@ -81,13 +81,24 @@ with `DIM_TEST` or `DIM_ALLOW_CONTROL` set; `target/<build>/dimctl` talks to it.
 ## Releasing
 
 ```
-scripts/bundle.sh --release
+scripts/bundle.sh --release --notes notes.html
 ```
 
-builds `target/dist/Dim.app` and `Dim.dmg`, signs them with the Developer ID
-certificate in your keychain (hardened runtime), notarizes the DMG with the
-`dim-notary` keychain profile and staples the ticket. Create that profile once
-with `xcrun notarytool store-credentials dim-notary`.
+builds `target/dist/Dim.app` and `Dim.dmg` with the Sparkle updater bundled,
+signs everything with the Developer ID certificate in your keychain (hardened
+runtime), notarizes the DMG with the `dim-notary` keychain profile, staples
+the ticket, and writes the signed update entry to `site/appcast.xml`.
+
+Then publish in this order:
+
+1. Create the GitHub release `v<version>` with `target/dist/Dim.dmg`.
+2. Push `site/appcast.xml` to `main`. Installed copies read
+   `https://dimbrowser.com/appcast.xml` and offer the update.
+
+One-time setup: `xcrun notarytool store-credentials dim-notary`, and
+`vendor/Sparkle/bin/generate_keys` for the update-signing key (kept in the
+login keychain; its public half is in `scripts/bundle.sh`). Back that key up
+with `generate_keys -x <file>`: without it, new updates cannot be signed.
 
 ## Known gaps
 
@@ -95,7 +106,6 @@ with `xcrun notarytool store-credentials dim-notary`.
 - Downloads have no progress or cancel, and the list is not kept across restarts.
 - Site icons are not saved, so sleeping tabs show a generic icon until loaded.
 - Camera, microphone and location requests use WebKit's own prompts.
-- No in-place auto-update: the update check only tells you a release exists.
 - `⌥⌘I` and the blocked-request counter use WebKit calls that are not public
   API. Right-click → Inspect Element is the supported route.
 - macOS only.

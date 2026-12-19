@@ -13,7 +13,7 @@ mod menu;
 mod omnibox;
 mod palette;
 mod store;
-mod update;
+mod updater;
 mod views;
 
 use objc2::MainThreadMarker;

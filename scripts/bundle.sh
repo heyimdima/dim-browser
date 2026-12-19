@@ -7,18 +7,39 @@
 #                            Needs the notary profile from:
 #                              xcrun notarytool store-credentials dim-notary
 #   scripts/bundle.sh --release --no-notarize    sign and package only
+#
+# A release bundles the Sparkle updater and, once notarized, writes the
+# signed update entry to site/appcast.xml. Publish in this order:
+#   1. create the GitHub release v<version> with target/dist/Dim.dmg
+#   2. push site/appcast.xml to main (that is what installed copies read)
+# Optional: --notes FILE  HTML shown in the update window.
 set -e
 cd "$(dirname "$0")/.."
-RELEASE=; NOTARIZE=1
-for a in "$@"; do
-  case "$a" in
+RELEASE=; NOTARIZE=1; NOTES=
+while [ $# -gt 0 ]; do
+  case "$1" in
     --release) RELEASE=1 ;;
     --no-notarize) NOTARIZE= ;;
-    *) echo "unknown option: $a"; exit 2 ;;
+    --notes) NOTES="$2"; shift ;;
+    *) echo "unknown option: $1"; exit 2 ;;
   esac
+  shift
 done
+FEED="${DIM_FEED_URL:-https://dimbrowser.com/appcast.xml}"
+# Public half of the update-signing key (the private half is in the
+# releaser's keychain; see vendor/Sparkle/bin/generate_keys).
+ED_KEY="UBy2J48q8VSaJpUklS1TeBM1k5GmqzKN0MYSI3ssYmg="
 cargo build --release
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# DIM_BUILD_VERSION labels a build with another version (updater testing).
+VERSION="${DIM_BUILD_VERSION:-$VERSION}"
+SPARKLE=
+if [ -n "$RELEASE" ]; then
+  scripts/fetch-sparkle.sh
+  SPARKLE="  <key>SUFeedURL</key><string>$FEED</string>
+  <key>SUPublicEDKey</key><string>$ED_KEY</string>
+  <key>SUEnableAutomaticChecks</key><true/>"
+fi
 NAME="Dim"; DISPLAY="Dim"; ID=com.dimbrowser.dim
 if [ -n "$RELEASE" ]; then OUT=target/dist; else OUT=target; fi
 mkdir -p "$OUT"
@@ -54,6 +75,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleTypeRole</key><string>Viewer</string>
     <key>LSItemContentTypes</key><array><string>public.html</string><string>public.xhtml</string></array>
   </dict></array>
+$SPARKLE
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsArbitraryLoads</key><true/></dict>
@@ -74,6 +96,16 @@ fi
 IDENTITY=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
 [ -n "$IDENTITY" ] || { echo "No Developer ID Application certificate in the keychain."; exit 1; }
 echo "signing as: ${IDENTITY%% (*}"
+# The updater, signed inside-out with the same identity.
+mkdir -p "$APP/Contents/Frameworks"
+ditto vendor/Sparkle/Sparkle.framework "$APP/Contents/Frameworks/Sparkle.framework"
+FW="$APP/Contents/Frameworks/Sparkle.framework"
+sign() { codesign --force --options runtime --timestamp --sign "$IDENTITY" "$@"; }
+sign "$FW/Versions/B/XPCServices/Installer.xpc"
+sign --preserve-metadata=entitlements "$FW/Versions/B/XPCServices/Downloader.xpc"
+sign "$FW/Versions/B/Autoupdate"
+sign "$FW/Versions/B/Updater.app"
+sign "$FW"
 codesign --force --options runtime --timestamp --entitlements resources/mac/entitlements.plist --sign "$IDENTITY" "$APP"
 codesign --verify --strict --verbose=2 "$APP"
 
@@ -91,6 +123,30 @@ if [ -n "$NOTARIZE" ]; then
   xcrun notarytool submit "$DMG" --keychain-profile dim-notary --wait
   xcrun stapler staple "$DMG"
   xcrun stapler staple "$APP"
+  # The update entry installed copies will read. Signed after stapling,
+  # since stapling changes the file.
+  SIG=$(vendor/Sparkle/bin/sign_update "$DMG")
+  BODY="<p>Dim $VERSION</p>"
+  [ -n "$NOTES" ] && BODY=$(cat "$NOTES")
+  cat > site/appcast.xml <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Dim</title>
+    <link>https://dimbrowser.com/</link>
+    <item>
+      <title>Dim $VERSION</title>
+      <pubDate>$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")</pubDate>
+      <sparkle:version>$VERSION</sparkle:version>
+      <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
+      <description><![CDATA[$BODY]]></description>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v$VERSION/Dim.dmg" $SIG type="application/octet-stream"/>
+    </item>
+  </channel>
+</rss>
+XML
+  echo "wrote site/appcast.xml for $VERSION"
 fi
 du -sh "$DMG" | cut -f1
 echo "$DMG"

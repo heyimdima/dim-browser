@@ -38,6 +38,13 @@ define_class!(
             dispatch(Event::SpaceMenu(sender.tag()));
         }
 
+        // Sparkle found a newer release (SPUUpdaterDelegate).
+        #[unsafe(method(updater:didFindValidUpdate:))]
+        fn update_found(&self, _updater: &AnyObject, item: &AnyObject) {
+            let version: Option<Retained<NSString>> = unsafe { msg_send![item, displayVersionString] };
+            dispatch(Event::Update(version.map(|v| v.to_string())));
+        }
+
         #[unsafe(method(extMenu:))]
         fn ext_menu(&self, sender: &NSMenuItem) {
             dispatch(Event::ExtMenu(sender.tag()));

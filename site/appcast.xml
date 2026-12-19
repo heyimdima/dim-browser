@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Dim</title>
+    <link>https://dimbrowser.com/</link>
+    <item>
+      <title>Dim 0.2.0</title>
+      <pubDate>Sat, 19 Dec 2026 02:32:05 +0000</pubDate>
+      <sparkle:version>0.2.0</sparkle:version>
+      <sparkle:shortVersionString>0.2.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
+      <description><![CDATA[<h3>Dim 0.2.0</h3><ul><li>Dim now updates itself: Dim → Check for Updates… downloads and installs new versions.</li><li>Double-click the top bar to fill the screen.</li></ul>]]></description>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.2.0/Dim.dmg" sparkle:edSignature="X17tAjU7q57IxjTvd+E/oxcOfTHQK1p1TAaNCUkwq6/BrjDyzEuWBHkj5Z1vHUHWVpD/asb4lMy0JmHu2TWGBg==" length="2704286" type="application/octet-stream"/>
+    </item>
+  </channel>
+</rss>
