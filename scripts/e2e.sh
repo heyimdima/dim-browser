@@ -75,6 +75,10 @@ loaded
 check "engine is webkit" webkit "$(j "s['engine']")"
 check "one tab" 1 "$(j "len(T)")"
 check "page title" links "$(j "a['title']")"
+check "downloads and extensions buttons are always in the bar" "True True" "$(j "str(s['dl']['button'])+' '+str('You don’t have any extensions yet' in s['ext_menu'])")"
+q downloads toggle; sleep 0.3
+check "an empty downloads panel says so" "You haven’t downloaded anything yet" "$(j "s['dl']['empty']")"
+q downloads toggle; sleep 0.3
 check "no updater outside a release build" False "$(j "s['updater']")"
 check "address shown" "127.0.0.1:$PORT/links.html" "$(j "s['status']['address']")"
 
@@ -183,10 +187,13 @@ check "the palette offers to cancel it" True "$(j "s['palette']['items'][0]['tit
 q key enter; sleep 0.4
 check "cancelling stops it and removes the partial file" "0 no" "$(j "len(s['downloading'])") $([ -f "$DIM_DOWNLOAD_DIR/slow.bin" ] && echo yes || echo no)"
 q cmd close-tab
-check "the downloads button is showing" True "$(j "s['dl']['button']")"
+for n in 1 2 3 4 5 6 7 8; do q open "$W/attach"; sleep 0.35; q cmd close-tab; done
+until_is "len(s['downloads'])>=9" True 6
 q downloads toggle; sleep 0.3
+check "a long list scrolls instead of being cut off" True "$(j "len(s['dl']['rows'])>=10 and s['dl']['scroll'][0] > s['dl']['scroll'][1] > 0")"
 check "the panel lists the cancelled download first" "True stopped slow.bin Cancelled" "$(j "str(s['dl']['open'])+' '+' '.join(s['dl']['rows'][0])")"
 check "and finished ones with their size" True "$(j "any(r[0]=='done' and r[1]=='attached.txt' and r[2]=='8 bytes' for r in s['dl']['rows'])")"
+check "the extensions list offers to add one" True "$(j "'Add Unpacked Extension…' in s['ext_menu']")"
 q downloads act 0; until_is "len(s['downloading'])" 1
 until_is "'/s' in s['dl']['rows'][0][2] and not s['dl']['rows'][0][2].endswith(' 0 bytes/s')" True 6
 check "restart downloads it again and shows the speed" "active slow.bin True" "$(j "s['dl']['rows'][0][0]+' '+s['dl']['rows'][0][1]+' '+str('/s' in s['dl']['rows'][0][2])")"
@@ -303,6 +310,7 @@ if section extensions; then
 echo "extensions"
 q ext add "$HERE/tests/ext/hello"; until_is "len(s['extensions'])" 1
 check "extension is added after consent" "Dim Test Extension" "$(j "s['extensions'][0]")"
+check "and the list no longer says there are none" "True False" "$(j "str('Dim Test Extension' in s['ext_menu'])+' '+str('You don’t have any extensions yet' in s['ext_menu'])")"
 q open "$W/"; loaded
 until_ev "document.documentElement.dataset.dimExt" '"content-script-ran"' 5
 check "content script runs" '"content-script-ran"' "$(ev "document.documentElement.dataset.dimExt")"

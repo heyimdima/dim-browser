@@ -43,6 +43,8 @@ pub enum Role {
     /// A row's button in the downloads panel (row index).
     DownloadAction,
     DownloadsClear,
+    /// The always-present extensions button in the status line.
+    Extensions,
 }
 
 pub struct ViewIvars {

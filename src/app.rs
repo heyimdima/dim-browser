@@ -156,6 +156,8 @@ struct DownloadsUi {
     clear: Retained<DimView>,
     clear_text: Retained<NSTextField>,
     empty: Retained<NSTextField>,
+    scroll: Retained<NSScrollView>,
+    list: Retained<DimView>,
     rows: Vec<DownloadRowView>,
     /// What each visible row is, top to bottom.
     shown: Vec<DownloadRow>,
@@ -163,6 +165,7 @@ struct DownloadsUi {
 
 const DL_W: f64 = 340.0;
 const DL_ROW_H: f64 = 48.0;
+/// Rows visible before the list scrolls.
 const DL_ROWS: usize = 8;
 
 fn bytes_text(n: f64) -> String {
@@ -437,6 +440,8 @@ pub struct App {
     ext_menu: Retained<NSMenu>,
     /// One status-line button per extension, same order.
     ext_buttons: Vec<(Retained<DimView>, Retained<NSImageView>)>,
+    /// The extensions button: opens the list of extensions and ways to add one.
+    ext_all: (Retained<DimView>, Retained<NSImageView>),
     /// The full filter lists; used instead of `rules` once present.
     full: Vec<Retained<WKContentRuleList>>,
     /// Chunks still on their way: (id, list), and how many we wait for.
@@ -751,6 +756,9 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     mark("chrome built");
     let palette = build_palette(mtm, &root, &handler);
     let dl = build_downloads(mtm, &status);
+    let ext_all = icon_button(mtm, Role::Extensions, "puzzlepiece.extension", 12.0, &rgb(MUTED, 1.0));
+    ext_all.0.setToolTip(Some(ns_string!("Extensions")));
+    status.addSubview(&ext_all.0);
     mark("palette built");
 
     let mut app_state = App {
@@ -803,6 +811,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         safari_found: Vec::new(),
         ext_menu,
         ext_buttons: Vec::new(),
+        ext_all,
         full: Vec::new(),
         full_pending: Vec::new(),
         full_expected: 0,
@@ -977,7 +986,6 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
 fn build_downloads(mtm: MainThreadMarker, status: &DimView) -> DownloadsUi {
     let (button, button_icon) = icon_button(mtm, Role::Downloads, "arrow.down.circle", 12.5, &rgb(MUTED, 1.0));
     button.setToolTip(Some(ns_string!("Downloads")));
-    button.setHidden(true);
     status.addSubview(&button);
 
     let panel = DimView::new(mtm, Role::None, 0);
@@ -994,27 +1002,16 @@ fn build_downloads(mtm: MainThreadMarker, status: &DimView) -> DownloadsUi {
     let empty = label(mtm, "No downloads yet", &font(12.0, false, false), &rgb(FAINT, 1.0));
     empty.setAlignment(NSTextAlignment::Center);
     panel.addSubview(&empty);
-    let mut rows = Vec::new();
-    for i in 0..DL_ROWS {
-        let row = NSView::new(mtm);
-        let name = label(mtm, "", &font(12.5, false, false), &rgb(TEXT, 1.0));
-        let detail = label(mtm, "", &font(10.5, true, false), &rgb(MUTED, 1.0));
-        let track = NSView::new(mtm);
-        set_bg(&track, &white(0.10));
-        set_radius(&track, 1.0);
-        let bar = NSView::new(mtm);
-        set_bg(&bar, &rgb(ACCENT, 1.0));
-        set_radius(&bar, 1.0);
-        let (button, icon) = icon_button(mtm, Role::DownloadAction, "xmark", 10.0, &rgb(MUTED, 1.0));
-        button.set_arg(i as u32);
-        row.addSubview(&name);
-        row.addSubview(&detail);
-        row.addSubview(&track);
-        row.addSubview(&bar);
-        row.addSubview(&button);
-        panel.addSubview(&row);
-        rows.push(DownloadRowView { row, name, detail, track, bar, button, icon });
-    }
+    // Rows live in a scrolling list, created as they are needed.
+    let scroll = NSScrollView::new(mtm);
+    scroll.setDrawsBackground(false);
+    scroll.setHasVerticalScroller(true);
+    scroll.setAutohidesScrollers(true);
+    scroll.setScrollerStyle(NSScrollerStyle::Overlay);
+    let list = DimView::new(mtm, Role::None, 0);
+    scroll.setDocumentView(Some(&list));
+    panel.addSubview(&scroll);
+    let rows = Vec::new();
     let controller = NSViewController::new(mtm);
     controller.setView(&panel);
     let popover = NSPopover::new(mtm);
@@ -1023,7 +1020,28 @@ fn build_downloads(mtm: MainThreadMarker, status: &DimView) -> DownloadsUi {
     // No animation, like the rest of Dim: it opens and closes at once.
     popover.setAnimates(false);
     popover.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
-    DownloadsUi { button, button_icon, popover, panel, title, clear, clear_text, empty, rows, shown: Vec::new() }
+    DownloadsUi { button, button_icon, popover, panel, title, clear, clear_text, empty, scroll, list, rows, shown: Vec::new() }
+}
+
+fn download_row(mtm: MainThreadMarker, index: usize, list: &DimView) -> DownloadRowView {
+    let row = NSView::new(mtm);
+    let name = label(mtm, "", &font(12.5, false, false), &rgb(TEXT, 1.0));
+    let detail = label(mtm, "", &font(10.5, true, false), &rgb(MUTED, 1.0));
+    let track = NSView::new(mtm);
+    set_bg(&track, &white(0.10));
+    set_radius(&track, 1.0);
+    let bar = NSView::new(mtm);
+    set_bg(&bar, &rgb(ACCENT, 1.0));
+    set_radius(&bar, 1.0);
+    let (button, icon) = icon_button(mtm, Role::DownloadAction, "xmark", 10.0, &rgb(MUTED, 1.0));
+    button.set_arg(index as u32);
+    row.addSubview(&name);
+    row.addSubview(&detail);
+    row.addSubview(&track);
+    row.addSubview(&bar);
+    row.addSubview(&button);
+    list.addSubview(&row);
+    DownloadRowView { row, name, detail, track, bar, button, icon }
 }
 
 fn build_palette(mtm: MainThreadMarker, root: &DimView, handler: &Handler) -> PaletteUi {
@@ -1657,6 +1675,11 @@ impl App {
             Role::SpaceAdd => self.new_space(""),
             Role::SpaceBar | Role::SideResize => {}
             Role::Downloads => self.toggle_downloads(),
+            Role::Extensions => {
+                // The same list as the Extensions menu, opened from the bar.
+                let button = self.ext_all.0.clone();
+                self.ext_menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, -6.0), Some(&button));
+            }
             Role::DownloadAction => self.download_action(arg as usize),
             Role::DownloadsClear => {
                 self.downloads.clear();
@@ -1722,6 +1745,7 @@ impl App {
             }
             Role::FolderAdd => set_bg(&self.folder_add, &white(if inside { 0.12 } else { 0.0 })),
             Role::Downloads => set_bg(&self.dl.button, &white(if inside { 0.10 } else { 0.0 })),
+            Role::Extensions => set_bg(&self.ext_all.0, &white(if inside { 0.10 } else { 0.0 })),
             Role::DownloadsClear => set_bg(&self.dl.clear, &white(if inside { 0.10 } else { 0.0 })),
             Role::DownloadAction => {
                 if let Some(v) = self.dl.rows.get(arg as usize) {
@@ -2024,9 +2048,13 @@ impl App {
             holder.setSubmenu(Some(&sub));
             menu.addItem(&holder);
         }
-        if !self.ext_items.is_empty() {
-            menu.addItem(&NSMenuItem::separatorItem(mtm));
+        if self.ext_items.is_empty() {
+            // No action, so macOS shows it greyed out.
+            let none = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), ns_string!("You don’t have any extensions yet"), None, ns_string!("")) };
+            none.setEnabled(false);
+            menu.addItem(&none);
         }
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
         let fresh: Vec<(usize, &String)> = self.safari_found.iter().enumerate().filter(|(_, p)| !self.ext_items.iter().any(|i| &i.path == *p)).collect();
         for (k, path) in fresh {
             // ".../1Password for Safari.app/Contents/PlugIns/1Password.appex"
@@ -2342,10 +2370,17 @@ impl App {
         let mut shown: Vec<DownloadRow> = keys.into_iter().map(DownloadRow::Active).collect();
         shown.extend((0..self.stopped.len()).map(DownloadRow::Stopped));
         shown.extend((0..self.downloads.len()).map(DownloadRow::Done));
-        shown.truncate(DL_ROWS);
         let n = shown.len();
+        while self.dl.rows.len() < n {
+            let row = download_row(self.mtm, self.dl.rows.len(), &self.dl.list);
+            self.dl.rows.push(row);
+        }
         let head = 34.0;
-        let h = head + if n == 0 { 56.0 } else { n as f64 * DL_ROW_H + 6.0 };
+        let visible = n.min(DL_ROWS) as f64 * DL_ROW_H;
+        let h = head + if n == 0 { 56.0 } else { visible + 6.0 };
+        self.dl.scroll.setHidden(n == 0);
+        self.dl.scroll.setFrame(rect(0.0, head, DL_W, visible));
+        self.dl.list.setFrame(rect(0.0, 0.0, DL_W, n as f64 * DL_ROW_H));
         // The popover places and sizes the panel itself.
         self.dl.popover.setContentSize(NSSize::new(DL_W, h));
         place(&self.dl.title, 14.0, head / 2.0 + 2.0, 160.0);
@@ -2354,6 +2389,7 @@ impl App {
         self.dl.clear.setFrame(rect(DL_W - 58.0, 8.0, 46.0, 20.0));
         place(&self.dl.clear_text, 0.0, 10.0, 46.0);
         self.dl.empty.setHidden(n > 0);
+        set_text(&self.dl.empty, "You haven’t downloaded anything yet");
         place(&self.dl.empty, 0.0, head + 24.0, DL_W);
         for (i, v) in self.dl.rows.iter().enumerate() {
             let Some(target) = shown.get(i) else {
@@ -2363,7 +2399,7 @@ impl App {
             v.row.setHidden(false);
             // The panel is flipped (top-left origin); rows are plain views,
             // so their own contents are laid out from the bottom.
-            v.row.setFrame(rect(0.0, head + i as f64 * DL_ROW_H, DL_W, DL_ROW_H));
+            v.row.setFrame(rect(0.0, i as f64 * DL_ROW_H, DL_W, DL_ROW_H));
             let (name, detail, fraction, symbol, tip) = match *target {
                 DownloadRow::Active(key) => {
                     let d = &self.downloading[&key];
@@ -2976,14 +3012,14 @@ impl App {
             b.0.setFrame(rect(w - right, by, 26.0, 22.0));
             b.1.setFrame(rect(5.0, 3.0, 16.0, 16.0));
         }
-        // The downloads button appears once there is something to show.
-        let has_downloads = !self.downloading.is_empty() || !self.stopped.is_empty() || !self.downloads.is_empty();
-        self.dl.button.setHidden(!has_downloads);
-        if has_downloads {
-            right += 28.0;
-            self.dl.button.setFrame(rect(w - right, by, 26.0, 22.0));
-            self.dl.button_icon.setFrame(rect(0.0, 0.0, 26.0, 22.0));
-        }
+        // Extensions and downloads are always in the bar; each says so
+        // when it has nothing to show.
+        right += 28.0;
+        self.ext_all.0.setFrame(rect(w - right, by, 26.0, 22.0));
+        self.ext_all.1.setFrame(rect(0.0, 0.0, 26.0, 22.0));
+        right += 28.0;
+        self.dl.button.setFrame(rect(w - right, by, 26.0, 22.0));
+        self.dl.button_icon.setFrame(rect(0.0, 0.0, 26.0, 22.0));
         place(&self.hint_text, 0.0, 11.0, 34.0);
         let info_w = 230.0_f64.min((w - bx - right) * 0.4);
         place(&self.info, w - right - 10.0 - info_w, cy, info_w);
@@ -3859,7 +3895,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"dl":{{"button":{},"open":{},"rows":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.palette.open,
             self.palette.mode,
@@ -3885,8 +3921,12 @@ impl App {
             self.content.frame().origin.x,
             serde_json::to_string(&self.downloading.values().map(|d| (d.name.clone(), d.progress())).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&self.downloads).unwrap_or_else(|_| "[]".into()),
+            serde_json::to_string(&self.ext_menu.itemArray().iter().map(|i| i.title().to_string()).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
             !self.dl.button.isHidden(),
             self.dl.popover.isShown(),
+            json(&if self.dl.empty.isHidden() { String::new() } else { self.dl.empty.stringValue().to_string() }),
+            self.dl.list.frame().size.height,
+            self.dl.scroll.frame().size.height,
             serde_json::to_string(&self.dl.shown.iter().enumerate().map(|(i, r)| {
                 let kind = match r { DownloadRow::Active(_) => "active", DownloadRow::Stopped(_) => "stopped", DownloadRow::Done(_) => "done" };
                 let v = &self.dl.rows[i];
