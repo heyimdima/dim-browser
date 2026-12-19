@@ -195,20 +195,24 @@ check "a running download shows its progress" True "$(j "'↓ slow.bin' in s['st
 q cmd palette
 check "the palette offers to cancel it" True "$(j "s['palette']['items'][0]['title'].startswith('Cancel Download: slow.bin')")"
 q key enter; sleep 0.4
-check "cancelling stops it and removes the partial file" "0 no" "$(j "len(s['downloading'])") $([ -f "$DIM_DOWNLOAD_DIR/slow.bin" ] && echo yes || echo no)"
+check "cancelling pauses it and keeps what has arrived" "0 yes" "$(j "len(s['downloading'])") $([ -s "$DIM_DOWNLOAD_DIR/slow.bin" ] && echo yes || echo no)"
 q cmd close-tab
 for n in 1 2 3 4 5 6 7 8; do q open "$W/attach"; sleep 0.35; q cmd close-tab; done
 until_is "len(s['downloads'])>=9" True 6
 q downloads toggle; sleep 0.3
 check "a long list scrolls instead of being cut off" True "$(j "len(s['dl']['rows'])>=10 and s['dl']['scroll'][0] > s['dl']['scroll'][1] > 0")"
-check "the panel lists the cancelled download first" "True stopped slow.bin Cancelled" "$(j "str(s['dl']['open'])+' '+' '.join(s['dl']['rows'][0])")"
+check "the panel lists the paused download first" "True stopped slow.bin True" "$(j "str(s['dl']['open'])+' '+' '.join(s['dl']['rows'][0][:2])+' '+str(s['dl']['rows'][0][2].startswith('Paused at'))")"
 check "and finished ones with their size" True "$(j "any(r[0]=='done' and r[1]=='attached.txt' and r[2]=='8 bytes' for r in s['dl']['rows'])")"
 check "the extensions list offers to add one" True "$(j "'Add Unpacked Extension…' in s['ext_menu']")"
 q downloads act 0; until_is "len(s['downloading'])" 1
 until_is "'/s' in s['dl']['rows'][0][2] and not s['dl']['rows'][0][2].endswith(' 0 bytes/s')" True 6
-check "restart downloads it again and shows the speed" "active slow.bin True" "$(j "s['dl']['rows'][0][0]+' '+s['dl']['rows'][0][1]+' '+str('/s' in s['dl']['rows'][0][2])")"
-check "a restart replaces the cancelled entry" 0 "$(j "sum(1 for r in s['dl']['rows'] if r[0]=='stopped')")"
-q downloads act 0; sleep 0.4
+check "resume continues it and shows the speed" "active slow.bin True" "$(j "s['dl']['rows'][0][0]+' '+s['dl']['rows'][0][1]+' '+str('/s' in s['dl']['rows'][0][2])")"
+check "the paused entry is gone while it runs" 0 "$(j "sum(1 for r in s['dl']['rows'] if r[0]=='stopped')")"
+until_is "len(s['downloading'])" 0 12
+check "the resumed file is complete" 4000000 "$(stat -f %z "$DIM_DOWNLOAD_DIR/slow.bin" 2>/dev/null)"
+check "and is not padded or damaged" 1 "$(python3 -c "print(len(set(open('$DIM_DOWNLOAD_DIR/slow.bin','rb').read())))")"
+q open "$W/slow"; until_is "len(s['downloading'])" 1; q cmd close-tab
+q downloads act 0; sleep 0.5
 check "cancel from the panel" "stopped 0" "$(j "s['dl']['rows'][0][0]+' '+str(len(s['downloading']))")"
 q downloads toggle; sleep 0.3
 check "the panel closes" False "$(j "s['dl']['open']")"
@@ -392,7 +396,7 @@ check "folder tab keeps its folder" True "$(j "any(t['folder'] for t in T)")"
 check "a sleeping tab keeps its site icon" "True True" "$(j "next(str(t['sleeping'])+' '+str(t['icon']) for t in T if t['title']=='iconpage')")"
 check "finished downloads are remembered" True "$(j "any(d[0]=='attached.txt' for d in s['downloads'])")"
 q downloads toggle; sleep 0.3
-check "and so is the cancelled one, ready to restart" True "$(j "any(r[0]=='stopped' and r[1]=='slow.bin' for r in s['dl']['rows'])")"
+check "and so is the paused one, still resumable" True "$(j "any(r[0]=='stopped' and r[1].startswith('slow') and r[2].startswith('Paused at') for r in s['dl']['rows'])")"
 q downloads toggle
 fi
 

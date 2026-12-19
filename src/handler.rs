@@ -430,8 +430,8 @@ define_class!(
         }
 
         #[unsafe(method(download:didFailWithError:resumeData:))]
-        fn download_failed(&self, download: &WKDownload, _error: &NSError, _resume: Option<&NSData>) {
-            dispatch(Event::Download(download as *const WKDownload as usize, Download::Failed));
+        fn download_failed(&self, download: &WKDownload, _error: &NSError, resume: Option<&NSData>) {
+            dispatch(Event::Download(download as *const WKDownload as usize, Download::Failed(resume.map(|d| d.to_vec()))));
         }
     }
 

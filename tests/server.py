@@ -24,14 +24,26 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(200, b"attached", "text/plain", [("Content-Disposition", 'attachment; filename="attached.txt"')])
         if path == "/slow":
             # A download that takes a few seconds, for progress and cancel.
-            self.send_response(200)
+            # Supports Range, so a cancelled download can be resumed.
+            total, start = 200 * 20000, 0
+            rng = self.headers.get("Range")
+            if rng and rng.startswith("bytes="):
+                start = int(rng[6:].split("-")[0] or 0)
+            self.send_response(206 if rng else 200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Disposition", 'attachment; filename="slow.bin"')
-            self.send_header("Content-Length", str(200 * 20000))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", '"slow-v1"')
+            self.send_header("Last-Modified", "Mon, 01 Jan 2024 00:00:00 GMT")
+            if rng:
+                self.send_header("Content-Range", f"bytes {start}-{total - 1}/{total}")
+            self.send_header("Content-Length", str(total - start))
             self.end_headers()
             try:
-                for _ in range(200):
-                    self.wfile.write(b"x" * 20000); self.wfile.flush(); time.sleep(0.05)
+                sent = start
+                while sent < total:
+                    n = min(20000, total - sent)
+                    self.wfile.write(b"x" * n); self.wfile.flush(); sent += n; time.sleep(0.02)
             except OSError:
                 pass
             return

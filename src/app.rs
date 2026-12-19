@@ -119,6 +119,19 @@ struct StoppedDownload {
     name: String,
     url: String,
     failed: bool,
+    /// The partial file, and WebKit's resume data (base64) when the server
+    /// allows continuing where it stopped.
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    resume: Option<String>,
+}
+
+impl StoppedDownload {
+    /// Can continue from the partial file instead of starting over.
+    fn resumable(&self) -> bool {
+        self.resume.is_some() && std::path::Path::new(&self.path).exists()
+    }
 }
 
 /// `downloads.json`.
@@ -234,7 +247,10 @@ pub enum Download {
     /// (file name, full path, the download itself)
     Started(String, String, Retained<WKDownload>),
     Finished,
-    Failed,
+    /// With what WebKit needs to continue it later, when it offers that.
+    Failed(Option<Vec<u8>>),
+    /// A cancel finished: (name, address, partial file, resume data).
+    Stopped(String, String, String, Option<Vec<u8>>),
 }
 
 /// Where a download is saved: the Downloads folder, never overwriting.
@@ -1581,10 +1597,14 @@ impl App {
             Event::Download(key, state) => match state {
                 Download::Started(name, path, download) => {
                     let url = unsafe { download.originalRequest() }.and_then(|r| r.URL()).and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
-                    // A restart replaces its stopped entry.
+                    // A restart replaces its stopped entry. (A resumed one
+                    // reuses that entry's partial file, so keep the file.)
+                    if self.stopped.iter().any(|s| s.url == url && s.path != path) {
+                        self.forget_stopped(&url);
+                    }
                     self.stopped.retain(|s| s.url != url);
                     let now = Instant::now();
-                    self.downloading.insert(key, ActiveDownload { name, path, url, download, started: now, last_bytes: 0, last_at: now, speed: 0.0 });
+                    self.downloading.insert(key, ActiveDownload { name, path, url, download, started: now, last_bytes: -1, last_at: now, speed: 0.0 });
                     self.layout();
                     self.refresh_downloads();
                     if !self.download_ticking {
@@ -1602,14 +1622,14 @@ impl App {
                         self.refresh_downloads();
                     }
                 }
-                Download::Failed => {
+                Download::Failed(resume) => {
                     // Also arrives after a cancel, when it is already gone.
                     if let Some(d) = self.downloading.remove(&key) {
-                        let _ = std::fs::remove_file(&d.path);
                         self.set_notice(&format!("download failed: {}", d.name));
-                        self.stop_entry(d.name, d.url, true);
+                        self.stop_entry(d.name, d.url, d.path, resume, true);
                     }
                 }
+                Download::Stopped(name, url, path, resume) => self.stop_entry(name, url, path, resume, false),
             },
             Event::FindCount(text, n) => {
                 if self.palette.open && self.palette.mode == PaletteMode::Find && self.palette_text() == text {
@@ -1629,7 +1649,12 @@ impl App {
                 for d in self.downloading.values_mut() {
                     let (bytes, _) = d.bytes();
                     let dt = d.last_at.elapsed().as_secs_f64();
-                    if dt >= 0.2 {
+                    if d.last_bytes < 0 {
+                        // First reading: a resumed download already has
+                        // bytes, which must not count as speed.
+                        d.last_bytes = bytes;
+                        d.last_at = Instant::now();
+                    } else if dt >= 0.2 {
                         let rate = (bytes - d.last_bytes).max(0) as f64 / dt;
                         d.speed = if d.speed == 0.0 { rate } else { d.speed * 0.6 + rate * 0.4 };
                         d.last_bytes = bytes;
@@ -1721,7 +1746,9 @@ impl App {
             Role::DownloadAction => self.download_action(arg as usize),
             Role::DownloadsClear => {
                 self.downloads.clear();
-                self.stopped.clear();
+                for old in self.stopped.drain(..) {
+                    let _ = std::fs::remove_file(&old.path);
+                }
                 self.save_downloads();
                 self.layout();
                 self.refresh_downloads();
@@ -2409,32 +2436,73 @@ impl App {
     }
 
     /// Remember a cancelled or failed download so it can be restarted.
-    fn stop_entry(&mut self, name: String, url: String, failed: bool) {
+    fn stop_entry(&mut self, name: String, url: String, path: String, resume: Option<Vec<u8>>, failed: bool) {
+        // Without resume data the partial file is no use to anyone.
+        if resume.is_none() {
+            let _ = std::fs::remove_file(&path);
+        }
         if !url.is_empty() {
-            self.stopped.retain(|s| s.url != url);
-            self.stopped.insert(0, StoppedDownload { name, url, failed });
-            self.stopped.truncate(20);
+            self.forget_stopped(&url);
+            let resume = resume.map(|bytes| NSData::with_bytes(&bytes).base64EncodedStringWithOptions(NSDataBase64EncodingOptions(0)).to_string());
+            self.stopped.insert(0, StoppedDownload { name, url, failed, path, resume });
+            while self.stopped.len() > 20 {
+                if let Some(old) = self.stopped.pop() {
+                    let _ = std::fs::remove_file(&old.path);
+                }
+            }
         }
         self.save_downloads();
         self.layout();
         self.refresh_downloads();
     }
 
+    /// Drop a stopped entry (and its partial file) for this address.
+    fn forget_stopped(&mut self, url: &str) {
+        for old in self.stopped.iter().filter(|s| s.url == url) {
+            let _ = std::fs::remove_file(&old.path);
+        }
+        self.stopped.retain(|s| s.url != url);
+    }
+
     fn cancel_download(&mut self, key: usize) {
         if let Some(d) = self.downloading.remove(&key) {
-            unsafe { d.download.cancel(None) };
-            // WebKit leaves the partial file behind.
-            let _ = std::fs::remove_file(&d.path);
-            self.set_notice(&format!("cancelled {}", d.name));
-            self.stop_entry(d.name, d.url, false);
+            self.set_notice(&format!("paused {}", d.name));
+            // WebKit hands back what it needs to continue later, if the
+            // server supports that.
+            let (name, url, path) = (d.name.clone(), d.url.clone(), d.path.clone());
+            let block = RcBlock::new(move |resume: *mut NSData| {
+                let data = unsafe { resume.as_ref() }.map(|d| d.to_vec());
+                dispatch(Event::Download(0, Download::Stopped(name.clone(), url.clone(), path.clone(), data)));
+            });
+            unsafe { d.download.cancel(Some(&block)) };
+            self.layout();
+            self.refresh_downloads();
         }
     }
 
-    /// Start a stopped download again from its address.
+    /// Continue a stopped download from where it stopped when possible,
+    /// otherwise start it again from its address.
     fn restart_download(&mut self, i: usize) {
         let (Some(entry), Some(tab)) = (self.stopped.get(i).cloned(), self.tabs.get(self.active)) else { return };
-        let Some(url) = NSURL::URLWithString(&ns(&entry.url)) else { return };
         let handler = self.handler.clone();
+        let data = entry.resume.as_ref().filter(|_| entry.resumable()).and_then(|b64| NSData::initWithBase64EncodedString_options(NSData::alloc(), &ns(b64), NSDataBase64DecodingOptions(0)));
+        if let Some(data) = data {
+            // A resumed download keeps its file, so WebKit does not ask
+            // where to save it: announce it ourselves.
+            let (name, path) = (entry.name.clone(), entry.path.clone());
+            let block = RcBlock::new(move |download: std::ptr::NonNull<WKDownload>| {
+                let download = unsafe { download.as_ref() };
+                unsafe { download.setDelegate(Some(ProtocolObject::from_ref(&*handler))) };
+                if let Some(keep) = unsafe { Retained::retain(download as *const WKDownload as *mut WKDownload) } {
+                    dispatch(Event::Download(download as *const WKDownload as usize, Download::Started(name.clone(), path.clone(), keep)));
+                }
+            });
+            // The entry leaves the list now; its file is still needed.
+            self.stopped.retain(|s| s.url != entry.url);
+            unsafe { tab.web.resumeDownloadFromResumeData_completionHandler(&data, &block) };
+            return;
+        }
+        let Some(url) = NSURL::URLWithString(&ns(&entry.url)) else { return };
         let block = RcBlock::new(move |download: std::ptr::NonNull<WKDownload>| {
             unsafe { download.as_ref().setDelegate(Some(ProtocolObject::from_ref(&*handler))) };
         });
@@ -2498,7 +2566,12 @@ impl App {
                 }
                 DownloadRow::Stopped(s) => {
                     let e = &self.stopped[s];
-                    (e.name.clone(), if e.failed { "Failed".to_string() } else { "Cancelled".to_string() }, None, "arrow.clockwise", "Download again")
+                    if e.resumable() {
+                        let kept = std::fs::metadata(&e.path).map(|m| m.len()).unwrap_or(0);
+                        (e.name.clone(), format!("Paused at {}", bytes_text(kept as f64)), None, "play.fill", "Resume")
+                    } else {
+                        (e.name.clone(), if e.failed { "Failed".to_string() } else { "Cancelled".to_string() }, None, "arrow.clockwise", "Download again")
+                    }
                 }
                 DownloadRow::Done(d) => {
                     let (name, path) = &self.downloads[d];
