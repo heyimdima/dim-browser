@@ -37,7 +37,8 @@ open target/Dim.app
 | `⌘,` | settings file |
 
 Spaces: hover the top bar to see names, click `+` to add one, swipe
-horizontally to switch, right-click a space to rename, recolor or delete it.
+horizontally on it to switch (or hold `⌘` and swipe anywhere in the window),
+right-click a space to rename, recolor or delete it.
 
 Folders: use the folder button in the sidebar, Spaces → New Folder, or
 right-click a tab. Drag tabs onto a folder to keep them; drag them out to

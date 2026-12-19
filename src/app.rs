@@ -810,6 +810,25 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         }
         event.as_ptr()
     });
+    // ⌘ + a two-finger horizontal swipe switches spaces from anywhere in
+    // the window, not just over the top bar. The swipe is taken away from
+    // the page so it does not also scroll or go back.
+    let swipe = RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+        let ev = unsafe { event.as_ref() };
+        if !ev.modifierFlags().contains(NSEventModifierFlags::Command) {
+            return event.as_ptr();
+        }
+        let (dx, dy) = (ev.scrollingDeltaX(), ev.scrollingDeltaY());
+        let began = ev.phase().contains(NSEventPhase::Began);
+        if !began && dx.abs() < dy.abs() {
+            return event.as_ptr();
+        }
+        dispatch(Event::Scroll { dx, began, gesture: !ev.phase().is_empty(), momentum: !ev.momentumPhase().is_empty() });
+        // Keep the very first event flowing (it carries no movement); the
+        // sideways ones stop here.
+        if dx.abs() > 0.0 && dx.abs() >= dy.abs() { std::ptr::null_mut() } else { event.as_ptr() }
+    });
+    std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &swipe) });
     // Lives as long as the app.
     std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDown, &monitor) });
     APP.with(|a| *a.borrow_mut() = Some(app_state));
