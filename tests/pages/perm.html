@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><title>perm</title>
+<script>
+async function ask(kind) {
+  try {
+    if (kind === "location") {
+      await new Promise((ok, no) => navigator.geolocation.getCurrentPosition(ok, no, {timeout: 4000}));
+    } else {
+      const s = await navigator.mediaDevices.getUserMedia(kind === "camera" ? {video: true} : {audio: true});
+      s.getTracks().forEach(t => t.stop());
+    }
+    document.title = kind + ":granted";
+  } catch (e) { document.title = kind + ":" + (e.name || "PositionError" + e.code); }
+}
+</script>

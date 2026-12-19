@@ -8,7 +8,7 @@ use crate::store::{self, Config, History, Session};
 use crate::views::*;
 use crate::ext::{ExtTab, ExtWindow};
 use crate::settings::{self, SettingsUi};
-use crate::{blocker, control, ext, menu, omnibox, updater};
+use crate::{blocker, control, ext, menu, omnibox, perms, updater};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -289,6 +289,8 @@ pub enum Event {
     ToggleBlocker,
     /// A Settings control changed (its tag).
     Setting(isize),
+    /// A site permission was remembered: refresh the Settings list.
+    PermissionsChanged,
     /// The top bar was double-clicked.
     TitleDoubleClick,
     /// Sparkle found a newer release (its version).
@@ -606,6 +608,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     mark("start");
     let data_dir = store::data_dir();
     let _ = std::fs::create_dir_all(&data_dir);
+    perms::load(&data_dir);
     let mut config = Config::load(&data_dir);
     // 220 was the old default width; this build's default is wider.
     if config.sidebar_width == 220 {
@@ -1564,6 +1567,11 @@ impl App {
                 }
             }
             Event::Setting(tag) => self.setting_changed(tag),
+            Event::PermissionsChanged => {
+                if let Some(ui) = &self.settings {
+                    ui.sync_permissions();
+                }
+            }
             Event::ToggleBlocker => {
                 self.config.block_trackers = !self.config.block_trackers;
                 self.config.save(&self.data_dir);
@@ -2369,6 +2377,15 @@ impl App {
                 }
             }
             settings::DEFAULT_BROWSER => return self.handle(Event::MakeDefault),
+            t if t >= settings::FORGET => {
+                // Forget one site permission; the site will ask again.
+                let row = ui.rows.borrow().get((t - settings::FORGET) as usize).cloned();
+                if let Some((origin, what)) = row {
+                    perms::forget(&origin, &what);
+                    ui.sync_permissions();
+                }
+                return;
+            }
             settings::OPEN_FILE => {
                 self.config.save(&self.data_dir);
                 let path = Config::path(&self.data_dir);
@@ -3959,6 +3976,7 @@ impl App {
                 let (what, name, value) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
                 match what {
                     "open" => self.run(Command::OpenSettings),
+                    "forget" => self.setting_changed(settings::FORGET + name.parse::<isize>().unwrap_or(0)),
                     "close" => {
                         if let Some(ui) = &self.settings {
                             ui.window.close();
@@ -4108,7 +4126,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"app_menu":{},"settings":{{"open":{},"number":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.palette.open,
             json(&self.palette.count.stringValue().to_string()),
@@ -4136,6 +4154,7 @@ impl App {
             self.content.frame().origin.x,
             serde_json::to_string(&self.downloading.values().map(|d| (d.name.clone(), d.progress())).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&self.downloads).unwrap_or_else(|_| "[]".into()),
+            serde_json::to_string(&perms::list()).unwrap_or_else(|_| "[]".into()),
             {
                 // Titles in the app ("Dim") menu, with their shortcut key.
                 let app = NSApplication::sharedApplication(self.mtm);

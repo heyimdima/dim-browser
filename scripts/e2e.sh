@@ -19,6 +19,8 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/dim-e2e.XXXXXX")
 export DIM_DATA_DIR="$TMP/profile" DIM_DOWNLOAD_DIR="$TMP/downloads"
 export DIM_TEST=1 DIM_EPHEMERAL=1
 export DIM_TEST_PROMPT=hello DIM_TEST_AUTH=dim:secret DIM_TEST_UPLOAD="$TMP/upload-me.txt"
+# Sites asking for the camera or location are refused, so no system prompt appears.
+export DIM_TEST_PERMISSION=deny
 mkdir -p "$DIM_DATA_DIR" "$DIM_DOWNLOAD_DIR"
 echo "upload" > "$DIM_TEST_UPLOAD"
 
@@ -276,6 +278,18 @@ q settings set block off
 check "blocking can be switched off" False "$(j "s['blocker']['on']")"
 q settings set block on
 check "settings are saved to config.json" "True https://www.google.com/search?q=" "$(python3 -c "import json; c=json.load(open('$DIM_DATA_DIR/config.json')); print(c['block_trackers'], c['search_url'])")"
+# (The camera and microphone APIs only exist in the bundled app, which
+# declares why it wants them, so this checks the location path.)
+L="http://localhost:$PORT"
+q open "$L/perm.html"; loaded
+q eval "ask('location'), 1"; until_is "a['title'].startswith('location:')" True 8
+check "a refused location request fails in the page" True "$(j "a['title'].startswith('location:') and a['title']!='location:granted'")"
+check "and the answer is remembered for the site" "[['$L', 'location', False]]" "$(j "s['permissions']")"
+q eval "document.title='again'; ask('location'), 1"; until_is "a['title'].startswith('location:')" True 8
+check "a remembered answer is reused" 1 "$(j "len(s['permissions'])")"
+q settings forget 0
+check "removing it in Settings makes the site ask again" 0 "$(j "len(s['permissions'])")"
+q cmd close-tab
 q settings close
 check "settings window closes" False "$(j "s['settings']['open']")"
 fi

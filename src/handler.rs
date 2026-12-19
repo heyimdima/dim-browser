@@ -14,6 +14,50 @@ use objc2_web_kit::*;
 use objc2::class;
 use std::ffi::c_void;
 
+/// "https://example.com" (with the port when it is not the default).
+fn origin_text(origin: &WKSecurityOrigin) -> String {
+    unsafe {
+        let port = origin.port();
+        format!("{}://{}{}", origin.protocol(), origin.host(), if port > 0 { format!(":{port}") } else { String::new() })
+    }
+}
+
+/// Answer a site's request to use `what` ("camera", "microphone",
+/// "location"): from memory if it was answered before, otherwise by asking.
+fn site_permission(mtm: MainThreadMarker, origin: &str, what: &[&str]) -> bool {
+    let known: Vec<Option<bool>> = what.iter().map(|w| crate::perms::decision(origin, w)).collect();
+    if known.iter().all(|k| k.is_some()) {
+        return known.iter().all(|k| *k == Some(true));
+    }
+    // Tests answer without a dialog.
+    let (allowed, keep) = match std::env::var("DIM_TEST_PERMISSION") {
+        Ok(v) => (v == "allow", true),
+        Err(_) => {
+            let host = origin.split("://").nth(1).unwrap_or(origin);
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(&NSString::from_str(&format!("Allow “{host}” to use your {}?", what.join(" and "))));
+            alert.setInformativeText(ns_string!("You can change this later in Settings, under Site Permissions."));
+            alert.addButtonWithTitle(ns_string!("Allow"));
+            alert.addButtonWithTitle(ns_string!("Don’t Allow"));
+            alert.setShowsSuppressionButton(true);
+            if let Some(remember) = alert.suppressionButton() {
+                remember.setTitle(ns_string!("Remember for this site"));
+                remember.setState(NSControlStateValueOn);
+            }
+            let allowed = alert.runModal() == NSAlertFirstButtonReturn;
+            let keep = alert.suppressionButton().map(|b| b.state() == NSControlStateValueOn).unwrap_or(false);
+            (allowed, keep)
+        }
+    };
+    if keep {
+        for w in what {
+            crate::perms::remember(origin, w, allowed);
+        }
+        dispatch(Event::PermissionsChanged);
+    }
+    allowed
+}
+
 fn ptr(web: &WKWebView) -> usize {
     web as *const WKWebView as usize
 }
@@ -409,6 +453,27 @@ define_class!(
             alert.setMessageText(message);
             alert.runModal();
             done.call(());
+        }
+
+        // Camera and microphone.
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn media_permission(&self, _web: &WKWebView, origin: &WKSecurityOrigin, _frame: &WKFrameInfo, kind: WKMediaCaptureType, decide: &DynBlock<dyn Fn(WKPermissionDecision)>) {
+            let what: &[&str] = if kind == WKMediaCaptureType::Camera {
+                &["camera"]
+            } else if kind == WKMediaCaptureType::Microphone {
+                &["microphone"]
+            } else {
+                &["camera", "microphone"]
+            };
+            let allowed = site_permission(self.mtm(), &origin_text(origin), what);
+            decide.call((if allowed { WKPermissionDecision::Grant } else { WKPermissionDecision::Deny },));
+        }
+
+        // Location. WebKit has no public hook for this one on the Mac.
+        #[unsafe(method(_webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:))]
+        fn location_permission(&self, _web: &WKWebView, origin: &WKSecurityOrigin, _frame: &WKFrameInfo, decide: &DynBlock<dyn Fn(WKPermissionDecision)>) {
+            let allowed = site_permission(self.mtm(), &origin_text(origin), &["location"]);
+            decide.call((if allowed { WKPermissionDecision::Grant } else { WKPermissionDecision::Deny },));
         }
 
         // prompt()

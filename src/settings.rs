@@ -9,7 +9,7 @@ use crate::store::Config;
 use crate::views::{DimView, Role, font, label, rect, rgb};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly, sel};
+use objc2::{MainThreadMarker, MainThreadOnly, Message, sel};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 
@@ -22,6 +22,8 @@ pub const BLOCK: isize = 6;
 pub const UPDATES: isize = 7;
 pub const DEFAULT_BROWSER: isize = 8;
 pub const OPEN_FILE: isize = 9;
+/// "Remove" buttons in the site-permissions list are FORGET + row.
+pub const FORGET: isize = 1000;
 
 /// Search engines offered by name; anything else is "Custom".
 pub const ENGINES: &[(&str, &str)] = &[
@@ -46,6 +48,12 @@ pub struct SettingsUi {
     pub custom: Retained<NSTextField>,
     pub block: Retained<NSButton>,
     pub updates: Retained<NSButton>,
+    /// Site permissions: a scrolling list rebuilt from `perms::list()`.
+    list: Retained<DimView>,
+    scroll: Retained<NSScrollView>,
+    handler: Retained<Handler>,
+    /// What each row is, so a Remove button can be resolved.
+    pub rows: std::cell::RefCell<Vec<(String, String)>>,
 }
 
 fn on(button: &NSButton) -> bool {
@@ -137,6 +145,18 @@ impl SettingsUi {
         button("Open Settings File…", OPEN_FILE, y);
         y += 50.0;
 
+        caption("Site permissions", y);
+        let scroll = NSScrollView::new(mtm);
+        scroll.setDrawsBackground(false);
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        scroll.setBorderType(NSBorderType::LineBorder);
+        scroll.setFrame(rect(X, y, W - X - 24.0, 120.0));
+        let list = DimView::new(mtm, Role::None, 0);
+        scroll.setDocumentView(Some(&list));
+        root.addSubview(&scroll);
+        y += 140.0;
+
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
@@ -151,7 +171,9 @@ impl SettingsUi {
         window.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
         window.setContentView(Some(&root));
         window.center();
-        Self { window, tabs, sidebar, width, width_text, search, custom, block, updates }
+        let ui = Self { window, tabs, sidebar, width, width_text, search, custom, block, updates, list, scroll, handler: handler.retain(), rows: Default::default() };
+        ui.sync_permissions();
+        ui
     }
 
     /// Show the config in the controls.
@@ -170,6 +192,39 @@ impl SettingsUi {
         }
         set(&self.block, config.block_trackers);
         set(&self.updates, config.check_for_updates);
+    }
+
+    /// Rebuild the list of remembered camera/microphone/location answers.
+    pub fn sync_permissions(&self) {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        for v in self.list.subviews().iter() {
+            v.removeFromSuperview();
+        }
+        let entries = crate::perms::list();
+        let w = self.scroll.frame().size.width - 2.0;
+        let row_h = 26.0;
+        self.list.setFrame(rect(0.0, 0.0, w, (entries.len().max(1) as f64 * row_h).max(118.0)));
+        if entries.is_empty() {
+            let none = label(mtm, "No site has asked for your camera, microphone or location yet.", &font(11.5, false, false), &rgb(0x5B6474, 1.0));
+            none.setFrame(rect(8.0, 8.0, w - 16.0, 34.0));
+            none.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+            none.setMaximumNumberOfLines(2);
+            self.list.addSubview(&none);
+        }
+        let target: &AnyObject = &self.handler;
+        for (i, (origin, what, allowed)) in entries.iter().enumerate() {
+            let host = origin.split("://").nth(1).unwrap_or(origin);
+            let text = format!("{host} — {what}: {}", if *allowed { "allowed" } else { "blocked" });
+            let l = label(mtm, &text, &font(12.0, false, false), &rgb(0xE3E7ED, 1.0));
+            l.setFrame(rect(8.0, i as f64 * row_h + 5.0, w - 90.0, 16.0));
+            self.list.addSubview(&l);
+            let b = unsafe { NSButton::buttonWithTitle_target_action(ns_string!("Remove"), Some(target), Some(sel!(settingChanged:)), mtm) };
+            b.setTag(FORGET + i as isize);
+            b.setControlSize(NSControlSize::Small);
+            b.setFrame(rect(w - 78.0, i as f64 * row_h + 1.0, 72.0, 22.0));
+            self.list.addSubview(&b);
+        }
+        *self.rows.borrow_mut() = entries.into_iter().map(|e| (e.0, e.1)).collect();
     }
 
     pub fn tabs_vertical(&self) -> bool {

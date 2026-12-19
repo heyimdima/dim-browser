@@ -12,6 +12,7 @@ mod handler;
 mod menu;
 mod omnibox;
 mod palette;
+mod perms;
 mod settings;
 mod store;
 mod updater;
