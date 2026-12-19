@@ -1,7 +1,7 @@
 //! Native building blocks: one clickable/hoverable NSView subclass plus
 //! small helpers for colors, labels and symbols.
 
-use crate::app::{Event, dispatch};
+use crate::app::{Event, dispatch_to};
 use objc2::rc::Retained;
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::*;
@@ -102,16 +102,16 @@ define_class!(
                 let _: () = unsafe { msg_send![super(self), mouseDown: event] };
                 return;
             }
-            dispatch(Event::Click(self.role(), self.arg()));
+            self.send(Event::Click(self.role(), self.arg()));
         }
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
             if self.role() == Role::SideResize {
-                dispatch(Event::Drag(event.locationInWindow().x, false));
+                self.send(Event::Drag(event.locationInWindow().x, false));
             } else if self.role() == Role::Tab {
                 let p = event.locationInWindow();
-                dispatch(Event::TabDrag { id: self.arg(), x: p.x, y: p.y, done: false });
+                self.send(Event::TabDrag { id: self.arg(), x: p.x, y: p.y, done: false });
             } else {
                 let _: () = unsafe { msg_send![super(self), mouseDragged: event] };
             }
@@ -120,10 +120,10 @@ define_class!(
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
             if self.role() == Role::SideResize {
-                dispatch(Event::Drag(event.locationInWindow().x, true));
+                self.send(Event::Drag(event.locationInWindow().x, true));
             } else if self.role() == Role::Tab {
                 let p = event.locationInWindow();
-                dispatch(Event::TabDrag { id: self.arg(), x: p.x, y: p.y, done: true });
+                self.send(Event::TabDrag { id: self.arg(), x: p.x, y: p.y, done: true });
             } else {
                 let _: () = unsafe { msg_send![super(self), mouseUp: event] };
             }
@@ -140,7 +140,7 @@ define_class!(
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &NSEvent) {
             if matches!(self.role(), Role::Space | Role::Tab | Role::Folder) {
-                dispatch(Event::Context(self.role(), self.arg()));
+                self.send(Event::Context(self.role(), self.arg()));
             } else {
                 let _: () = unsafe { msg_send![super(self), rightMouseDown: event] };
             }
@@ -150,7 +150,7 @@ define_class!(
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
             if matches!(self.role(), Role::SpaceBar | Role::Space | Role::SpaceAdd) {
-                dispatch(Event::Scroll {
+                self.send(Event::Scroll {
                     dx: event.scrollingDeltaX(),
                     began: event.phase().contains(NSEventPhase::Began),
                     gesture: !event.phase().is_empty(),
@@ -163,17 +163,17 @@ define_class!(
 
         #[unsafe(method(otherMouseDown:))]
         fn other_mouse_down(&self, _event: &NSEvent) {
-            dispatch(Event::Middle(self.role(), self.arg()));
+            self.send(Event::Middle(self.role(), self.arg()));
         }
 
         #[unsafe(method(mouseEntered:))]
         fn mouse_entered(&self, _event: &NSEvent) {
-            dispatch(Event::Hover(self.role(), self.arg(), true));
+            self.send(Event::Hover(self.role(), self.arg(), true));
         }
 
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
-            dispatch(Event::Hover(self.role(), self.arg(), false));
+            self.send(Event::Hover(self.role(), self.arg(), false));
         }
 
         #[unsafe(method(updateTrackingAreas))]
@@ -200,6 +200,11 @@ define_class!(
 );
 
 impl DimView {
+    /// Send an event tagged with the window this view is in.
+    fn send(&self, ev: Event) {
+        dispatch_to(self.window().map(|w| w.windowNumber()), ev);
+    }
+
     pub fn new(mtm: MainThreadMarker, role: Role, arg: u32) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ViewIvars {
             role: Cell::new(role),

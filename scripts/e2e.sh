@@ -379,6 +379,29 @@ check "enable loads it again" 1 "$(j "len(s['extensions'])")"
 q cmd close-tab
 fi
 
+if section windows; then
+echo "windows"
+MAIN=$(j "s['window']['number']"); MAIN_TABS=$(j "len(T)")
+q window new; sleep 0.8
+check "a new window opens with its own fresh tab" "2 1" "$(j "str(s['windows']['count'])+' '+str(len(T))")"
+SECOND=$(j "s['window']['number']")
+q open "$W/two?second"; loaded
+q space new Scratch
+check "its tabs and spaces are its own" "2 Scratch" "$(j "str(len(s['spaces']['list']))+' '+s['spaces']['list'][1]['name']")"
+q window focus "$MAIN"
+check "the first window is untouched" "$MAIN_TABS False" "$(j "str(len(T))+' '+str(any(x['name']=='Scratch' for x in s['spaces']['list']))")"
+q cmd toggle-sidebar; q window focus "$SECOND"
+check "a shared setting applies to every window" True "$(j "s['layout']['vertical']")"
+q cmd toggle-vertical-tabs
+q window private; sleep 0.8
+check "a private window is marked private" "3 True" "$(j "str(s['windows']['count'])+' '+str(s['windows']['private'])")"
+q open "$W/two?private-visit"; loaded
+check "it loads pages" two "$(j "a['title']")"
+q window close; sleep 0.6
+check "closing it leaves the others" 2 "$(j "s['windows']['count']")"
+q window focus "$MAIN"
+fi
+
 # --- quit and restore ------------------------------------------------------
 if section session; then
 echo "quit and restore"
@@ -387,8 +410,13 @@ q space new Later; q open "$W/two"; loaded
 BEFORE=$(j "str(len(s['spaces']['list']))+' '+str(len(s['folders']))+' '+str(len(s['ext_items']))")
 q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
 check "quit removes the socket" no "$([ -S "$DIM_DATA_DIR/dim.sock" ] && echo yes || echo no)"
+check "a private window leaves no history" 0 "$(grep -c "private-visit" "$DIM_DATA_DIR/history.json")"
 launch
-sleep 0.6
+sleep 0.8
+check "every window comes back" 2 "$(j "s['windows']['count']")"
+# The checks below are about the first window: find it by its space.
+for n in $(j "' '.join(map(str, s['windows']['numbers']))"); do q window focus "$n"; [ "$(j "any(x['name']=='Later' for x in s['spaces']['list'])")" = True ] && break; done
+check "the second window kept its own space and page" True "$(q window focus "$(j "next(n for n in s['windows']['numbers'] if n != s['window']['number'])")"; R=$(j "any(x['name']=='Scratch' for x in s['spaces']['list']) and any('second' in t['url'] for t in T)"); for n in $(j "' '.join(map(str, s['windows']['numbers']))"); do q window focus "$n"; [ "$(j "any(x['name']=='Later' for x in s['spaces']['list'])")" = True ] && break; done; echo "$R")"
 check "spaces, folders and extensions come back" "$BEFORE" "$(j "str(len(s['spaces']['list']))+' '+str(len(s['folders']))+' '+str(len(s['ext_items']))")"
 check "the active space and tab come back" "Later two" "$(j "s['spaces']['list'][s['spaces']['active']]['name']+' '+a['title']")"
 check "other tabs wait unloaded" True "$(j "all(t['sleeping'] for t in T if not t['active'])")"

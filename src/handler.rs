@@ -1,7 +1,7 @@
 //! One Objective-C object that receives every callback (window, web views,
 //! palette input, menu, KVO) and turns it into an `Event`.
 
-use crate::app::{self, Download, Event, Key, dispatch};
+use crate::app::{self, Download, Event, Key, dispatch, dispatch_to};
 use objc2::runtime::ProtocolObject;
 use crate::menu;
 use block2::DynBlock;
@@ -58,6 +58,11 @@ fn site_permission(mtm: MainThreadMarker, origin: &str, what: &[&str]) -> bool {
     allowed
 }
 
+/// The number of the window a notification is about.
+fn window_of(n: &NSNotification) -> Option<isize> {
+    n.object().and_then(|o| o.downcast::<NSWindow>().ok()).map(|w| w.windowNumber())
+}
+
 fn ptr(web: &WKWebView) -> usize {
     web as *const WKWebView as usize
 }
@@ -98,6 +103,12 @@ define_class!(
         #[unsafe(method(extMenu:))]
         fn ext_menu(&self, sender: &NSMenuItem) {
             dispatch(Event::ExtMenu(sender.tag()));
+        }
+
+        // File → New Window (tag 0) / New Private Window (tag 1).
+        #[unsafe(method(newWindow:))]
+        fn new_window(&self, sender: &NSMenuItem) {
+            dispatch(Event::NewWindow(sender.tag() == 1));
         }
 
         #[unsafe(method(makeDefault:))]
@@ -153,29 +164,40 @@ define_class!(
 
     unsafe impl NSWindowDelegate for Handler {
         #[unsafe(method(windowDidResize:))]
-        fn did_resize(&self, _n: &NSNotification) {
-            dispatch(Event::Layout);
+        fn did_resize(&self, n: &NSNotification) {
+            dispatch_to(window_of(n), Event::Layout);
+        }
+
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn did_become_key(&self, n: &NSNotification) {
+            dispatch_to(window_of(n), Event::Focused);
+        }
+
+        #[unsafe(method(windowWillClose:))]
+        fn will_close(&self, n: &NSNotification) {
+            dispatch_to(window_of(n), Event::WindowClosing);
         }
 
         #[unsafe(method(windowDidEnterFullScreen:))]
-        fn did_enter_fullscreen(&self, _n: &NSNotification) {
-            dispatch(Event::Layout);
+        fn did_enter_fullscreen(&self, n: &NSNotification) {
+            dispatch_to(window_of(n), Event::Layout);
         }
 
         #[unsafe(method(windowDidExitFullScreen:))]
-        fn did_exit_fullscreen(&self, _n: &NSNotification) {
-            dispatch(Event::Layout);
+        fn did_exit_fullscreen(&self, n: &NSNotification) {
+            dispatch_to(window_of(n), Event::Layout);
         }
     }
 
     unsafe impl NSControlTextEditingDelegate for Handler {
         #[unsafe(method(controlTextDidChange:))]
-        fn text_changed(&self, _n: &NSNotification) {
-            dispatch(Event::PaletteText);
+        fn text_changed(&self, n: &NSNotification) {
+            let window = n.object().and_then(|o| o.downcast::<NSView>().ok()).and_then(|v| v.window()).map(|w| w.windowNumber());
+            dispatch_to(window, Event::PaletteText);
         }
 
         #[unsafe(method(control:textView:doCommandBySelector:))]
-        fn do_command(&self, _control: &NSControl, _view: &NSTextView, selector: Sel) -> bool {
+        fn do_command(&self, control: &NSControl, _view: &NSTextView, selector: Sel) -> bool {
             let shift = NSApplication::sharedApplication(self.mtm())
                 .currentEvent()
                 .map(|e| e.modifierFlags().contains(NSEventModifierFlags::Shift))
@@ -193,7 +215,7 @@ define_class!(
             };
             let handled = key.is_some();
             if let Some(key) = key {
-                dispatch(Event::PaletteKey(key));
+                dispatch_to(control.window().map(|w| w.windowNumber()), Event::PaletteKey(key));
             }
             handled
         }
@@ -360,13 +382,13 @@ define_class!(
     unsafe impl WKWebExtensionControllerDelegate for Handler {
         #[unsafe(method_id(webExtensionController:openWindowsForExtensionContext:))]
         fn ext_windows(&self, _c: &WKWebExtensionController, _ctx: &WKWebExtensionContext) -> Retained<NSArray<ProtocolObject<dyn WKWebExtensionWindow>>> {
-            let windows: Vec<_> = crate::ext::window().iter().map(crate::ext::ExtWindow::proto).collect();
+            let windows: Vec<_> = crate::ext::windows().iter().map(crate::ext::ExtWindow::proto).collect();
             NSArray::from_retained_slice(&windows)
         }
 
         #[unsafe(method_id(webExtensionController:focusedWindowForExtensionContext:))]
         fn ext_focused(&self, _c: &WKWebExtensionController, _ctx: &WKWebExtensionContext) -> Option<Retained<ProtocolObject<dyn WKWebExtensionWindow>>> {
-            crate::ext::window().as_ref().map(crate::ext::ExtWindow::proto)
+            crate::ext::focused().as_ref().map(crate::ext::ExtWindow::proto)
         }
 
         // An extension asks for more permissions while running.
@@ -438,8 +460,8 @@ define_class!(
     unsafe impl WKUIDelegate for Handler {
         // target=_blank and window.open become tabs.
         #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
-        fn create_web_view(&self, _web: &WKWebView, config: &WKWebViewConfiguration, _action: &WKNavigationAction, _features: &WKWindowFeatures) -> Option<Retained<WKWebView>> {
-            app::popup_tab(config)
+        fn create_web_view(&self, web: &WKWebView, config: &WKWebViewConfiguration, _action: &WKNavigationAction, _features: &WKWindowFeatures) -> Option<Retained<WKWebView>> {
+            app::popup_tab(ptr(web), config)
         }
 
         #[unsafe(method(webViewDidClose:))]

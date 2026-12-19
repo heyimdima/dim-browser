@@ -9,6 +9,8 @@ with AppKit; pages are rendered by WebKit, the engine built into macOS.
 - **Tabs on top or in a sidebar** that docks, resizes, hides, and floats back at the left edge.
 - **Ad and tracker blocking** from EasyList and EasyPrivacy, compiled into WebKit's own blocker.
 - **Web extensions**, including ones installed for Safari, with a consent prompt.
+- **Windows and private windows**: each window has its own tabs and spaces; a private window keeps no history and forgets its site data.
+- **Site permissions**: camera, microphone and location are asked per site and listed in Settings.
 - **Terminal-style status line**: address, load time, blocked count, download progress.
 - **Downloads panel** from the button at the bottom right: speed, pause and resume, show in Finder.
 
@@ -29,6 +31,7 @@ open target/Dim.app
 | `⌘K` | command palette |
 | `⌘L` · `⌘T` | go to address · open in a new tab |
 | `⌘F` | find in page |
+| `⌘N` · `⇧⌘N` | new window · new private window |
 | `⌘W` · `⇧⌘T` | close tab · reopen closed tab |
 | `⌘1`–`⌘9` · `⌃Tab` | switch tabs (within the current space) |
 | `⌃⌘[` · `⌃⌘]` | previous · next space |
@@ -51,7 +54,9 @@ Everything lives in `~/Library/Application Support/Dim`:
 | File | Contents |
 |---|---|
 | `config.json` | settings; edit them in the Settings window (`⌘,`) or by hand |
-| `session.json`, `spaces.json` | open tabs, spaces, folders |
+| `session.json`, `spaces.json` | open tabs, spaces, folders (first window) |
+| `windows/<n>/` | the same for each further window |
+| `permissions.json` | per-site camera, microphone and location answers |
 | `history.json` | history |
 | `downloads.json` | finished and stopped downloads |
 | `icons/` | cached site icons |
@@ -105,10 +110,10 @@ with `generate_keys -x <file>`: without it, new updates cannot be signed.
 
 ## Known gaps
 
-- One window; no private windows.
-- Camera, microphone and location requests use WebKit's own prompts.
-- `⌥⌘I`, the blocked-request counter and right-click → Download Image use
-  WebKit calls that are not public API. Right-click → Inspect Element is the supported route.
+- Camera and microphone prompts are untested on a real device; location is tested.
+- Extension options pages, context-menu items and shortcuts are not supported.
+- `⌥⌘I`, the blocked-request counter, right-click → Download Image and the
+  location prompt use WebKit calls that are not public API.
 - macOS only.
 
 ## License

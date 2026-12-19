@@ -303,6 +303,12 @@ pub enum Event {
     /// One full-list chunk came back from WebKit (found or compiled).
     FullRule { id: String, list: Option<Retained<WKContentRuleList>>, rules: usize, fresh: bool },
     ToggleBlocker,
+    /// A browser window became the one the user is in.
+    Focused,
+    /// A browser window is closing.
+    WindowClosing,
+    /// File → New Window / New Private Window.
+    NewWindow(bool),
     /// A Settings control changed (its tag).
     Setting(isize),
     /// A site permission was remembered: refresh the Settings list.
@@ -403,9 +409,16 @@ struct PaletteUi {
     pointer: NSPoint,
 }
 
-pub struct App {
-    mtm: MainThreadMarker,
-    handler: Retained<Handler>,
+/// One browser window: its chrome and everything that belongs to it.
+pub struct Win {
+    /// The window's number, which events carry to say where they came from.
+    id: isize,
+    /// Where this window's tabs and spaces are saved (none for private).
+    dir: Option<std::path::PathBuf>,
+    /// A private window: nothing is saved and its site data is forgotten.
+    private: bool,
+    /// This window as extensions see it.
+    ext_win: Retained<ExtWindow>,
     window: Retained<NSWindow>,
     root: Retained<DimView>,
     title: Retained<NSTextField>,
@@ -420,11 +433,10 @@ pub struct App {
     side_rule: Retained<NSView>,
     folders: Vec<FolderDef>,
     folder_views: Vec<FolderView>,
-    next_folder: u32,
     folder_add: Retained<DimView>,
     folder_add_icon: Retained<NSImageView>,
     folder_rule: Retained<NSView>,
-    /// Sidebar rows from the last layout: (y, height, what is there).
+    /// Tab-strip rows from the last layout: (position, extent, what is there).
     rows: Vec<(f64, f64, RowTarget)>,
     drag_origin: Option<(f64, f64)>,
     dragging: bool,
@@ -454,6 +466,45 @@ pub struct App {
     peeking: bool,
     /// Which container the tab pills currently sit in.
     pills_vertical: Option<bool>,
+    /// One status-line button per extension, same order as `App::extensions`.
+    ext_buttons: Vec<(Retained<DimView>, Retained<NSImageView>)>,
+    /// The extensions button: opens the list of extensions and ways to add one.
+    ext_all: (Retained<DimView>, Retained<NSImageView>),
+    dl: DownloadsUi,
+    /// Holds the active web view. Not flipped: WebKit docks its inspector
+    /// at this view's bottom edge.
+    content: Retained<NSView>,
+    progress: Retained<NSView>,
+    status: Retained<DimView>,
+    back: (Retained<DimView>, Retained<NSImageView>),
+    forward: (Retained<DimView>, Retained<NSImageView>),
+    reload: (Retained<DimView>, Retained<NSImageView>),
+    address: Retained<DimView>,
+    address_text: Retained<NSTextField>,
+    info: Retained<NSTextField>,
+    hint: Retained<DimView>,
+    hint_text: Retained<NSTextField>,
+    palette: PaletteUi,
+    tabs: Vec<Tab>,
+    active: usize,
+    hover_tab: Option<u32>,
+    closed: Vec<String>,
+    notice: String,
+    notice_seq: u64,
+    title_h: f64,
+}
+
+/// Everything Dim knows. `w` is the window being worked on; the others
+/// wait in `others` and are swapped in when an event is for them.
+pub struct App {
+    mtm: MainThreadMarker,
+    handler: Retained<Handler>,
+    w: Win,
+    others: Vec<Win>,
+    /// The window the user is in (commands and links go there).
+    key: isize,
+    notice_counter: u64,
+    next_folder: u32,
     /// Version of a newer release, once Sparkle has found one.
     update: Option<String>,
     /// Sparkle, in release builds.
@@ -471,10 +522,6 @@ pub struct App {
     /// Safari extensions installed on this Mac (paths to .appex).
     safari_found: Vec<String>,
     ext_menu: Retained<NSMenu>,
-    /// One status-line button per extension, same order.
-    ext_buttons: Vec<(Retained<DimView>, Retained<NSImageView>)>,
-    /// The extensions button: opens the list of extensions and ways to add one.
-    ext_all: (Retained<DimView>, Retained<NSImageView>),
     /// The full filter lists; used instead of `rules` once present.
     full: Vec<Retained<WKContentRuleList>>,
     /// Chunks still on their way: (id, list), and how many we wait for.
@@ -483,37 +530,14 @@ pub struct App {
     full_building: bool,
     downloading: HashMap<usize, ActiveDownload>,
     stopped: Vec<StoppedDownload>,
-    dl: DownloadsUi,
     download_ticking: bool,
     /// Finished downloads (name, path), newest first.
     downloads: Vec<(String, String)>,
-    /// Holds the active web view. Not flipped: WebKit docks its inspector
-    /// at this view's bottom edge.
-    content: Retained<NSView>,
-    progress: Retained<NSView>,
-    status: Retained<DimView>,
-    back: (Retained<DimView>, Retained<NSImageView>),
-    forward: (Retained<DimView>, Retained<NSImageView>),
-    reload: (Retained<DimView>, Retained<NSImageView>),
-    address: Retained<DimView>,
-    address_text: Retained<NSTextField>,
-    info: Retained<NSTextField>,
-    hint: Retained<DimView>,
-    hint_text: Retained<NSTextField>,
-    palette: PaletteUi,
-    tabs: Vec<Tab>,
-    active: usize,
     next_id: u32,
-    hover_tab: Option<u32>,
-    closed: Vec<String>,
     icons: HashMap<String, Retained<NSImage>>,
     globe: Option<Retained<NSImage>>,
-    notice: String,
-    notice_seq: u64,
-    title_h: f64,
     data_dir: std::path::PathBuf,
     history: History,
-    #[allow(dead_code)]
     config: Config,
     user_agent_suffix: String,
     ephemeral: bool,
@@ -540,13 +564,19 @@ fn host_of(url: &str) -> String {
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
-    static QUEUE: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
+    static QUEUE: RefCell<VecDeque<(Option<isize>, Event)>> = const { RefCell::new(VecDeque::new()) };
     static DRAINING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Queue an event; handle it now unless we are already inside a handler.
 pub fn dispatch(ev: Event) {
-    QUEUE.with(|q| q.borrow_mut().push_back(ev));
+    dispatch_to(None, ev);
+}
+
+/// Queue an event that happened in the window with this number (`None`:
+/// wherever the user is, or the window the event's tab belongs to).
+pub fn dispatch_to(window: Option<isize>, ev: Event) {
+    QUEUE.with(|q| q.borrow_mut().push_back((window, ev)));
     if DRAINING.get() {
         return;
     }
@@ -555,10 +585,10 @@ pub fn dispatch(ev: Event) {
 
 fn drain() {
     DRAINING.set(true);
-    while let Some(ev) = QUEUE.with(|q| q.borrow_mut().pop_front()) {
+    while let Some((window, ev)) = QUEUE.with(|q| q.borrow_mut().pop_front()) {
         APP.with(|a| {
             if let Some(app) = a.borrow_mut().as_mut() {
-                app.handle(ev);
+                app.route(window, ev);
             }
         });
     }
@@ -614,29 +644,10 @@ fn safari_version() -> String {
         .unwrap_or_else(|| "18.0".into())
 }
 
-pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
-    let debug = std::env::var_os("DIM_DEBUG").is_some();
-    let mark = |what: &str| {
-        if debug {
-            eprintln!("dim: {:>4} ms  {what}", t0.elapsed().as_millis());
-        }
-    };
-    mark("start");
-    let data_dir = store::data_dir();
-    let _ = std::fs::create_dir_all(&data_dir);
-    perms::load(&data_dir);
-    let mut config = Config::load(&data_dir);
-    // 220 was the old default width; this build's default is wider.
-    if config.sidebar_width == 220 {
-        config.sidebar_width = SIDEBAR_W;
-    }
-    omnibox::set_search_url(&config.search_url);
-    let session = Session::load(&data_dir);
-    let handler = Handler::new(mtm);
-    app.setDelegate(Some(ProtocolObject::from_ref(&*handler)));
-    let ext_menu = menu::install(mtm, app, &handler);
-
-    let frame = match session.bounds {
+/// Build one browser window and its chrome (no tabs yet).
+fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, bounds: Option<[i32; 4]>, dir: Option<std::path::PathBuf>, private: bool) -> Win {
+    let handler = handler_ref.clone();
+    let frame = match bounds {
         Some([x, y, w, h]) if w >= 480 && h >= 320 => rect(x as f64, y as f64, w as f64, h as f64),
         _ => rect(160.0, 140.0, 1280.0, 820.0),
     };
@@ -664,7 +675,6 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     // The height macOS reserves for the traffic lights.
     let title_h = (window.frame().size.height - window.contentLayoutRect().size.height).max(28.0);
 
-    mark("window created");
     let root = DimView::new(mtm, Role::None, 0);
     window.setContentView(Some(&root));
 
@@ -786,17 +796,17 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     hint.addSubview(&hint_text);
     status.addSubview(&hint);
 
-    mark("chrome built");
     let palette = build_palette(mtm, &root, &handler);
     let dl = build_downloads(mtm, &status);
     let ext_all = icon_button(mtm, Role::Extensions, "puzzlepiece.extension", 12.0, &rgb(MUTED, 1.0));
     ext_all.0.setToolTip(Some(ns_string!("Extensions")));
     status.addSubview(&ext_all.0);
-    mark("palette built");
 
-    let mut app_state = App {
-        mtm,
-        handler,
+    Win {
+        id: window.windowNumber(),
+        dir,
+        private,
+        ext_win: ExtWindow::new(mtm, &window, private),
         window,
         root,
         title,
@@ -808,55 +818,17 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         side_new_icon,
         side_new_text,
         side_rule,
-        folders: Vec::new(),
-        folder_views: Vec::new(),
-        next_folder: 1,
         folder_add,
         folder_add_icon,
         folder_rule,
-        rows: Vec::new(),
-        drag_origin: None,
-        dragging: false,
-        drag_ghost: None,
-        drag_grab: (0.0, 0.0),
-        spaces: Vec::new(),
-        space: 0,
-        space_last: HashMap::new(),
         spacebar,
-        space_chips: Vec::new(),
         space_add,
         space_add_icon,
-        spaces_hover: false,
-        swipe: 0.0,
-        swiped: false,
-        last_wheel: Instant::now(),
         side_edge,
         side_peek,
         side_resize,
-        resizing: false,
-        peeking: false,
-        pills_vertical: None,
-        update: None,
-        updater: None,
-        settings: None,
-        rules: None,
-        ext_controller: unsafe { WKWebExtensionController::new(mtm) },
-        extensions: Vec::new(),
-        ext_paths: Vec::new(),
-        ext_items: Vec::new(),
-        safari_found: Vec::new(),
-        ext_menu,
-        ext_buttons: Vec::new(),
         ext_all,
-        full: Vec::new(),
-        full_pending: Vec::new(),
-        full_expected: 0,
-        full_building: false,
-        downloading: HashMap::new(),
-        stopped: Vec::new(),
         dl,
-        download_ticking: false,
-        downloads: Vec::new(),
         content,
         progress,
         status,
@@ -869,16 +841,88 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         hint,
         hint_text,
         palette,
+        title_h,
+        folders: Vec::new(),
+        folder_views: Vec::new(),
+        rows: Vec::new(),
+        drag_origin: None,
+        dragging: false,
+        drag_ghost: None,
+        drag_grab: (0.0, 0.0),
+        spaces: Vec::new(),
+        space: 0,
+        space_last: HashMap::new(),
+        space_chips: Vec::new(),
+        spaces_hover: false,
+        swipe: 0.0,
+        swiped: false,
+        last_wheel: Instant::now(),
+        resizing: false,
+        peeking: false,
+        pills_vertical: None,
+        ext_buttons: Vec::new(),
         tabs: Vec::new(),
         active: 0,
-        next_id: 1,
         hover_tab: None,
         closed: Vec::new(),
-        icons: HashMap::new(),
-        globe: symbol_image("globe", 12.0),
         notice: String::new(),
         notice_seq: 0,
-        title_h,
+    }
+}
+
+pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
+    let debug = std::env::var_os("DIM_DEBUG").is_some();
+    let mark = |what: &str| {
+        if debug {
+            eprintln!("dim: {:>4} ms  {what}", t0.elapsed().as_millis());
+        }
+    };
+    mark("start");
+    let data_dir = store::data_dir();
+    let _ = std::fs::create_dir_all(&data_dir);
+    perms::load(&data_dir);
+    let mut config = Config::load(&data_dir);
+    // 220 was the old default width; this build's default is wider.
+    if config.sidebar_width == 220 {
+        config.sidebar_width = SIDEBAR_W;
+    }
+    omnibox::set_search_url(&config.search_url);
+    let session = Session::load(&data_dir);
+    let handler = Handler::new(mtm);
+    app.setDelegate(Some(ProtocolObject::from_ref(&*handler)));
+    let ext_menu = menu::install(mtm, app, &handler);
+
+    let first = build_win(mtm, &handler, session.bounds, Some(data_dir.clone()), false);
+    mark("window created");
+    let mut app_state = App {
+        mtm,
+        handler,
+        key: first.id,
+        w: first,
+        others: Vec::new(),
+        notice_counter: 0,
+        next_folder: 1,
+        update: None,
+        updater: None,
+        settings: None,
+        rules: None,
+        ext_controller: unsafe { WKWebExtensionController::new(mtm) },
+        extensions: Vec::new(),
+        ext_paths: Vec::new(),
+        ext_items: Vec::new(),
+        safari_found: Vec::new(),
+        ext_menu,
+        full: Vec::new(),
+        full_pending: Vec::new(),
+        full_expected: 0,
+        full_building: false,
+        downloading: HashMap::new(),
+        stopped: Vec::new(),
+        download_ticking: false,
+        downloads: Vec::new(),
+        next_id: 1,
+        icons: HashMap::new(),
+        globe: symbol_image("globe", 12.0),
         history: History::load(&data_dir),
         config,
         user_agent_suffix: format!("Version/{} Safari/605.1.15", safari_version()),
@@ -887,14 +931,9 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         data_dir,
     };
 
-    // Extensions see one window; tell WebKit about it before any tab exists.
-    let ext_window = ExtWindow::new(mtm, &app_state.window, app_state.ephemeral);
-    ext::set_window(&ext_window);
-    unsafe {
-        app_state.ext_controller.setDelegate(Some(ProtocolObject::from_ref(&*app_state.handler)));
-        app_state.ext_controller.didOpenWindow(&ExtWindow::proto(&ext_window));
-        app_state.ext_controller.didFocusWindow(Some(&ExtWindow::proto(&ext_window)));
-    }
+    // Tell WebKit's extension machinery about the window before any tab exists.
+    unsafe { app_state.ext_controller.setDelegate(Some(ProtocolObject::from_ref(&*app_state.handler))) };
+    app_state.announce_window();
     {
         // Current format, or the plain list earlier builds wrote.
         let bytes = std::fs::read(app_state.data_dir.join("downloads.json")).unwrap_or_default();
@@ -917,7 +956,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     // Show the window first: creating the first web view is the slowest
     // part of launch, and the chrome does not need to wait for it.
     app_state.layout();
-    app_state.window.makeKeyAndOrderFront(None);
+    app_state.w.window.makeKeyAndOrderFront(None);
     if std::env::var_os("DIM_TEST").is_none() {
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
@@ -940,47 +979,15 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         }
         cli.push(arg);
     }
-    let saved: SpacesFile = std::fs::read(app_state.data_dir.join("spaces.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    app_state.spaces = saved.spaces.clone();
-    if app_state.spaces.is_empty() {
-        app_state.spaces.push(SpaceDef { name: "Home".into(), color: SPACE_COLORS[0].1 });
-    }
-    app_state.space = saved.active.min(app_state.spaces.len() - 1);
-    app_state.rebuild_space_chips();
-    for (i, url) in session.urls.iter().enumerate() {
-        let title = session.titles.get(i).cloned().unwrap_or_default();
-        let t = app_state.add_tab(None, Some((url.clone(), title)), true);
-        app_state.tabs[t].space = saved.tab_spaces.get(i).copied().unwrap_or(0).min(app_state.spaces.len() - 1);
-        let folder = saved.tab_folders.get(i).copied().flatten().filter(|f| saved.folders.iter().any(|d| d.id == *f));
-        app_state.tabs[t].folder = folder;
-        app_state.tabs[t].home = folder.and(saved.tab_homes.get(i).cloned().flatten());
-        if let Some(icon) = saved.tab_icons.get(i).filter(|u| !u.is_empty()) {
-            app_state.tabs[t].icon_url = icon.clone();
-            app_state.load_saved_icon(icon);
-        }
-    }
-    app_state.prune_icons();
-    app_state.folders = saved.folders.clone();
-    app_state.next_folder = app_state.folders.iter().map(|f| f.id).max().unwrap_or(0) + 1;
-    app_state.rebuild_folder_views();
-    for arg in &cli {
-        let url = omnibox::classify(arg).to_url();
-        app_state.add_tab(Some(&url), None, false);
-    }
-    if app_state.tabs.is_empty() {
-        app_state.add_tab(None, None, false);
-        app_state.show_start_page();
-    } else if cli.is_empty() {
-        let i = session.active.min(app_state.tabs.len() - 1);
-        let want = app_state.space;
-        app_state.activate(i);
-        // The saved space wins if the saved tab was in another one.
-        if app_state.space != want {
-            app_state.switch_space(want);
-        }
-    }
-    app_state.layout();
+    app_state.restore_session(&cli);
     mark("tabs created");
+    // Any other windows that were open last time.
+    let mut saved: Vec<std::path::PathBuf> = std::fs::read_dir(app_state.data_dir.join("windows")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.join("session.json").is_file()).collect();
+    saved.sort();
+    for dir in saved {
+        app_state.open_window(Some(dir), false);
+    }
+    app_state.focus(app_state.key);
     // The top bar drags the window, so AppKit never hands its clicks to
     // our view; watch for a double-click there ourselves.
     let monitor = RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
@@ -988,7 +995,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         if ev.clickCount() == 2 {
             let hit = ev.window(MainThreadMarker::new().unwrap()).and_then(|w| w.contentView()).and_then(|c| unsafe { c.superview() }).and_then(|top| top.hitTest(ev.locationInWindow()));
             if hit.as_ref().and_then(|v| v.downcast_ref::<DimView>()).map(|d| d.role() == Role::SpaceBar).unwrap_or(false) {
-                dispatch(Event::TitleDoubleClick);
+                dispatch_to(Some(ev.windowNumber()), Event::TitleDoubleClick);
             }
         }
         event.as_ptr()
@@ -1006,7 +1013,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         if !began && dx.abs() < dy.abs() {
             return event.as_ptr();
         }
-        dispatch(Event::Scroll { dx, began, gesture: !ev.phase().is_empty(), momentum: !ev.momentumPhase().is_empty() });
+        dispatch_to(Some(ev.windowNumber()), Event::Scroll { dx, began, gesture: !ev.phase().is_empty(), momentum: !ev.momentumPhase().is_empty() });
         // Keep the very first event flowing (it carries no movement); the
         // sideways ones stop here.
         if dx.abs() > 0.0 && dx.abs() >= dy.abs() { std::ptr::null_mut() } else { event.as_ptr() }
@@ -1166,12 +1173,14 @@ fn build_palette(mtm: MainThreadMarker, root: &DimView, handler: &Handler) -> Pa
 }
 
 /// A page opened by `window.open` / target=_blank must use WebKit's config.
-pub fn popup_tab(config: &WKWebViewConfiguration) -> Option<Retained<WKWebView>> {
+pub fn popup_tab(opener: usize, config: &WKWebViewConfiguration) -> Option<Retained<WKWebView>> {
     with_app(|app| {
+        // The new tab belongs to the window of the page that opened it.
+        app.locate(|t| Retained::as_ptr(&t.web) as usize == opener);
         let i = app.insert_tab(Some(config));
         app.activate(i);
         app.layout();
-        app.tabs[i].web.clone()
+        app.w.tabs[i].web.clone()
     })
 }
 
@@ -1186,13 +1195,13 @@ pub fn extension_tab(url: Option<String>, active: bool, config: Option<Retained<
             app.activate(i);
         }
         app.layout();
-        ExtTab::proto(&app.tabs[i].ext)
+        ExtTab::proto(&app.w.tabs[i].ext)
     })
 }
 
 pub fn shutdown() {
     with_app(|app| {
-        app.save_session();
+        app.each_win(|a| a.save_session());
         app.history.save();
     });
     control::remove_socket();
@@ -1205,7 +1214,7 @@ impl App {
         let config = unsafe { WKWebViewConfiguration::new(self.mtm) };
         unsafe {
             config.setApplicationNameForUserAgent(Some(&ns(&self.user_agent_suffix)));
-            if self.ephemeral {
+            if self.ephemeral || self.w.private {
                 config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(self.mtm));
             }
             config.setWebExtensionController(Some(&self.ext_controller));
@@ -1234,7 +1243,7 @@ impl App {
                 &own
             }
         };
-        let web = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), self.content.bounds(), config) };
+        let web = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), self.w.content.bounds(), config) };
         unsafe {
             web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*self.handler)));
             web.setUIDelegate(Some(ProtocolObject::from_ref(&*self.handler)));
@@ -1271,13 +1280,13 @@ impl App {
         pill.addSubview(&hint);
         pill.addSubview(&close);
         if self.config.vertical_tabs {
-            self.strip.addSubview(&pill);
+            self.w.strip.addSubview(&pill);
         } else {
-            self.tabbar.addSubview(&pill);
+            self.w.tabbar.addSubview(&pill);
         }
 
         let ext_tab = ExtTab::new(mtm, id, &web);
-        self.tabs.push(Tab {
+        self.w.tabs.push(Tab {
             id,
             ext: ext_tab.clone(),
             web,
@@ -1293,7 +1302,7 @@ impl App {
             cert_host: None,
             zoom: 1.0,
             blocked: 0,
-            space: self.space,
+            space: self.w.space,
             folder: None,
             home: None,
             home_title: None,
@@ -1301,29 +1310,29 @@ impl App {
         });
         self.sync_ext();
         unsafe { self.ext_controller.didOpenTab(&ExtTab::proto(&ext_tab)) };
-        self.tabs.len() - 1
+        self.w.tabs.len() - 1
     }
 
     /// Open a tab. `restored` tabs keep their URL unloaded until shown.
     fn add_tab(&mut self, url: Option<&str>, restored: Option<(String, String)>, background: bool) -> usize {
         let i = self.insert_tab(None);
         if let Some((url, title)) = restored {
-            self.tabs[i].title = title;
-            self.tabs[i].url = url.clone();
-            self.tabs[i].pending = Some(url);
+            self.w.tabs[i].title = title;
+            self.w.tabs[i].url = url.clone();
+            self.w.tabs[i].pending = Some(url);
             // Stays unloaded until the user (or session restore) shows it.
             return i;
         } else if let Some(url) = url {
             self.load(i, url);
         }
-        if !background || self.tabs.len() == 1 {
+        if !background || self.w.tabs.len() == 1 {
             self.activate(i);
         }
         i
     }
 
     fn load(&mut self, i: usize, url: &str) {
-        let Some(tab) = self.tabs.get_mut(i) else { return };
+        let Some(tab) = self.w.tabs.get_mut(i) else { return };
         tab.pending = None;
         tab.failed = None;
         tab.cert_host = None;
@@ -1334,37 +1343,37 @@ impl App {
     }
 
     fn activate(&mut self, i: usize) {
-        if i >= self.tabs.len() {
+        if i >= self.w.tabs.len() {
             return;
         }
-        if let Some(old) = self.tabs.get(self.active) {
-            if self.active != i {
+        if let Some(old) = self.w.tabs.get(self.w.active) {
+            if self.w.active != i {
                 old.web.removeFromSuperview();
             }
         }
-        let previous = self.tabs.get(self.active).filter(|_| self.active != i).map(|t| ExtTab::proto(&t.ext));
-        self.active = i;
-        self.space = self.tabs[i].space;
-        self.space_last.insert(self.space, self.tabs[i].id);
+        let previous = self.w.tabs.get(self.w.active).filter(|_| self.w.active != i).map(|t| ExtTab::proto(&t.ext));
+        self.w.active = i;
+        self.w.space = self.w.tabs[i].space;
+        self.w.space_last.insert(self.w.space, self.w.tabs[i].id);
         self.sync_ext();
-        unsafe { self.ext_controller.didActivateTab_previousActiveTab(&ExtTab::proto(&self.tabs[i].ext), previous.as_deref()) };
-        if let Some(url) = self.tabs[i].pending.take() {
+        unsafe { self.ext_controller.didActivateTab_previousActiveTab(&ExtTab::proto(&self.w.tabs[i].ext), previous.as_deref()) };
+        if let Some(url) = self.w.tabs[i].pending.take() {
             self.load(i, &url);
         }
-        let web = self.tabs[i].web.clone();
-        web.setFrame(self.content.bounds());
+        let web = self.w.tabs[i].web.clone();
+        web.setFrame(self.w.content.bounds());
         if unsafe { web.superview() }.is_none() {
-            self.content.addSubview(&web);
+            self.w.content.addSubview(&web);
         }
-        if !self.palette.open {
-            self.window.makeFirstResponder(Some(&web));
+        if !self.w.palette.open {
+            self.w.window.makeFirstResponder(Some(&web));
         }
         self.refresh();
     }
 
     /// Close a tab. One kept in a folder goes to sleep instead and stays.
     fn close_tab(&mut self, i: usize) {
-        if self.tabs.get(i).map(|t| t.folder.is_some()).unwrap_or(false) {
+        if self.w.tabs.get(i).map(|t| t.folder.is_some()).unwrap_or(false) {
             self.sleep_tab(i);
         } else {
             self.remove_tab(i);
@@ -1373,7 +1382,7 @@ impl App {
 
     /// Unload a folder tab back to its kept address.
     fn sleep_tab(&mut self, i: usize) {
-        let Some(tab) = self.tabs.get_mut(i) else { return };
+        let Some(tab) = self.w.tabs.get_mut(i) else { return };
         if tab.pending.is_none() {
             let home = tab.home.clone().unwrap_or_else(|| tab.url.clone());
             tab.pending = Some(home.clone());
@@ -1390,10 +1399,10 @@ impl App {
             }
             tab.web.removeFromSuperview();
         }
-        if i == self.active {
-            let space = self.tabs[i].space;
+        if i == self.w.active {
+            let space = self.w.tabs[i].space;
             let awake = |t: &Tab| t.space == space && t.pending.is_none();
-            let next = (i + 1..self.tabs.len()).chain(0..i).find(|&t| awake(&self.tabs[t]));
+            let next = (i + 1..self.w.tabs.len()).chain(0..i).find(|&t| awake(&self.w.tabs[t]));
             match next {
                 Some(t) => self.activate(t),
                 None => {
@@ -1408,12 +1417,12 @@ impl App {
     }
 
     fn remove_tab(&mut self, i: usize) {
-        if i >= self.tabs.len() {
+        if i >= self.w.tabs.len() {
             return;
         }
-        let tab = self.tabs.remove(i);
+        let tab = self.w.tabs.remove(i);
         if !tab.url.is_empty() && !tab.url.starts_with("about:") {
-            self.closed.push(tab.url.clone());
+            self.w.closed.push(tab.url.clone());
         }
         unsafe {
             for key in ["title", "URL", "estimatedProgress", "loading"] {
@@ -1425,29 +1434,29 @@ impl App {
         tab.web.removeFromSuperview();
         tab.view.pill.removeFromSuperview();
         self.sync_ext();
-        unsafe { self.ext_controller.didCloseTab_windowIsClosing(&ExtTab::proto(&tab.ext), self.tabs.is_empty()) };
-        if self.hover_tab == Some(tab.id) {
-            self.hover_tab = None;
+        unsafe { self.ext_controller.didCloseTab_windowIsClosing(&ExtTab::proto(&tab.ext), self.w.tabs.is_empty()) };
+        if self.w.hover_tab == Some(tab.id) {
+            self.w.hover_tab = None;
         }
-        if self.tabs.is_empty() {
+        if self.w.tabs.is_empty() {
             self.save_session();
-            self.window.close();
+            self.w.window.close();
             return;
         }
-        let was_active = i == self.active;
-        let current = if i < self.active { self.active - 1 } else { self.active.min(self.tabs.len() - 1) };
+        let was_active = i == self.w.active;
+        let current = if i < self.w.active { self.w.active - 1 } else { self.w.active.min(self.w.tabs.len() - 1) };
         // The old active view is gone or unchanged; force a clean activate.
-        self.active = usize::MAX;
+        self.w.active = usize::MAX;
         if !was_active {
             self.activate(current);
         } else {
             // Stay in this space: the neighbour to the right, else the left.
-            let here: Vec<usize> = (0..self.tabs.len()).filter(|&t| self.tabs[t].space == tab.space).collect();
+            let here: Vec<usize> = (0..self.w.tabs.len()).filter(|&t| self.w.tabs[t].space == tab.space).collect();
             match here.iter().copied().find(|&t| t >= i).or(here.last().copied()) {
                 Some(next) => self.activate(next),
                 None => {
                     // Last tab of the space: leave a fresh one in its place.
-                    self.space = tab.space;
+                    self.w.space = tab.space;
                     let t = self.insert_tab(None);
                     self.activate(t);
                     self.show_start_page();
@@ -1459,21 +1468,19 @@ impl App {
 
     /// Keep the extension-facing window in step with the tab list.
     fn sync_ext(&self) {
-        if let Some(w) = ext::window() {
-            w.sync(self.tabs.iter().map(|t| t.ext.clone()).collect(), self.active.min(self.tabs.len().saturating_sub(1)));
-        }
+        self.w.ext_win.sync(self.w.tabs.iter().map(|t| t.ext.clone()).collect(), self.w.active.min(self.w.tabs.len().saturating_sub(1)));
     }
 
     fn index_of(&self, id: u32) -> Option<usize> {
-        self.tabs.iter().position(|t| t.id == id)
+        self.w.tabs.iter().position(|t| t.id == id)
     }
 
     fn index_of_web(&self, ptr: usize) -> Option<usize> {
-        self.tabs.iter().position(|t| Retained::as_ptr(&t.web) as usize == ptr)
+        self.w.tabs.iter().position(|t| Retained::as_ptr(&t.web) as usize == ptr)
     }
 
     fn show_start_page(&mut self) {
-        let Some(tab) = self.tabs.get(self.active) else { return };
+        let Some(tab) = self.w.tabs.get(self.w.active) else { return };
         let html = "<!doctype html><meta name=color-scheme content=dark><title>New Tab</title>\
             <style>html,body{height:100%;margin:0;background:#0d0f12;color:#5b6474;font:13px -apple-system,sans-serif}\
             body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}\
@@ -1484,19 +1491,226 @@ impl App {
 
     // ---- events ---------------------------------------------------------
 
+    // ---- windows ---------------------------------------------------------
+
+    /// Fill the current window from its saved session (or a start page).
+    /// Only the active tab loads now; `cli` are addresses to open as well.
+    fn restore_session(&mut self, cli: &[String]) {
+        let dir = self.w.dir.clone();
+        let session = dir.as_ref().map(|d| Session::load(d)).unwrap_or_default();
+        let saved: SpacesFile = dir.as_ref().and_then(|d| std::fs::read(d.join("spaces.json")).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        self.w.spaces = saved.spaces.clone();
+        if self.w.spaces.is_empty() {
+            self.w.spaces.push(SpaceDef { name: "Home".into(), color: SPACE_COLORS[0].1 });
+        }
+        self.w.space = saved.active.min(self.w.spaces.len() - 1);
+        self.rebuild_space_chips();
+        for (i, url) in session.urls.iter().enumerate() {
+            let title = session.titles.get(i).cloned().unwrap_or_default();
+            let t = self.add_tab(None, Some((url.clone(), title)), true);
+            self.w.tabs[t].space = saved.tab_spaces.get(i).copied().unwrap_or(0).min(self.w.spaces.len() - 1);
+            let folder = saved.tab_folders.get(i).copied().flatten().filter(|f| saved.folders.iter().any(|d| d.id == *f));
+            self.w.tabs[t].folder = folder;
+            self.w.tabs[t].home = folder.and(saved.tab_homes.get(i).cloned().flatten());
+            if let Some(icon) = saved.tab_icons.get(i).filter(|u| !u.is_empty()) {
+                self.w.tabs[t].icon_url = icon.clone();
+                self.load_saved_icon(icon);
+            }
+        }
+        self.prune_icons();
+        self.w.folders = saved.folders.clone();
+        self.next_folder = self.next_folder.max(self.w.folders.iter().map(|f| f.id).max().unwrap_or(0) + 1);
+        self.rebuild_folder_views();
+        for arg in cli {
+            let url = omnibox::classify(arg).to_url();
+            self.add_tab(Some(&url), None, false);
+        }
+        if self.w.tabs.is_empty() {
+            self.add_tab(None, None, false);
+            self.show_start_page();
+        } else if cli.is_empty() {
+            let i = session.active.min(self.w.tabs.len() - 1);
+            let want = self.w.space;
+            self.activate(i);
+            // The saved space wins if the saved tab was in another one.
+            if self.w.space != want {
+                self.switch_space(want);
+            }
+        }
+        self.layout();
+    }
+
+
+    /// Make the window with this number the current one. False if it is
+    /// not one of ours (a popover or the Settings window, say).
+    fn focus(&mut self, id: isize) -> bool {
+        if self.w.id == id {
+            return true;
+        }
+        match self.others.iter().position(|w| w.id == id) {
+            Some(i) => {
+                std::mem::swap(&mut self.w, &mut self.others[i]);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Run `f` with each window in turn as the current one.
+    fn each_win(&mut self, mut f: impl FnMut(&mut App)) {
+        f(self);
+        for i in 0..self.others.len() {
+            std::mem::swap(&mut self.w, &mut self.others[i]);
+            f(self);
+            std::mem::swap(&mut self.w, &mut self.others[i]);
+        }
+    }
+
+    /// Switch to the window that holds a tab matching `found`.
+    fn locate(&mut self, found: impl Fn(&Tab) -> bool) -> bool {
+        if self.w.tabs.iter().any(&found) {
+            return true;
+        }
+        match self.others.iter().position(|w| w.tabs.iter().any(&found)) {
+            Some(i) => {
+                std::mem::swap(&mut self.w, &mut self.others[i]);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Send an event to the window it belongs to, then handle it.
+    fn route(&mut self, window: Option<isize>, ev: Event) {
+        let web = |ptr: usize| move |t: &Tab| Retained::as_ptr(&t.web) as usize == ptr;
+        let tab = |id: u32| move |t: &Tab| t.id == id;
+        let placed = match &ev {
+            Event::Finished(p) | Event::Crashed(p) | Event::Closed(p) | Event::Blocked(p) | Event::CertProceed(p) => self.locate(web(*p)),
+            Event::Failed(p, ..) => self.locate(web(*p)),
+            Event::Web(id) | Event::IconUrl(id, _) | Event::ExtActivate(id) | Event::ExtClose(id) => self.locate(tab(*id)),
+            Event::TabDrag { id, .. } => self.locate(tab(*id)),
+            Event::ClearNotice(seq) => {
+                let seq = *seq;
+                if self.w.notice_seq != seq {
+                    if let Some(i) = self.others.iter().position(|w| w.notice_seq == seq) {
+                        std::mem::swap(&mut self.w, &mut self.others[i]);
+                    }
+                }
+                true
+            }
+            _ => window.map(|n| self.focus(n)).unwrap_or(false),
+        };
+        if !placed {
+            // Not tied to a window of ours: it goes where the user is.
+            let key = self.key;
+            self.focus(key);
+        }
+        self.handle(ev);
+    }
+
+    /// Tell extensions about the current window.
+    fn announce_window(&mut self) {
+        ext::add_window(&self.w.ext_win);
+        unsafe {
+            self.ext_controller.didOpenWindow(&ExtWindow::proto(&self.w.ext_win));
+            self.ext_controller.didFocusWindow(Some(&ExtWindow::proto(&self.w.ext_win)));
+        }
+    }
+
+    /// Open another window and make it current. `dir` restores a saved one;
+    /// otherwise it starts with a fresh tab.
+    fn open_window(&mut self, dir: Option<std::path::PathBuf>, private: bool) {
+        let restoring = dir.is_some();
+        // A new ordinary window gets the first free slot under windows/.
+        let dir = match (dir, private) {
+            (Some(d), _) => Some(d),
+            (None, true) => None,
+            (None, false) => {
+                let base = self.data_dir.join("windows");
+                let used: Vec<std::path::PathBuf> = std::iter::once(&self.w).chain(self.others.iter()).filter_map(|w| w.dir.clone()).collect();
+                (1..).map(|n| base.join(n.to_string())).find(|d| !used.contains(d))
+            }
+        };
+        if let (Some(d), false) = (&dir, restoring) {
+            // A fresh window must not inherit an old window's leftovers.
+            let _ = std::fs::remove_dir_all(d);
+            let _ = std::fs::create_dir_all(d);
+        }
+        // Offset from the window the user is in, so both stay visible.
+        let f = self.w.window.frame();
+        let bounds = if restoring { None } else { Some([f.origin.x as i32 + 28, f.origin.y as i32 - 28, f.size.width as i32, f.size.height as i32]) };
+        let bounds = bounds.or_else(|| dir.as_ref().and_then(|d| Session::load(d).bounds));
+        let win = build_win(self.mtm, &self.handler, bounds, dir, private);
+        let old = std::mem::replace(&mut self.w, win);
+        self.others.push(old);
+        self.announce_window();
+        for i in 0..self.extensions.len() {
+            self.add_ext_button(i);
+        }
+        self.restore_session(&[]);
+        self.w.window.makeKeyAndOrderFront(None);
+        if !restoring {
+            self.key = self.w.id;
+        }
+    }
+
+    /// The current window is closing: let go of its tabs and forget it.
+    fn window_closing(&mut self) {
+        if self.others.is_empty() {
+            // The last window: Dim is quitting, and `shutdown` saves it.
+            return;
+        }
+        while !self.w.tabs.is_empty() {
+            let tab = self.w.tabs.remove(0);
+            unsafe {
+                for key in ["title", "URL", "estimatedProgress", "loading"] {
+                    tab.web.removeObserver_forKeyPath(&self.handler, &ns(key));
+                }
+                tab.web.setNavigationDelegate(None);
+                tab.web.setUIDelegate(None);
+                self.ext_controller.didCloseTab_windowIsClosing(&ExtTab::proto(&tab.ext), true);
+            }
+            tab.web.removeFromSuperview();
+        }
+        unsafe { self.ext_controller.didCloseWindow(&ExtWindow::proto(&self.w.ext_win)) };
+        ext::remove_window(&self.w.ext_win);
+        // A window closed on purpose does not come back at the next launch.
+        if let Some(dir) = &self.w.dir {
+            if *dir == self.data_dir {
+                let _ = std::fs::remove_file(dir.join("session.json"));
+                let _ = std::fs::remove_file(dir.join("spaces.json"));
+            } else {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+        if let Some(next) = self.others.pop() {
+            self.w = next;
+            self.key = self.w.id;
+        }
+    }
+
     pub fn handle(&mut self, ev: Event) {
         match ev {
+            Event::Focused => {
+                self.key = self.w.id;
+                ext::set_focused(&self.w.ext_win);
+                unsafe { self.ext_controller.didFocusWindow(Some(&ExtWindow::proto(&self.w.ext_win))) };
+            }
+            Event::WindowClosing => self.window_closing(),
+            Event::NewWindow(private) => self.open_window(None, private),
             Event::Click(role, arg) => self.click(role, arg),
             Event::Drag(x, done) => {
-                let w = self.root.bounds().size.width;
-                self.resizing = !done;
+                let w = self.w.root.bounds().size.width;
+                self.w.resizing = !done;
                 self.config.sidebar_width = x.clamp(160.0, 520.0f64.min(w * 0.6)) as i32;
                 if done {
                     self.config.save(&self.data_dir);
                     // A floating sidebar closes if the drag ended outside it.
-                    if self.peeking && x > self.config.sidebar_width as f64 + 4.0 {
-                        self.peeking = false;
+                    if self.w.peeking && x > self.config.sidebar_width as f64 + 4.0 {
+                        self.w.peeking = false;
                     }
+                    // The width is shared: other windows follow on release.
+                    self.each_win(|a| a.layout());
                 }
                 self.layout();
             }
@@ -1525,7 +1739,7 @@ impl App {
             Event::ExtPopup(action, ctx) => {
                 let index = self.extensions.iter().position(|e| Retained::as_ptr(&e.1) == Retained::as_ptr(&ctx));
                 if let (Some(i), Some(popover)) = (index, unsafe { action.popupPopover() }) {
-                    let button = &self.ext_buttons[i].0;
+                    let button = &self.w.ext_buttons[i].0;
                     if let (true, Some(web)) = (self.test, unsafe { action.popupWebView() }) {
                         unsafe {
                             if web.respondsToSelector(sel!(_setWindowOcclusionDetectionEnabled:)) {
@@ -1543,8 +1757,8 @@ impl App {
             }
             Event::Blocked(ptr) => {
                 if let Some(i) = self.index_of_web(ptr) {
-                    self.tabs[i].blocked += 1;
-                    if i == self.active {
+                    self.w.tabs[i].blocked += 1;
+                    if i == self.w.active {
                         self.refresh_status();
                     }
                 }
@@ -1552,7 +1766,7 @@ impl App {
             Event::CertProceed(ptr) => {
                 // Only honoured from Dim's own certificate error page.
                 if let Some(i) = self.index_of_web(ptr) {
-                    if let (Some(url), Some(host)) = (self.tabs[i].failed.clone(), self.tabs[i].cert_host.clone()) {
+                    if let (Some(url), Some(host)) = (self.w.tabs[i].failed.clone(), self.w.tabs[i].cert_host.clone()) {
                         CERT_OK.with(|c| c.borrow_mut().insert(host));
                         self.load(i, &url);
                     }
@@ -1568,7 +1782,7 @@ impl App {
             Event::Update(version) => {
                 if version.is_some() {
                     self.update = version;
-                    self.refresh_status();
+                    self.each_win(|a| a.refresh_status());
                 }
             }
             Event::TitleDoubleClick => {
@@ -1577,9 +1791,9 @@ impl App {
                 // window's title bar to"). The default fills the screen.
                 let action = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleActionOnDoubleClick")).map(|s| s.to_string()).unwrap_or_default();
                 match action.as_str() {
-                    "Minimize" => self.window.miniaturize(None),
+                    "Minimize" => self.w.window.miniaturize(None),
                     "None" => {}
-                    _ => self.window.zoom(None),
+                    _ => self.w.window.zoom(None),
                 }
             }
             Event::Setting(tag) => self.setting_changed(tag),
@@ -1632,9 +1846,9 @@ impl App {
                 Download::Stopped(name, url, path, resume) => self.stop_entry(name, url, path, resume, false),
             },
             Event::FindCount(text, n) => {
-                if self.palette.open && self.palette.mode == PaletteMode::Find && self.palette_text() == text {
-                    self.palette.find_total = n;
-                    self.palette.find_index = if n > 0 { 1 } else { 0 };
+                if self.w.palette.open && self.w.palette.mode == PaletteMode::Find && self.palette_text() == text {
+                    self.w.palette.find_total = n;
+                    self.w.palette.find_index = if n > 0 { 1 } else { 0 };
                     self.show_find_count();
                 }
             }
@@ -1661,8 +1875,10 @@ impl App {
                         d.last_at = Instant::now();
                     }
                 }
-                self.refresh_status();
-                self.refresh_downloads();
+                self.each_win(|a| {
+                    a.refresh_status();
+                    a.refresh_downloads();
+                });
             }
             Event::Middle(Role::Tab, id) => {
                 if let Some(i) = self.index_of(id) {
@@ -1677,7 +1893,7 @@ impl App {
             Event::Crashed(ptr) => {
                 if let Some(i) = self.index_of_web(ptr) {
                     self.set_notice("page crashed — reloading");
-                    unsafe { self.tabs[i].web.reload() };
+                    unsafe { self.w.tabs[i].web.reload() };
                 }
             }
             Event::Closed(ptr) => {
@@ -1691,7 +1907,7 @@ impl App {
             Event::Cmd(cmd) => self.run(cmd),
             Event::Open { url, background } => {
                 // A link that launched Dim replaces the lone start page.
-                let fresh = self.tabs.len() == 1 && self.tabs[0].url.is_empty() && self.tabs[0].pending.is_none();
+                let fresh = self.w.tabs.len() == 1 && self.w.tabs[0].url.is_empty() && self.w.tabs[0].pending.is_none();
                 if fresh && !background {
                     self.load(0, &url);
                     self.refresh();
@@ -1703,8 +1919,8 @@ impl App {
             Event::IconUrl(id, url) => self.want_icon(id, url),
             Event::Icon(url, bytes) => self.got_icon(url, bytes),
             Event::ClearNotice(seq) => {
-                if seq == self.notice_seq {
-                    self.notice.clear();
+                if seq == self.w.notice_seq {
+                    self.w.notice.clear();
                     self.refresh_status();
                 }
             }
@@ -1728,7 +1944,7 @@ impl App {
             Role::Back => self.run(Command::Back),
             Role::Forward => self.run(Command::Forward),
             Role::Reload => {
-                let loading = self.tabs.get(self.active).map(|t| t.loading).unwrap_or(false);
+                let loading = self.w.tabs.get(self.w.active).map(|t| t.loading).unwrap_or(false);
                 self.run(if loading { Command::Stop } else { Command::Reload });
             }
             Role::Address => self.run(Command::Palette(PaletteMode::Navigate)),
@@ -1740,7 +1956,7 @@ impl App {
             Role::Downloads => self.toggle_downloads(),
             Role::Extensions => {
                 // The same list as the Extensions menu, opened from the bar.
-                let button = self.ext_all.0.clone();
+                let button = self.w.ext_all.0.clone();
                 self.ext_menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, -6.0), Some(&button));
             }
             Role::DownloadAction => self.download_action(arg as usize),
@@ -1754,7 +1970,7 @@ impl App {
                 self.refresh_downloads();
             }
             Role::Folder => {
-                if let Some(f) = self.folders.iter_mut().find(|f| f.id == arg) {
+                if let Some(f) = self.w.folders.iter_mut().find(|f| f.id == arg) {
                     f.open = !f.open;
                     self.layout();
                     self.save_session();
@@ -1768,12 +1984,12 @@ impl App {
             }
             Role::ExtAction => {
                 if let Some((_, ctx)) = self.extensions.get(arg as usize) {
-                    let tab = self.tabs.get(self.active).map(|t| ExtTab::proto(&t.ext));
+                    let tab = self.w.tabs.get(self.w.active).map(|t| ExtTab::proto(&t.ext));
                     unsafe { ctx.performActionForTab(tab.as_deref()) };
                 }
             }
             Role::Row => {
-                self.palette.selected = arg as usize;
+                self.w.palette.selected = arg as usize;
                 self.palette_key(Key::Enter(false));
             }
             Role::None | Role::SideEdge | Role::SidePeek => {}
@@ -1783,60 +1999,60 @@ impl App {
     fn hover(&mut self, role: Role, arg: u32, inside: bool) {
         match role {
             Role::Tab => {
-                self.hover_tab = if inside { Some(arg) } else if self.hover_tab == Some(arg) { None } else { self.hover_tab };
+                self.w.hover_tab = if inside { Some(arg) } else if self.w.hover_tab == Some(arg) { None } else { self.w.hover_tab };
                 self.paint_tabs();
             }
             Role::TabClose => {
                 if let Some(i) = self.index_of(arg) {
-                    set_bg(&self.tabs[i].view.close, &white(if inside { 0.16 } else { 0.0 }));
-                    self.tabs[i].view.close_icon.setContentTintColor(Some(&rgb(if inside { TEXT } else { MUTED }, 1.0)));
+                    set_bg(&self.w.tabs[i].view.close, &white(if inside { 0.16 } else { 0.0 }));
+                    self.w.tabs[i].view.close_icon.setContentTintColor(Some(&rgb(if inside { TEXT } else { MUTED }, 1.0)));
                 }
             }
             Role::NewTab => {
-                set_bg(&self.plus, &white(if inside { 0.08 } else { 0.0 }));
-                set_bg(&self.side_new, &white(if inside { 0.06 } else { 0.0 }));
+                set_bg(&self.w.plus, &white(if inside { 0.08 } else { 0.0 }));
+                set_bg(&self.w.side_new, &white(if inside { 0.06 } else { 0.0 }));
             }
-            Role::Back => set_bg(&self.back.0, &white(if inside { 0.08 } else { 0.0 })),
-            Role::Forward => set_bg(&self.forward.0, &white(if inside { 0.08 } else { 0.0 })),
-            Role::Reload => set_bg(&self.reload.0, &white(if inside { 0.08 } else { 0.0 })),
+            Role::Back => set_bg(&self.w.back.0, &white(if inside { 0.08 } else { 0.0 })),
+            Role::Forward => set_bg(&self.w.forward.0, &white(if inside { 0.08 } else { 0.0 })),
+            Role::Reload => set_bg(&self.w.reload.0, &white(if inside { 0.08 } else { 0.0 })),
             Role::SpaceBar => {
-                self.spaces_hover = inside;
+                self.w.spaces_hover = inside;
                 self.layout_spaces();
             }
             Role::Folder => {
-                if let Some(fi) = self.folders.iter().position(|f| f.id == arg) {
-                    set_bg(&self.folder_views[fi].row, &white(if inside { 0.05 } else { 0.0 }));
+                if let Some(fi) = self.w.folders.iter().position(|f| f.id == arg) {
+                    set_bg(&self.w.folder_views[fi].row, &white(if inside { 0.05 } else { 0.0 }));
                 }
             }
-            Role::FolderAdd => set_bg(&self.folder_add, &white(if inside { 0.12 } else { 0.0 })),
-            Role::Downloads => set_bg(&self.dl.button, &white(if inside { 0.10 } else { 0.0 })),
-            Role::Extensions => set_bg(&self.ext_all.0, &white(if inside { 0.10 } else { 0.0 })),
-            Role::DownloadsClear => set_bg(&self.dl.clear, &white(if inside { 0.10 } else { 0.0 })),
+            Role::FolderAdd => set_bg(&self.w.folder_add, &white(if inside { 0.12 } else { 0.0 })),
+            Role::Downloads => set_bg(&self.w.dl.button, &white(if inside { 0.10 } else { 0.0 })),
+            Role::Extensions => set_bg(&self.w.ext_all.0, &white(if inside { 0.10 } else { 0.0 })),
+            Role::DownloadsClear => set_bg(&self.w.dl.clear, &white(if inside { 0.10 } else { 0.0 })),
             Role::DownloadAction => {
-                if let Some(v) = self.dl.rows.get(arg as usize) {
+                if let Some(v) = self.w.dl.rows.get(arg as usize) {
                     set_bg(&v.button, &white(if inside { 0.12 } else { 0.0 }));
                 }
             }
-            Role::SpaceAdd => set_bg(&self.space_add, &white(if inside { 0.12 } else { 0.0 })),
+            Role::SpaceAdd => set_bg(&self.w.space_add, &white(if inside { 0.12 } else { 0.0 })),
             Role::SideEdge if inside => {
-                self.peeking = true;
+                self.w.peeking = true;
                 self.layout();
             }
-            Role::SidePeek if !inside && self.peeking && !self.resizing => {
-                self.peeking = false;
+            Role::SidePeek if !inside && self.w.peeking && !self.w.resizing => {
+                self.w.peeking = false;
                 self.layout();
             }
             Role::ExtAction => {
-                if let Some(b) = self.ext_buttons.get(arg as usize) {
+                if let Some(b) = self.w.ext_buttons.get(arg as usize) {
                     set_bg(&b.0, &white(if inside { 0.10 } else { 0.0 }));
                 }
             }
-            Role::Address => set_bg(&self.address, &white(if inside { 0.05 } else { 0.0 })),
-            Role::PaletteHint => set_bg(&self.hint, &white(if inside { 0.12 } else { 0.06 })),
+            Role::Address => set_bg(&self.w.address, &white(if inside { 0.05 } else { 0.0 })),
+            Role::PaletteHint => set_bg(&self.w.hint, &white(if inside { 0.12 } else { 0.06 })),
             Role::Row => {
-                let moved = NSEvent::mouseLocation() != self.palette.pointer;
-                if inside && moved && (arg as usize) < self.palette.items.len() && self.palette.selected != arg as usize {
-                    self.palette.selected = arg as usize;
+                let moved = NSEvent::mouseLocation() != self.w.palette.pointer;
+                if inside && moved && (arg as usize) < self.w.palette.items.len() && self.w.palette.selected != arg as usize {
+                    self.w.palette.selected = arg as usize;
                     self.paint_rows();
                 }
             }
@@ -1846,7 +2062,7 @@ impl App {
 
     fn web_changed(&mut self, id: u32) {
         let Some(i) = self.index_of(id) else { return };
-        let tab = &mut self.tabs[i];
+        let tab = &mut self.w.tabs[i];
         if tab.pending.is_some() {
             return;
         }
@@ -1883,19 +2099,19 @@ impl App {
         unsafe {
             self.ext_controller.didChangeTabProperties_forTab(
                 WKWebExtensionTabChangedProperties::Title | WKWebExtensionTabChangedProperties::URL | WKWebExtensionTabChangedProperties::Loading,
-                &ExtTab::proto(&self.tabs[i].ext),
+                &ExtTab::proto(&self.w.tabs[i].ext),
             );
         }
         self.paint_tabs();
-        if i == self.active {
+        if i == self.w.active {
             self.refresh_status();
         }
     }
 
     fn finished(&mut self, ptr: usize) {
         let Some(i) = self.index_of_web(ptr) else { return };
-        let (id, url, title) = (self.tabs[i].id, self.tabs[i].url.clone(), self.tabs[i].title.clone());
-        if self.tabs[i].failed.is_none() {
+        let (id, url, title) = (self.w.tabs[i].id, self.w.tabs[i].url.clone(), self.w.tabs[i].title.clone());
+        if self.w.tabs[i].failed.is_none() && !self.w.private {
             self.history.record(&url, &title);
         }
         // Ask the page for its icon; WebKit has no favicon API.
@@ -1909,7 +2125,7 @@ impl App {
                 .unwrap_or_default();
             dispatch(Event::IconUrl(id, url));
         });
-        unsafe { self.tabs[i].web.evaluateJavaScript_completionHandler(&ns(js), Some(&block)) };
+        unsafe { self.w.tabs[i].web.evaluateJavaScript_completionHandler(&ns(js), Some(&block)) };
         self.save_session();
     }
 
@@ -1920,7 +2136,7 @@ impl App {
             return;
         }
         let Some(i) = self.index_of_web(ptr) else { return };
-        let shown = if url.is_empty() { self.tabs[i].url.clone() } else { url };
+        let shown = if url.is_empty() { self.w.tabs[i].url.clone() } else { url };
         let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
         // Bad date, untrusted, unknown root, not yet valid.
         let cert = (-1204..=-1201).contains(&code);
@@ -1939,10 +2155,10 @@ impl App {
             esc(&shown),
             extra
         );
-        self.tabs[i].cert_host = cert.then(|| host_of(&shown)).filter(|h| !h.is_empty());
-        self.tabs[i].failed = Some(shown.clone());
-        self.tabs[i].url = shown;
-        unsafe { self.tabs[i].web.loadHTMLString_baseURL(&ns(&html), None) };
+        self.w.tabs[i].cert_host = cert.then(|| host_of(&shown)).filter(|h| !h.is_empty());
+        self.w.tabs[i].failed = Some(shown.clone());
+        self.w.tabs[i].url = shown;
+        unsafe { self.w.tabs[i].web.loadHTMLString_baseURL(&ns(&html), None) };
         self.refresh();
     }
 
@@ -2079,15 +2295,19 @@ impl App {
         let Some(i) = self.ext_paths.iter().position(|p| p == path) else { return };
         let (_, ctx) = self.extensions.remove(i);
         self.ext_paths.remove(i);
-        let (button, _) = self.ext_buttons.remove(i);
-        button.removeFromSuperview();
-        for (n, b) in self.ext_buttons.iter().enumerate() {
-            b.0.set_arg(n as u32);
-        }
+        self.each_win(|a| {
+            if i < a.w.ext_buttons.len() {
+                let (button, _) = a.w.ext_buttons.remove(i);
+                button.removeFromSuperview();
+            }
+            for (n, b) in a.w.ext_buttons.iter().enumerate() {
+                b.0.set_arg(n as u32);
+            }
+            a.layout();
+        });
         if let Err(e) = unsafe { self.ext_controller.unloadExtensionContext_error(&ctx) } {
             eprintln!("dim: extension did not stop: {}", e.localizedDescription());
         }
-        self.layout();
     }
 
     fn rebuild_ext_menu(&self) {
@@ -2216,22 +2436,32 @@ impl App {
                 ctx.loadBackgroundContentWithCompletionHandler(&block);
             }
             let shown = ext.displayName().map(|s| s.to_string()).unwrap_or(name);
-            // Its button in the status line.
-            let size = NSSize::new(16.0, 16.0);
-            let icon = ext.actionIconForSize(size).or_else(|| ext.iconForSize(size)).or_else(|| symbol_image("puzzlepiece.extension", 12.0));
-            let button = DimView::new(self.mtm, Role::ExtAction, self.extensions.len() as u32);
-            set_radius(&button, 6.0);
-            let view = NSImageView::new(self.mtm);
-            view.setImage(icon.as_deref());
-            view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
-            button.addSubview(&view);
-            button.setToolTip(Some(&ns(&shown)));
-            self.status.addSubview(&button);
-            self.ext_buttons.push((button, view));
             self.ext_paths.push(path);
             self.extensions.push((shown, ctx));
         }
-        self.layout();
+        // Its button, in every window's status line.
+        let index = self.extensions.len() - 1;
+        self.each_win(|a| {
+            a.add_ext_button(index);
+            a.layout();
+        });
+    }
+
+    /// Give the current window a status-line button for extension `i`.
+    fn add_ext_button(&mut self, i: usize) {
+        let Some((shown, ctx)) = self.extensions.get(i) else { return };
+        let size = NSSize::new(16.0, 16.0);
+        let ext = unsafe { ctx.webExtension() };
+        let icon = unsafe { ext.actionIconForSize(size).or_else(|| ext.iconForSize(size)) }.or_else(|| symbol_image("puzzlepiece.extension", 12.0));
+        let button = DimView::new(self.mtm, Role::ExtAction, i as u32);
+        set_radius(&button, 6.0);
+        let view = NSImageView::new(self.mtm);
+        view.setImage(icon.as_deref());
+        view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        button.addSubview(&view);
+        button.setToolTip(Some(&ns(shown)));
+        self.w.status.addSubview(&button);
+        self.w.ext_buttons.push((button, view));
     }
 
     // ---- content blocking -------------------------------------------------
@@ -2362,7 +2592,11 @@ impl App {
 
     /// Put the rule list on (or take it off) every open tab.
     fn apply_rules(&mut self) {
-        for tab in &self.tabs {
+        self.each_win(|a| a.apply_rules_here());
+    }
+
+    fn apply_rules_here(&mut self) {
+        for tab in &self.w.tabs {
             let controller = unsafe { tab.web.configuration().userContentController() };
             unsafe {
                 controller.removeAllContentRuleLists();
@@ -2421,9 +2655,12 @@ impl App {
             }
             _ => return,
         }
-        self.peeking = false;
         self.config.save(&self.data_dir);
-        self.layout();
+        // Settings are shared, so every window follows.
+        self.each_win(|a| {
+            a.w.peeking = false;
+            a.layout();
+        });
     }
 
     // ---- downloads -----------------------------------------------------
@@ -2483,7 +2720,7 @@ impl App {
     /// Continue a stopped download from where it stopped when possible,
     /// otherwise start it again from its address.
     fn restart_download(&mut self, i: usize) {
-        let (Some(entry), Some(tab)) = (self.stopped.get(i).cloned(), self.tabs.get(self.active)) else { return };
+        let (Some(entry), Some(tab)) = (self.stopped.get(i).cloned(), self.w.tabs.get(self.w.active)) else { return };
         let handler = self.handler.clone();
         let data = entry.resume.as_ref().filter(|_| entry.resumable()).and_then(|b64| NSData::initWithBase64EncodedString_options(NSData::alloc(), &ns(b64), NSDataBase64DecodingOptions(0)));
         if let Some(data) = data {
@@ -2510,47 +2747,47 @@ impl App {
     }
 
     fn toggle_downloads(&mut self) {
-        if self.dl.popover.isShown() {
-            self.dl.popover.close();
+        if self.w.dl.popover.isShown() {
+            self.w.dl.popover.close();
             return;
         }
         self.refresh_downloads();
-        let button = &self.dl.button;
-        self.dl.popover.showRelativeToRect_ofView_preferredEdge(button.bounds(), button, NSRectEdge::MinY);
+        let button = &self.w.dl.button;
+        self.w.dl.popover.showRelativeToRect_ofView_preferredEdge(button.bounds(), button, NSRectEdge::MinY);
         self.refresh_downloads();
     }
 
     /// Fill the downloads panel: running first, then stopped, then finished.
     fn refresh_downloads(&mut self) {
         let active = !self.downloading.is_empty();
-        self.dl.button_icon.setContentTintColor(Some(&rgb(if active { ACCENT } else { MUTED }, 1.0)));
+        self.w.dl.button_icon.setContentTintColor(Some(&rgb(if active { ACCENT } else { MUTED }, 1.0)));
         let mut keys: Vec<usize> = self.downloading.keys().copied().collect();
         keys.sort_by_key(|k| std::cmp::Reverse(self.downloading[k].started));
         let mut shown: Vec<DownloadRow> = keys.into_iter().map(DownloadRow::Active).collect();
         shown.extend((0..self.stopped.len()).map(DownloadRow::Stopped));
         shown.extend((0..self.downloads.len()).map(DownloadRow::Done));
         let n = shown.len();
-        while self.dl.rows.len() < n {
-            let row = download_row(self.mtm, self.dl.rows.len(), &self.dl.list);
-            self.dl.rows.push(row);
+        while self.w.dl.rows.len() < n {
+            let row = download_row(self.mtm, self.w.dl.rows.len(), &self.w.dl.list);
+            self.w.dl.rows.push(row);
         }
         let head = 34.0;
         let visible = n.min(DL_ROWS) as f64 * DL_ROW_H;
         let h = head + if n == 0 { 56.0 } else { visible + 6.0 };
-        self.dl.scroll.setHidden(n == 0);
-        self.dl.scroll.setFrame(rect(0.0, head, DL_W, visible));
-        self.dl.list.setFrame(rect(0.0, 0.0, DL_W, n as f64 * DL_ROW_H));
+        self.w.dl.scroll.setHidden(n == 0);
+        self.w.dl.scroll.setFrame(rect(0.0, head, DL_W, visible));
+        self.w.dl.list.setFrame(rect(0.0, 0.0, DL_W, n as f64 * DL_ROW_H));
         // The popover places and sizes the panel itself.
-        self.dl.popover.setContentSize(NSSize::new(DL_W, h));
-        place(&self.dl.title, 14.0, head / 2.0 + 2.0, 160.0);
+        self.w.dl.popover.setContentSize(NSSize::new(DL_W, h));
+        place(&self.w.dl.title, 14.0, head / 2.0 + 2.0, 160.0);
         let can_clear = !self.stopped.is_empty() || !self.downloads.is_empty();
-        self.dl.clear.setHidden(!can_clear);
-        self.dl.clear.setFrame(rect(DL_W - 58.0, 8.0, 46.0, 20.0));
-        place(&self.dl.clear_text, 0.0, 10.0, 46.0);
-        self.dl.empty.setHidden(n > 0);
-        set_text(&self.dl.empty, "You haven’t downloaded anything yet");
-        place(&self.dl.empty, 0.0, head + 24.0, DL_W);
-        for (i, v) in self.dl.rows.iter().enumerate() {
+        self.w.dl.clear.setHidden(!can_clear);
+        self.w.dl.clear.setFrame(rect(DL_W - 58.0, 8.0, 46.0, 20.0));
+        place(&self.w.dl.clear_text, 0.0, 10.0, 46.0);
+        self.w.dl.empty.setHidden(n > 0);
+        set_text(&self.w.dl.empty, "You haven’t downloaded anything yet");
+        place(&self.w.dl.empty, 0.0, head + 24.0, DL_W);
+        for (i, v) in self.w.dl.rows.iter().enumerate() {
             let Some(target) = shown.get(i) else {
                 v.row.setHidden(true);
                 continue;
@@ -2597,11 +2834,11 @@ impl App {
             v.icon.setImage(symbol_image(symbol, 10.5).as_deref());
             v.button.setToolTip(Some(&ns(tip)));
         }
-        self.dl.shown = shown;
+        self.w.dl.shown = shown;
     }
 
     fn download_action(&mut self, row: usize) {
-        match self.dl.shown.get(row).copied() {
+        match self.w.dl.shown.get(row).copied() {
             Some(DownloadRow::Active(key)) => self.cancel_download(key),
             Some(DownloadRow::Stopped(i)) => self.restart_download(i),
             Some(DownloadRow::Done(i)) => {
@@ -2617,7 +2854,7 @@ impl App {
 
     fn want_icon(&mut self, id: u32, url: String) {
         let Some(i) = self.index_of(id) else { return };
-        self.tabs[i].icon_url = url.clone();
+        self.w.tabs[i].icon_url = url.clone();
         if url.is_empty() || self.icons.contains_key(&url) {
             self.paint_tabs();
             return;
@@ -2646,7 +2883,7 @@ impl App {
             }
             let _ = std::fs::write(path, &bytes);
             self.icons.insert(url, img);
-            self.paint_tabs();
+            self.each_win(|a| a.paint_tabs());
         }
     }
 
@@ -2671,7 +2908,7 @@ impl App {
 
     /// Drop cached icons no open tab uses that are older than 60 days.
     fn prune_icons(&self) {
-        let keep: std::collections::HashSet<std::path::PathBuf> = self.tabs.iter().filter(|t| !t.icon_url.is_empty()).map(|t| self.icon_file(&t.icon_url)).collect();
+        let keep: std::collections::HashSet<std::path::PathBuf> = self.w.tabs.iter().filter(|t| !t.icon_url.is_empty()).map(|t| self.icon_file(&t.icon_url)).collect();
         let dir = self.data_dir.join("icons");
         std::thread::spawn(move || {
             let old = std::time::Duration::from_secs(60 * 24 * 3600);
@@ -2688,19 +2925,19 @@ impl App {
     // ---- commands -------------------------------------------------------
 
     fn run(&mut self, cmd: Command) {
-        let web = self.tabs.get(self.active).map(|t| t.web.clone());
-        let n = self.tabs.len();
+        let web = self.w.tabs.get(self.w.active).map(|t| t.web.clone());
+        let n = self.w.tabs.len();
         match cmd {
             Command::Palette(mode) => self.open_palette(mode),
-            Command::CloseTab => self.close_tab(self.active),
+            Command::CloseTab => self.close_tab(self.w.active),
             Command::ReopenClosedTab => {
-                if let Some(url) = self.closed.pop() {
+                if let Some(url) = self.w.closed.pop() {
                     self.add_tab(Some(&url), None, false);
                     self.layout();
                 }
             }
             Command::DuplicateTab => {
-                if let Some(url) = self.tabs.get(self.active).map(|t| t.url.clone()) {
+                if let Some(url) = self.w.tabs.get(self.w.active).map(|t| t.url.clone()) {
                     self.add_tab(Some(&url), None, false);
                     self.layout();
                 }
@@ -2708,7 +2945,7 @@ impl App {
             // Tab commands act on the tabs of the current space.
             Command::NextTab | Command::PrevTab | Command::SelectTab(_) | Command::SelectLastTab | Command::MoveTabLeft | Command::MoveTabRight if n > 0 => {
                 let here = self.visible();
-                let pos = here.iter().position(|&t| t == self.active).unwrap_or(0);
+                let pos = here.iter().position(|&t| t == self.w.active).unwrap_or(0);
                 let m = here.len().max(1);
                 match cmd {
                     Command::NextTab => self.activate(here[(pos + 1) % m]),
@@ -2720,39 +2957,39 @@ impl App {
                     }
                     Command::SelectLastTab => self.activate(here[m - 1]),
                     Command::MoveTabLeft if pos > 0 => {
-                        self.tabs.swap(here[pos], here[pos - 1]);
-                        self.active = here[pos - 1];
+                        self.w.tabs.swap(here[pos], here[pos - 1]);
+                        self.w.active = here[pos - 1];
                         self.layout();
                     }
                     Command::MoveTabRight if pos + 1 < m => {
-                        self.tabs.swap(here[pos], here[pos + 1]);
-                        self.active = here[pos + 1];
+                        self.w.tabs.swap(here[pos], here[pos + 1]);
+                        self.w.active = here[pos + 1];
                         self.layout();
                     }
                     _ => {}
                 }
             }
             Command::CloseOtherTabs => {
-                let keep = self.tabs.get(self.active).map(|t| t.id);
-                let space = self.space;
-                while let Some(i) = self.tabs.iter().position(|t| t.space == space && t.folder.is_none() && Some(t.id) != keep) {
+                let keep = self.w.tabs.get(self.w.active).map(|t| t.id);
+                let space = self.w.space;
+                while let Some(i) = self.w.tabs.iter().position(|t| t.space == space && t.folder.is_none() && Some(t.id) != keep) {
                     self.close_tab(i);
                 }
             }
             Command::CloseTabsToRight => {
-                let space = self.space;
-                while let Some(i) = self.tabs.iter().rposition(|t| t.space == space && t.folder.is_none()).filter(|&i| i > self.active) {
+                let space = self.w.space;
+                while let Some(i) = self.w.tabs.iter().rposition(|t| t.space == space && t.folder.is_none()).filter(|&i| i > self.w.active) {
                     self.close_tab(i);
                 }
             }
             Command::Reload | Command::HardReload => {
-                let failed = self.tabs.get(self.active).and_then(|t| t.failed.clone());
+                let failed = self.w.tabs.get(self.w.active).and_then(|t| t.failed.clone());
                 // While a page is still on its way, WebKit's reload would
                 // reload the page being left (for a tab just woken, a blank
                 // placeholder). Ask again for where the tab is going.
-                let uncommitted = self.tabs.get(self.active).filter(|t| t.loading && !t.url.is_empty() && t.url != "about:blank").map(|t| t.url.clone());
+                let uncommitted = self.w.tabs.get(self.w.active).filter(|t| t.loading && !t.url.is_empty() && t.url != "about:blank").map(|t| t.url.clone());
                 if let Some(url) = failed.or(uncommitted) {
-                    self.load(self.active, &url);
+                    self.load(self.w.active, &url);
                 } else if let Some(web) = web {
                     unsafe {
                         if cmd == Command::HardReload { web.reloadFromOrigin() } else { web.reload() };
@@ -2775,7 +3012,7 @@ impl App {
                 }
             }
             Command::ZoomIn | Command::ZoomOut | Command::ZoomReset => {
-                if let Some(tab) = self.tabs.get_mut(self.active) {
+                if let Some(tab) = self.w.tabs.get_mut(self.w.active) {
                     tab.zoom = match cmd {
                         Command::ZoomIn => (tab.zoom + 0.1).min(3.0),
                         Command::ZoomOut => (tab.zoom - 0.1).max(0.3),
@@ -2808,7 +3045,7 @@ impl App {
                 self.set_notice("history cleared");
             }
             Command::CopyUrl | Command::CopyMarkdownLink => {
-                if let Some(tab) = self.tabs.get(self.active) {
+                if let Some(tab) = self.w.tabs.get(self.w.active) {
                     let text = if cmd == Command::CopyUrl { tab.url.clone() } else { format!("[{}]({})", tab.title, tab.url) };
                     let pb = NSPasteboard::generalPasteboard();
                     pb.clearContents();
@@ -2820,10 +3057,10 @@ impl App {
                 self.config.vertical_tabs = !self.config.vertical_tabs;
                 self.config.sidebar_visible = true;
                 self.config.save(&self.data_dir);
-                self.layout();
+                self.each_win(|a| a.layout());
             }
             Command::ToggleSidebar => {
-                self.peeking = false;
+                self.w.peeking = false;
                 if self.config.vertical_tabs {
                     self.config.sidebar_visible = !self.config.sidebar_visible;
                 } else {
@@ -2831,7 +3068,7 @@ impl App {
                     self.config.sidebar_visible = true;
                 }
                 self.config.save(&self.data_dir);
-                self.layout();
+                self.each_win(|a| a.layout());
             }
             Command::ShowDownloads => {
                 let dir = download_target("x");
@@ -2855,7 +3092,7 @@ impl App {
                         if let Some(view) = op.view() {
                             view.setFrame(web.bounds());
                         }
-                        op.runOperationModalForWindow_delegate_didRunSelector_contextInfo(&self.window, None, None, std::ptr::null_mut());
+                        op.runOperationModalForWindow_delegate_didRunSelector_contextInfo(&self.w.window, None, None, std::ptr::null_mut());
                     }
                 }
             }
@@ -2866,7 +3103,7 @@ impl App {
             Command::Quit => {
                 // Save here: the terminate callback cannot reach this state
                 // while we are still inside a handler.
-                self.save_session();
+                self.each_win(|a| a.save_session());
                 self.history.save();
                 NSApplication::sharedApplication(self.mtm).terminate(None);
             }
@@ -2876,9 +3113,10 @@ impl App {
     }
 
     fn set_notice(&mut self, text: &str) {
-        self.notice = text.to_string();
-        self.notice_seq += 1;
-        let seq = self.notice_seq;
+        self.w.notice = text.to_string();
+        self.notice_counter += 1;
+        self.w.notice_seq = self.notice_counter;
+        let seq = self.w.notice_seq;
         self.refresh_status();
         let when = dispatch2::DispatchTime::NOW.time(3_000_000_000);
         let _ = dispatch2::DispatchQueue::main().after(when, move || dispatch(Event::ClearNotice(seq)));
@@ -2887,66 +3125,66 @@ impl App {
     // ---- palette --------------------------------------------------------
 
     fn open_palette(&mut self, mode: PaletteMode) {
-        self.palette.mode = mode;
-        self.palette.open = true;
-        self.palette.found = None;
+        self.w.palette.mode = mode;
+        self.w.palette.open = true;
+        self.w.palette.found = None;
         let text = match mode {
-            PaletteMode::Navigate => self.tabs.get(self.active).map(|t| t.url.clone()).unwrap_or_default(),
+            PaletteMode::Navigate => self.w.tabs.get(self.w.active).map(|t| t.url.clone()).unwrap_or_default(),
             _ => String::new(),
         };
-        set_text(&self.palette.input, &text);
+        set_text(&self.w.palette.input, &text);
         let placeholder = match mode {
             PaletteMode::All => "Search tabs, commands, history — or type a URL",
             PaletteMode::Navigate => "Go to address or search",
             PaletteMode::NewTab => "Open in new tab",
             PaletteMode::Find => "Find in page",
         };
-        self.palette.input.setPlaceholderString(Some(&ns(placeholder)));
-        self.palette.scrim.setHidden(false);
-        self.window.makeFirstResponder(Some(&self.palette.input));
-        if let Some(editor) = self.palette.input.currentEditor() {
+        self.w.palette.input.setPlaceholderString(Some(&ns(placeholder)));
+        self.w.palette.scrim.setHidden(false);
+        self.w.window.makeFirstResponder(Some(&self.w.palette.input));
+        if let Some(editor) = self.w.palette.input.currentEditor() {
             unsafe { editor.selectAll(None) };
         }
         self.palette_changed();
     }
 
     fn close_palette(&mut self) {
-        if !self.palette.open {
+        if !self.w.palette.open {
             return;
         }
-        self.palette.open = false;
-        self.palette.scrim.setHidden(true);
-        if let Some(tab) = self.tabs.get(self.active) {
-            self.window.makeFirstResponder(Some(&tab.web));
+        self.w.palette.open = false;
+        self.w.palette.scrim.setHidden(true);
+        if let Some(tab) = self.w.tabs.get(self.w.active) {
+            self.w.window.makeFirstResponder(Some(&tab.web));
         }
     }
 
     fn palette_text(&self) -> String {
-        self.palette.input.stringValue().to_string()
+        self.w.palette.input.stringValue().to_string()
     }
 
     fn palette_changed(&mut self) {
-        if !self.palette.open {
+        if !self.w.palette.open {
             return;
         }
         let text = self.palette_text();
-        if self.palette.mode == PaletteMode::Find {
-            self.palette.items.clear();
+        if self.w.palette.mode == PaletteMode::Find {
+            self.w.palette.items.clear();
             self.find(&text, true, true);
         } else {
-            let infos: Vec<TabInfo> = self.tabs.iter().map(|t| TabInfo { id: t.id, title: &t.title, url: &t.url }).collect();
+            let infos: Vec<TabInfo> = self.w.tabs.iter().map(|t| TabInfo { id: t.id, title: &t.title, url: &t.url }).collect();
             let active: Vec<(String, usize)> = self.downloading.iter().map(|(k, d)| (format!("{} ({})", d.name, d.progress()), *k)).collect();
             let src = Sources { tabs: &infos, history: self.history.entries(), bookmarks: &[], downloads: &self.downloads, active_downloads: &active };
-            self.palette.items = palette::build(self.palette.mode, &text, &src, ROWS, now());
+            self.w.palette.items = palette::build(self.w.palette.mode, &text, &src, ROWS, now());
         }
-        self.palette.selected = 0;
-        self.palette.pointer = NSEvent::mouseLocation();
+        self.w.palette.selected = 0;
+        self.w.palette.pointer = NSEvent::mouseLocation();
         self.layout_palette();
     }
 
     /// Show "2 of 5" (or "no matches") beside the find field.
     fn show_find_count(&self) {
-        let p = &self.palette;
+        let p = &self.w.palette;
         let text = if p.mode != PaletteMode::Find || self.palette_text().is_empty() {
             String::new()
         } else if p.find_total == 0 {
@@ -2960,16 +3198,16 @@ impl App {
     /// `fresh` is a new search term (count it); otherwise step to the
     /// next or previous match.
     fn find(&mut self, text: &str, forward: bool, fresh: bool) {
-        let Some(tab) = self.tabs.get(self.active) else { return };
+        let Some(tab) = self.w.tabs.get(self.w.active) else { return };
         if text.is_empty() {
-            self.palette.find_total = 0;
+            self.w.palette.find_total = 0;
             self.show_find_count();
             return;
         }
         if fresh {
             // WebKit's find does not report a count, so count the visible
             // text ourselves.
-            self.palette.find_index = 0;
+            self.w.palette.find_index = 0;
             let js = format!(
                 "(()=>{{const t={}.toLowerCase();const s=(document.body?document.body.innerText:'').toLowerCase();let n=0,i=0;while(t&&(i=s.indexOf(t,i))>=0){{n++;i+=t.length}}return n}})()",
                 json(text)
@@ -2980,9 +3218,9 @@ impl App {
                 dispatch(Event::FindCount(term.clone(), n));
             });
             unsafe { tab.web.evaluateJavaScript_completionHandler(&ns(&js), Some(&block)) };
-        } else if self.palette.find_total > 0 {
-            let n = self.palette.find_total;
-            self.palette.find_index = if forward { self.palette.find_index % n + 1 } else { (self.palette.find_index + n - 2) % n + 1 };
+        } else if self.w.palette.find_total > 0 {
+            let n = self.w.palette.find_total;
+            self.w.palette.find_index = if forward { self.w.palette.find_index % n + 1 } else { (self.w.palette.find_index + n - 2) % n + 1 };
             self.show_find_count();
         }
         let config = unsafe { WKFindConfiguration::new(self.mtm) };
@@ -2996,29 +3234,29 @@ impl App {
     }
 
     fn palette_key(&mut self, key: Key) {
-        if !self.palette.open {
+        if !self.w.palette.open {
             return;
         }
-        let n = self.palette.items.len();
+        let n = self.w.palette.items.len();
         match key {
             Key::Escape => self.close_palette(),
             Key::Up if n > 0 => {
-                self.palette.selected = (self.palette.selected + n - 1) % n;
+                self.w.palette.selected = (self.w.palette.selected + n - 1) % n;
                 self.paint_rows();
             }
             Key::Down if n > 0 => {
-                self.palette.selected = (self.palette.selected + 1) % n;
+                self.w.palette.selected = (self.w.palette.selected + 1) % n;
                 self.paint_rows();
             }
             Key::Up | Key::Down => {}
             Key::Enter(shift) => {
-                if self.palette.mode == PaletteMode::Find {
+                if self.w.palette.mode == PaletteMode::Find {
                     let text = self.palette_text();
                     self.find(&text, !shift, false);
                     return;
                 }
-                let Some(item) = self.palette.items.get(self.palette.selected).cloned() else { return };
-                let mode = self.palette.mode;
+                let Some(item) = self.w.palette.items.get(self.w.palette.selected).cloned() else { return };
+                let mode = self.w.palette.mode;
                 self.close_palette();
                 match item.action {
                     palette::Action::Command(cmd) => self.run(cmd),
@@ -3028,11 +3266,11 @@ impl App {
                         }
                     }
                     palette::Action::Open(url) => {
-                        if mode == PaletteMode::NewTab || self.tabs.is_empty() {
+                        if mode == PaletteMode::NewTab || self.w.tabs.is_empty() {
                             self.add_tab(Some(&url), None, false);
                             self.layout();
                         } else {
-                            self.load(self.active, &url);
+                            self.load(self.w.active, &url);
                             self.refresh();
                         }
                     }
@@ -3048,58 +3286,66 @@ impl App {
     // ---- layout and painting -------------------------------------------
 
     fn layout(&mut self) {
-        let size = self.root.bounds().size;
+        let size = self.w.root.bounds().size;
         let (w, h) = (size.width, size.height);
-        let fullscreen = self.window.styleMask().contains(NSWindowStyleMask::FullScreen);
-        let top = if fullscreen { 0.0 } else { self.title_h };
-        self.spacebar.setHidden(fullscreen);
-        self.spacebar.setFrame(rect(84.0, 0.0, w - 84.0, top));
+        let fullscreen = self.w.window.styleMask().contains(NSWindowStyleMask::FullScreen);
+        let top = if fullscreen { 0.0 } else { self.w.title_h };
+        // A private window says so at the left of the top bar.
+        self.w.title.setHidden(!self.w.private || fullscreen);
+        if self.w.private {
+            set_text(&self.w.title, "Private");
+            self.w.title.setTextColor(Some(&rgb(0xCC99CC, 1.0)));
+            self.w.title.setAlignment(NSTextAlignment::Left);
+            place(&self.w.title, 92.0, top / 2.0, 80.0);
+        }
+        self.w.spacebar.setHidden(fullscreen);
+        self.w.spacebar.setFrame(rect(84.0, 0.0, w - 84.0, top));
         self.layout_spaces();
         let vertical = self.config.vertical_tabs;
         // The sidebar is either docked (the page makes room) or, when
         // hidden, floats over the page while the mouse is at the left edge.
         let panel_w = (self.config.sidebar_width as f64).clamp(160.0, 520.0).min(w * 0.6);
         let docked = vertical && self.config.sidebar_visible;
-        let floating = vertical && !docked && self.peeking;
+        let floating = vertical && !docked && self.w.peeking;
         let side_w = if docked { panel_w } else { 0.0 };
         let tab_h = if vertical { 0.0 } else { TAB_H };
-        self.tabbar.setHidden(vertical);
-        self.tabbar.setFrame(rect(0.0, top, w, TAB_H));
+        self.w.tabbar.setHidden(vertical);
+        self.w.tabbar.setFrame(rect(0.0, top, w, TAB_H));
         let content_y = top + tab_h;
         let content_h = h - content_y - STATUS_H;
-        self.content.setFrame(rect(side_w, content_y, w - side_w, content_h));
-        self.sidebar.setHidden(!docked && !floating);
-        self.sidebar.setFrame(rect(0.0, content_y, panel_w, content_h));
-        self.side_rule.setHidden(!docked && !floating);
-        self.side_rule.setFrame(rect(panel_w - 1.0, content_y, 1.0, content_h));
-        self.side_peek.setHidden(!floating);
-        self.side_peek.setFrame(rect(0.0, content_y, panel_w, content_h));
-        self.side_resize.setHidden(!docked && !floating);
-        self.side_resize.setFrame(rect(panel_w - 3.0, content_y, 7.0, content_h));
-        self.side_edge.setHidden(!vertical || docked || floating);
-        self.side_edge.setFrame(rect(0.0, content_y, 5.0, content_h));
-        if self.pills_vertical != Some(vertical) {
-            self.pills_vertical = Some(vertical);
-            let parent: &NSView = if vertical { &self.strip } else { &self.tabbar };
-            for tab in &self.tabs {
+        self.w.content.setFrame(rect(side_w, content_y, w - side_w, content_h));
+        self.w.sidebar.setHidden(!docked && !floating);
+        self.w.sidebar.setFrame(rect(0.0, content_y, panel_w, content_h));
+        self.w.side_rule.setHidden(!docked && !floating);
+        self.w.side_rule.setFrame(rect(panel_w - 1.0, content_y, 1.0, content_h));
+        self.w.side_peek.setHidden(!floating);
+        self.w.side_peek.setFrame(rect(0.0, content_y, panel_w, content_h));
+        self.w.side_resize.setHidden(!docked && !floating);
+        self.w.side_resize.setFrame(rect(panel_w - 3.0, content_y, 7.0, content_h));
+        self.w.side_edge.setHidden(!vertical || docked || floating);
+        self.w.side_edge.setFrame(rect(0.0, content_y, 5.0, content_h));
+        if self.w.pills_vertical != Some(vertical) {
+            self.w.pills_vertical = Some(vertical);
+            let parent: &NSView = if vertical { &self.w.strip } else { &self.w.tabbar };
+            for tab in &self.w.tabs {
                 parent.addSubview(&tab.view.pill);
             }
-            for fv in &self.folder_views {
+            for fv in &self.w.folder_views {
                 parent.addSubview(&fv.row);
             }
-            parent.addSubview(&self.folder_rule);
+            parent.addSubview(&self.w.folder_rule);
         }
-        if let Some(tab) = self.tabs.get(self.active) {
-            tab.web.setFrame(self.content.bounds());
+        if let Some(tab) = self.w.tabs.get(self.w.active) {
+            tab.web.setFrame(self.w.content.bounds());
         }
-        self.status.setFrame(rect(0.0, h - STATUS_H, w, STATUS_H));
+        self.w.status.setFrame(rect(0.0, h - STATUS_H, w, STATUS_H));
 
         // Tabs.
         let order = self.display_order(false);
         let n = order.len().max(1) as f64;
         // In the top bar, folder chips take their room before the tabs.
         let chip_w = |fv: &FolderView| (30.0 + fv.name.fittingSize().width.ceil() + 8.0).min(160.0);
-        let chips: f64 = self.folders.iter().zip(&self.folder_views).filter(|(f, _)| f.space == self.space).map(|(_, fv)| chip_w(fv) + 4.0).sum();
+        let chips: f64 = self.w.folders.iter().zip(&self.w.folder_views).filter(|(f, _)| f.space == self.w.space).map(|(_, fv)| chip_w(fv) + 4.0).sum();
         let avail = w - 16.0 - 32.0 - if chips > 0.0 { chips + 9.0 } else { 0.0 };
         let (pill_w, ph) = if vertical {
             ((panel_w - 16.0).max(40.0), SIDE_ROW_H)
@@ -3108,104 +3354,104 @@ impl App {
         };
         let y = ((TAB_H - PILL_H) / 2.0).floor();
         let mut x = 8.0;
-        for tab in &self.tabs {
+        for tab in &self.w.tabs {
             tab.view.pill.setHidden(true);
         }
-        for fv in &self.folder_views {
+        for fv in &self.w.folder_views {
             fv.row.setHidden(true);
         }
-        self.rows.clear();
+        self.w.rows.clear();
         let hint = |t: usize| order.iter().position(|&o| o == t).filter(|p| *p < 8).map(|p| format!("⌘{}", p + 1)).unwrap_or_default();
         if vertical {
             let mut row_y = 8.0 + SIDE_ROW_H + 6.0;
             let mut any_folder = false;
-            for (fi, f) in self.folders.iter().enumerate() {
-                if f.space != self.space {
+            for (fi, f) in self.w.folders.iter().enumerate() {
+                if f.space != self.w.space {
                     continue;
                 }
                 any_folder = true;
-                if let Some(fv) = self.folder_views.get(fi) {
+                if let Some(fv) = self.w.folder_views.get(fi) {
                     fv.row.setHidden(false);
                     fv.row.setFrame(rect(8.0, row_y, pill_w, 28.0));
                     fv.chevron.setImage(symbol_image(if f.open { "chevron.down" } else { "chevron.right" }, 8.5).as_deref());
                     fv.chevron.setFrame(rect(8.0, 6.0, 16.0, 16.0));
                     place(&fv.name, 30.0, 14.0, pill_w - 40.0);
                 }
-                self.rows.push((row_y, 30.0, RowTarget::Folder(f.id)));
+                self.w.rows.push((row_y, 30.0, RowTarget::Folder(f.id)));
                 row_y += 30.0;
                 if f.open {
-                    for &t in order.iter().filter(|&&t| self.tabs[t].folder == Some(f.id)) {
-                        place_pill(&self.tabs[t].view, 22.0, row_y, pill_w - 14.0, ph, &hint(t));
-                        self.rows.push((row_y, ph + 2.0, RowTarget::Tab(self.tabs[t].id)));
+                    for &t in order.iter().filter(|&&t| self.w.tabs[t].folder == Some(f.id)) {
+                        place_pill(&self.w.tabs[t].view, 22.0, row_y, pill_w - 14.0, ph, &hint(t));
+                        self.w.rows.push((row_y, ph + 2.0, RowTarget::Tab(self.w.tabs[t].id)));
                         row_y += ph + 2.0;
                     }
                 }
             }
-            self.folder_rule.setHidden(!any_folder);
+            self.w.folder_rule.setHidden(!any_folder);
             if any_folder {
-                self.folder_rule.setFrame(rect(16.0, row_y + 5.0, pill_w - 16.0, 1.0));
+                self.w.folder_rule.setFrame(rect(16.0, row_y + 5.0, pill_w - 16.0, 1.0));
                 row_y += 12.0;
             }
-            for &t in order.iter().filter(|&&t| self.tabs[t].folder.is_none()) {
-                place_pill(&self.tabs[t].view, 8.0, row_y, pill_w, ph, &hint(t));
-                self.rows.push((row_y, ph + 2.0, RowTarget::Tab(self.tabs[t].id)));
+            for &t in order.iter().filter(|&&t| self.w.tabs[t].folder.is_none()) {
+                place_pill(&self.w.tabs[t].view, 8.0, row_y, pill_w, ph, &hint(t));
+                self.w.rows.push((row_y, ph + 2.0, RowTarget::Tab(self.w.tabs[t].id)));
                 row_y += ph + 2.0;
             }
-            self.side_new.setFrame(rect(8.0, 8.0, pill_w, SIDE_ROW_H));
-            self.side_new_icon.setFrame(rect(8.0, (SIDE_ROW_H - 16.0) / 2.0, 16.0, 16.0));
-            place(&self.side_new_text, 30.0, SIDE_ROW_H / 2.0, pill_w - 70.0);
-            self.folder_add.setFrame(rect(pill_w - 28.0, 4.0, 24.0, 22.0));
-            self.folder_add_icon.setFrame(rect(0.0, 0.0, 24.0, 22.0));
-            self.strip.setFrame(rect(0.0, 0.0, panel_w, (row_y + 8.0).max(content_h)));
+            self.w.side_new.setFrame(rect(8.0, 8.0, pill_w, SIDE_ROW_H));
+            self.w.side_new_icon.setFrame(rect(8.0, (SIDE_ROW_H - 16.0) / 2.0, 16.0, 16.0));
+            place(&self.w.side_new_text, 30.0, SIDE_ROW_H / 2.0, pill_w - 70.0);
+            self.w.folder_add.setFrame(rect(pill_w - 28.0, 4.0, 24.0, 22.0));
+            self.w.folder_add_icon.setFrame(rect(0.0, 0.0, 24.0, 22.0));
+            self.w.strip.setFrame(rect(0.0, 0.0, panel_w, (row_y + 8.0).max(content_h)));
         } else {
             // Top bar: [folder chip][its tabs]… | loose tabs.
-            for (fi, f) in self.folders.iter().enumerate() {
-                if f.space != self.space {
+            for (fi, f) in self.w.folders.iter().enumerate() {
+                if f.space != self.w.space {
                     continue;
                 }
-                if let Some(fv) = self.folder_views.get(fi) {
+                if let Some(fv) = self.w.folder_views.get(fi) {
                     let fw = chip_w(fv);
                     fv.row.setHidden(false);
                     fv.row.setFrame(rect(x, y, fw, PILL_H));
                     fv.chevron.setImage(symbol_image(if f.open { "chevron.down" } else { "chevron.right" }, 8.5).as_deref());
                     fv.chevron.setFrame(rect(6.0, (PILL_H - 16.0) / 2.0, 16.0, 16.0));
                     place(&fv.name, 24.0, PILL_H / 2.0, fw - 30.0);
-                    self.rows.push((x, fw + 4.0, RowTarget::Folder(f.id)));
+                    self.w.rows.push((x, fw + 4.0, RowTarget::Folder(f.id)));
                     x += fw + 4.0;
                 }
                 if f.open {
-                    for &t in order.iter().filter(|&&t| self.tabs[t].folder == Some(f.id)) {
-                        place_pill(&self.tabs[t].view, x, y, pill_w, ph, &hint(t));
-                        self.rows.push((x, pill_w + 4.0, RowTarget::Tab(self.tabs[t].id)));
+                    for &t in order.iter().filter(|&&t| self.w.tabs[t].folder == Some(f.id)) {
+                        place_pill(&self.w.tabs[t].view, x, y, pill_w, ph, &hint(t));
+                        self.w.rows.push((x, pill_w + 4.0, RowTarget::Tab(self.w.tabs[t].id)));
                         x += pill_w + 4.0;
                     }
                 }
             }
-            self.folder_rule.setHidden(chips == 0.0);
+            self.w.folder_rule.setHidden(chips == 0.0);
             if chips > 0.0 {
-                self.folder_rule.setFrame(rect(x + 2.0, y + 6.0, 1.0, PILL_H - 12.0));
+                self.w.folder_rule.setFrame(rect(x + 2.0, y + 6.0, 1.0, PILL_H - 12.0));
                 x += 9.0;
             }
-            for &t in order.iter().filter(|&&t| self.tabs[t].folder.is_none()) {
-                place_pill(&self.tabs[t].view, x, y, pill_w, ph, &hint(t));
-                self.rows.push((x, pill_w + 4.0, RowTarget::Tab(self.tabs[t].id)));
+            for &t in order.iter().filter(|&&t| self.w.tabs[t].folder.is_none()) {
+                place_pill(&self.w.tabs[t].view, x, y, pill_w, ph, &hint(t));
+                self.w.rows.push((x, pill_w + 4.0, RowTarget::Tab(self.w.tabs[t].id)));
                 x += pill_w + 4.0;
             }
         }
-        self.plus.setFrame(rect(x, y, 28.0, PILL_H));
+        self.w.plus.setFrame(rect(x, y, 28.0, PILL_H));
 
         // Status line.
         let cy = STATUS_H / 2.0;
         let by = ((STATUS_H - 22.0) / 2.0).floor();
         let mut bx = 8.0;
-        for b in [&self.back, &self.forward, &self.reload] {
+        for b in [&self.w.back, &self.w.forward, &self.w.reload] {
             b.0.setFrame(rect(bx, by, 26.0, 22.0));
             b.1.setFrame(rect(0.0, 0.0, 26.0, 22.0));
             bx += 28.0;
         }
         let mut right = 8.0 + 34.0;
-        self.hint.setFrame(rect(w - right, by, 34.0, 22.0));
-        for b in self.ext_buttons.iter().rev() {
+        self.w.hint.setFrame(rect(w - right, by, 34.0, 22.0));
+        for b in self.w.ext_buttons.iter().rev() {
             right += 28.0;
             b.0.setFrame(rect(w - right, by, 26.0, 22.0));
             b.1.setFrame(rect(5.0, 3.0, 16.0, 16.0));
@@ -3213,17 +3459,17 @@ impl App {
         // Extensions and downloads are always in the bar; each says so
         // when it has nothing to show.
         right += 28.0;
-        self.ext_all.0.setFrame(rect(w - right, by, 26.0, 22.0));
-        self.ext_all.1.setFrame(rect(0.0, 0.0, 26.0, 22.0));
+        self.w.ext_all.0.setFrame(rect(w - right, by, 26.0, 22.0));
+        self.w.ext_all.1.setFrame(rect(0.0, 0.0, 26.0, 22.0));
         right += 28.0;
-        self.dl.button.setFrame(rect(w - right, by, 26.0, 22.0));
-        self.dl.button_icon.setFrame(rect(0.0, 0.0, 26.0, 22.0));
-        place(&self.hint_text, 0.0, 11.0, 34.0);
+        self.w.dl.button.setFrame(rect(w - right, by, 26.0, 22.0));
+        self.w.dl.button_icon.setFrame(rect(0.0, 0.0, 26.0, 22.0));
+        place(&self.w.hint_text, 0.0, 11.0, 34.0);
         let info_w = 230.0_f64.min((w - bx - right) * 0.4);
-        place(&self.info, w - right - 10.0 - info_w, cy, info_w);
+        place(&self.w.info, w - right - 10.0 - info_w, cy, info_w);
         let addr_w = w - bx - right - info_w - 28.0;
-        self.address.setFrame(rect(bx + 4.0, by, addr_w, 22.0));
-        place(&self.address_text, 8.0, 11.0, addr_w - 16.0);
+        self.w.address.setFrame(rect(bx + 4.0, by, addr_w, 22.0));
+        place(&self.w.address_text, 8.0, 11.0, addr_w - 16.0);
 
         self.sync_ext();
         self.layout_palette();
@@ -3235,13 +3481,13 @@ impl App {
     }
 
     fn layout_palette(&mut self) {
-        let size = self.root.bounds().size;
-        let p = &self.palette;
+        let size = self.w.root.bounds().size;
+        let p = &self.w.palette;
         p.scrim.setFrame(rect(0.0, 0.0, size.width, size.height));
         let n = p.items.len().min(ROWS);
         let w = PALETTE_W.min(size.width - 40.0);
         let h = INPUT_H + if n > 0 { 1.0 + 6.0 + n as f64 * ROW_H + 6.0 } else { 0.0 };
-        let top = self.title_h + TAB_H + 56.0;
+        let top = self.w.title_h + TAB_H + 56.0;
         p.panel.setFrame(rect(((size.width - w) / 2.0).round(), top.min((size.height - h - 20.0).max(0.0)), w, h));
         // The effect view is not flipped: lay it out from its top edge.
         p.fx.setFrame(rect(0.0, 0.0, w, h));
@@ -3277,18 +3523,18 @@ impl App {
     }
 
     fn paint_rows(&self) {
-        for (i, r) in self.palette.rows.iter().enumerate() {
-            let on = i == self.palette.selected;
+        for (i, r) in self.w.palette.rows.iter().enumerate() {
+            let on = i == self.w.palette.selected;
             set_bg(&r.row, &white(if on { 0.10 } else { 0.0 }));
             r.icon.setTextColor(Some(&rgb(if on { ACCENT } else { MUTED }, 1.0)));
         }
     }
 
     fn paint_tabs(&self) {
-        for (i, tab) in self.tabs.iter().enumerate() {
+        for (i, tab) in self.w.tabs.iter().enumerate() {
             let v = &tab.view;
-            let active = i == self.active;
-            let hover = self.hover_tab == Some(tab.id);
+            let active = i == self.w.active;
+            let hover = self.w.hover_tab == Some(tab.id);
             set_bg(&v.pill, &white(if active { 0.11 } else if hover { 0.05 } else { 0.0 }));
             let title = if !tab.title.is_empty() {
                 tab.title.clone()
@@ -3302,7 +3548,7 @@ impl App {
             }
             v.title.setTextColor(Some(&rgb(if active { TEXT } else { MUTED }, 1.0)));
             // The ⌘N hint and the × share one slot.
-            let show_close = hover || (active && self.tabs.len() > 1 && hover);
+            let show_close = hover || (active && self.w.tabs.len() > 1 && hover);
             v.close.setHidden(!show_close);
             v.hint.setHidden(show_close || v.title.isHidden());
             match self.icons.get(&tab.icon_url) {
@@ -3324,14 +3570,12 @@ impl App {
     }
 
     fn refresh_status(&mut self) {
-        let Some(tab) = self.tabs.get(self.active) else { return };
-        let title = if tab.title.is_empty() { "Dim".to_string() } else { tab.title.clone() };
-        set_text(&self.title, &title);
-        set_text(&self.address_text, &omnibox::display_url(&tab.url));
+        let Some(tab) = self.w.tabs.get(self.w.active) else { return };
+        set_text(&self.w.address_text, &omnibox::display_url(&tab.url));
         let (can_back, can_fwd) = unsafe { (tab.web.canGoBack(), tab.web.canGoForward()) };
-        self.back.1.setContentTintColor(Some(&rgb(if can_back { MUTED } else { FAINT }, if can_back { 1.0 } else { 0.5 })));
-        self.forward.1.setContentTintColor(Some(&rgb(if can_fwd { MUTED } else { FAINT }, if can_fwd { 1.0 } else { 0.5 })));
-        self.reload.1.setImage(symbol_image(if tab.loading { "xmark" } else { "arrow.clockwise" }, 10.5).as_deref());
+        self.w.back.1.setContentTintColor(Some(&rgb(if can_back { MUTED } else { FAINT }, if can_back { 1.0 } else { 0.5 })));
+        self.w.forward.1.setContentTintColor(Some(&rgb(if can_fwd { MUTED } else { FAINT }, if can_fwd { 1.0 } else { 0.5 })));
+        self.w.reload.1.setImage(symbol_image(if tab.loading { "xmark" } else { "arrow.clockwise" }, 10.5).as_deref());
 
         let mut parts: Vec<String> = Vec::new();
         // Running downloads: the first by name, the rest as a count.
@@ -3339,9 +3583,9 @@ impl App {
             let more = self.downloading.len() - 1;
             format!("↓ {} {}{}", palette::truncate(&d.name, 24), d.progress(), if more > 0 { format!(" +{more}") } else { String::new() })
         });
-        if !self.notice.is_empty() {
+        if !self.w.notice.is_empty() {
             parts.extend(downloading);
-            parts.push(self.notice.clone());
+            parts.push(self.w.notice.clone());
         } else {
             if let Some(v) = &self.update {
                 parts.push(format!("↑ {v}"));
@@ -3358,41 +3602,44 @@ impl App {
             } else if let Some(ms) = tab.load_ms {
                 parts.push(if ms >= 1000 { format!("{:.2} s", ms as f64 / 1000.0) } else { format!("{ms} ms") });
             }
-            let n = self.tabs.iter().filter(|t| t.space == self.space).count();
+            let n = self.w.tabs.iter().filter(|t| t.space == self.w.space).count();
             parts.push(format!("{n} tab{}", if n == 1 { "" } else { "s" }));
         }
-        set_text(&self.info, &parts.join("  ·  "));
+        set_text(&self.w.info, &parts.join("  ·  "));
 
         // Progress hairline under the tab bar.
-        let w = self.root.bounds().size.width;
+        let w = self.w.root.bounds().size.width;
         let show = tab.loading && tab.progress < 1.0;
-        self.progress.setHidden(!show);
+        self.w.progress.setHidden(!show);
         if show {
-            let f = self.content.frame();
-            self.progress.setFrame(rect(0.0, f.origin.y, (w * tab.progress.max(0.08)).round(), 2.0));
+            let f = self.w.content.frame();
+            self.w.progress.setFrame(rect(0.0, f.origin.y, (w * tab.progress.max(0.08)).round(), 2.0));
         }
     }
 
     fn save_session(&self) {
-        let f = self.window.frame();
+        let f = self.w.window.frame();
         let session = Session {
-            urls: self.tabs.iter().map(|t| t.url.clone()).filter(|u| !u.is_empty()).collect(),
-            titles: self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.title.clone()).collect(),
-            active: self.active,
+            urls: self.w.tabs.iter().map(|t| t.url.clone()).filter(|u| !u.is_empty()).collect(),
+            titles: self.w.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.title.clone()).collect(),
+            active: self.w.active,
             bounds: Some([f.origin.x as i32, f.origin.y as i32, f.size.width as i32, f.size.height as i32]),
         };
-        session.save(&self.data_dir);
+        // A private window is never written down.
+        let Some(dir) = self.w.dir.clone() else { return };
+        let _ = std::fs::create_dir_all(&dir);
+        session.save(&dir);
         let file = SpacesFile {
-            spaces: self.spaces.clone(),
-            active: self.space,
-            tab_spaces: self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.space).collect(),
-            tab_icons: self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.icon_url.clone()).collect(),
-            folders: self.folders.clone(),
-            tab_folders: self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.folder).collect(),
-            tab_homes: self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.home.clone()).collect(),
+            spaces: self.w.spaces.clone(),
+            active: self.w.space,
+            tab_spaces: self.w.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.space).collect(),
+            tab_icons: self.w.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.icon_url.clone()).collect(),
+            folders: self.w.folders.clone(),
+            tab_folders: self.w.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.folder).collect(),
+            tab_homes: self.w.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.home.clone()).collect(),
         };
         if let Ok(bytes) = serde_json::to_vec_pretty(&file) {
-            let _ = std::fs::write(self.data_dir.join("spaces.json"), bytes);
+            let _ = std::fs::write(dir.join("spaces.json"), bytes);
         }
     }
 
@@ -3406,41 +3653,41 @@ impl App {
     /// Tabs of the current space in the order they are shown: folder by
     /// folder, then the loose ones. `all` includes collapsed folders.
     fn display_order(&self, all: bool) -> Vec<usize> {
-        let here = |t: &usize| self.tabs[*t].space == self.space;
-        let known = |f: u32| self.folders.iter().any(|d| d.id == f && d.space == self.space);
+        let here = |t: &usize| self.w.tabs[*t].space == self.w.space;
+        let known = |f: u32| self.w.folders.iter().any(|d| d.id == f && d.space == self.w.space);
         let mut out = Vec::new();
-        for f in self.folders.iter().filter(|f| f.space == self.space && (all || f.open)) {
-            out.extend((0..self.tabs.len()).filter(here).filter(|&t| self.tabs[t].folder == Some(f.id)));
+        for f in self.w.folders.iter().filter(|f| f.space == self.w.space && (all || f.open)) {
+            out.extend((0..self.w.tabs.len()).filter(here).filter(|&t| self.w.tabs[t].folder == Some(f.id)));
         }
-        out.extend((0..self.tabs.len()).filter(here).filter(|&t| self.tabs[t].folder.map(|f| !known(f)).unwrap_or(true)));
+        out.extend((0..self.w.tabs.len()).filter(here).filter(|&t| self.w.tabs[t].folder.map(|f| !known(f)).unwrap_or(true)));
         out
     }
 
     // ---- folders and dragging -------------------------------------------
 
     fn rebuild_folder_views(&mut self) {
-        for fv in self.folder_views.drain(..) {
+        for fv in self.w.folder_views.drain(..) {
             fv.row.removeFromSuperview();
         }
-        for f in &self.folders {
+        for f in &self.w.folders {
             let row = DimView::new(self.mtm, Role::Folder, f.id);
             set_radius(&row, 7.0);
             let chevron = symbol(self.mtm, "chevron.right", 8.5, &rgb(FAINT, 1.0));
             let name = label(self.mtm, &f.name, &font(12.0, false, true), &rgb(MUTED, 1.0));
             row.addSubview(&chevron);
             row.addSubview(&name);
-            self.strip.addSubview(&row);
-            self.folder_views.push(FolderView { row, chevron, name });
+            self.w.strip.addSubview(&row);
+            self.w.folder_views.push(FolderView { row, chevron, name });
         }
         // Layout moves the rows to whichever tab strip is showing.
-        self.pills_vertical = None;
+        self.w.pills_vertical = None;
     }
 
     fn new_folder(&mut self, name: &str) -> u32 {
         let id = self.next_folder;
         self.next_folder += 1;
         let name = if name.trim().is_empty() { "New Folder".to_string() } else { name.trim().to_string() };
-        self.folders.push(FolderDef { id, name, space: self.space, open: true });
+        self.w.folders.push(FolderDef { id, name, space: self.w.space, open: true });
         self.rebuild_folder_views();
         self.layout();
         self.save_session();
@@ -3448,13 +3695,13 @@ impl App {
     }
 
     fn delete_folder(&mut self, id: u32) {
-        for tab in &mut self.tabs {
+        for tab in &mut self.w.tabs {
             if tab.folder == Some(id) {
                 tab.folder = None;
                 tab.home = None;
             }
         }
-        self.folders.retain(|f| f.id != id);
+        self.w.folders.retain(|f| f.id != id);
         self.rebuild_folder_views();
         self.layout();
         self.save_session();
@@ -3462,14 +3709,14 @@ impl App {
 
     /// Put a tab in a folder (keeping its current address) or take it out.
     fn set_folder(&mut self, i: usize, folder: Option<u32>) {
-        let Some(tab) = self.tabs.get_mut(i) else { return };
+        let Some(tab) = self.w.tabs.get_mut(i) else { return };
         if tab.folder == folder {
             return;
         }
         tab.folder = folder;
         tab.home = folder.map(|_| tab.url.clone()).filter(|u| !u.is_empty());
         tab.home_title = folder.map(|_| tab.title.clone()).filter(|t| !t.is_empty());
-        if let Some(f) = self.folders.iter_mut().find(|f| Some(f.id) == folder) {
+        if let Some(f) = self.w.folders.iter_mut().find(|f| Some(f.id) == folder) {
             f.open = true;
         }
     }
@@ -3477,46 +3724,46 @@ impl App {
     /// Move the tab at `from` so it sits where `to` is, keeping the active
     /// tab active.
     fn move_tab(&mut self, from: usize, to: usize) {
-        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+        if from == to || from >= self.w.tabs.len() || to >= self.w.tabs.len() {
             return;
         }
-        let active = self.tabs.get(self.active).map(|t| t.id);
-        let tab = self.tabs.remove(from);
-        self.tabs.insert(to, tab);
+        let active = self.w.tabs.get(self.w.active).map(|t| t.id);
+        let tab = self.w.tabs.remove(from);
+        self.w.tabs.insert(to, tab);
         if let Some(i) = active.and_then(|id| self.index_of(id)) {
-            self.active = i;
+            self.w.active = i;
         }
     }
 
     /// Live reorder while a tab is dragged; folders accept drops.
     fn tab_drag(&mut self, id: u32, x: f64, y: f64, done: bool) {
         if done {
-            self.drag_origin = None;
-            if let Some(ghost) = self.drag_ghost.take() {
+            self.w.drag_origin = None;
+            if let Some(ghost) = self.w.drag_ghost.take() {
                 ghost.removeFromSuperview();
             }
             if let Some(i) = self.index_of(id) {
-                self.tabs[i].view.pill.setAlphaValue(1.0);
+                self.w.tabs[i].view.pill.setAlphaValue(1.0);
             }
-            if std::mem::take(&mut self.dragging) {
+            if std::mem::take(&mut self.w.dragging) {
                 self.save_session();
             }
             return;
         }
-        let Some((ox, oy)) = self.drag_origin else {
-            self.drag_origin = Some((x, y));
+        let Some((ox, oy)) = self.w.drag_origin else {
+            self.w.drag_origin = Some((x, y));
             return;
         };
-        if !self.dragging && (x - ox).abs() < 5.0 && (y - oy).abs() < 5.0 {
+        if !self.w.dragging && (x - ox).abs() < 5.0 && (y - oy).abs() < 5.0 {
             return;
         }
-        self.dragging = true;
+        self.w.dragging = true;
         let Some(i) = self.index_of(id) else { return };
         // The pointer carries a picture of the tab; its slot in the strip
         // is dimmed to show where it will land.
-        let at = self.root.convertPoint_fromView(NSPoint::new(x, y), None);
-        if self.drag_ghost.is_none() {
-            let pill = &self.tabs[i].view.pill;
+        let at = self.w.root.convertPoint_fromView(NSPoint::new(x, y), None);
+        if self.w.drag_ghost.is_none() {
+            let pill = &self.w.tabs[i].view.pill;
             let bounds = pill.bounds();
             if let Some(rep) = pill.bitmapImageRepForCachingDisplayInRect(bounds) {
                 pill.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
@@ -3524,45 +3771,45 @@ impl App {
                 image.addRepresentation(&rep);
                 let ghost = NSImageView::new(self.mtm);
                 ghost.setImage(Some(&image));
-                let frame = self.root.convertRect_fromView(bounds, Some(pill));
+                let frame = self.w.root.convertRect_fromView(bounds, Some(pill));
                 ghost.setFrame(frame);
                 set_bg(&ghost, &rgb(0x2A2F3A, 1.0));
                 set_radius(&ghost, 7.0);
                 // Hold it where it was grabbed (the mouse-down point).
-                let down = self.root.convertPoint_fromView(NSPoint::new(ox, oy), None);
-                self.drag_grab = (down.x - frame.origin.x, down.y - frame.origin.y);
-                self.root.addSubview(&ghost);
-                self.drag_ghost = Some(ghost);
+                let down = self.w.root.convertPoint_fromView(NSPoint::new(ox, oy), None);
+                self.w.drag_grab = (down.x - frame.origin.x, down.y - frame.origin.y);
+                self.w.root.addSubview(&ghost);
+                self.w.drag_ghost = Some(ghost);
             }
-            self.tabs[i].view.pill.setAlphaValue(0.3);
+            self.w.tabs[i].view.pill.setAlphaValue(0.3);
         }
-        if let Some(ghost) = &self.drag_ghost {
-            ghost.setFrameOrigin(NSPoint::new(at.x - self.drag_grab.0, at.y - self.drag_grab.1));
+        if let Some(ghost) = &self.w.drag_ghost {
+            ghost.setFrameOrigin(NSPoint::new(at.x - self.w.drag_grab.0, at.y - self.w.drag_grab.1));
         }
         let vertical = self.config.vertical_tabs;
         // Pointer along the tab strip's axis.
-        let p = if vertical { self.strip.convertPoint_fromView(NSPoint::new(x, y), None).y } else { self.tabbar.convertPoint_fromView(NSPoint::new(x, y), None).x };
-        let hit = self.rows.iter().find(|r| p >= r.0 && p < r.0 + r.1).map(|r| r.2);
+        let p = if vertical { self.w.strip.convertPoint_fromView(NSPoint::new(x, y), None).y } else { self.w.tabbar.convertPoint_fromView(NSPoint::new(x, y), None).x };
+        let hit = self.w.rows.iter().find(|r| p >= r.0 && p < r.0 + r.1).map(|r| r.2);
         match hit {
             Some(RowTarget::Tab(other)) if other != id => {
                 let Some(t) = self.index_of(other) else { return };
-                let folder = self.tabs[t].folder;
+                let folder = self.w.tabs[t].folder;
                 self.set_folder(i, folder);
                 self.move_tab(i, t);
             }
-            Some(RowTarget::Folder(f)) if self.tabs[i].folder != Some(f) => {
+            Some(RowTarget::Folder(f)) if self.w.tabs[i].folder != Some(f) => {
                 self.set_folder(i, Some(f));
-                let last = self.tabs.len() - 1;
+                let last = self.w.tabs.len() - 1;
                 self.move_tab(i, last);
             }
             None => {
                 // Past everything: a loose tab at the end.
-                let bottom = self.rows.last().map(|r| r.0 + r.1).unwrap_or(0.0);
-                if p < bottom || (self.tabs[i].folder.is_none() && i == self.tabs.len() - 1) {
+                let bottom = self.w.rows.last().map(|r| r.0 + r.1).unwrap_or(0.0);
+                if p < bottom || (self.w.tabs[i].folder.is_none() && i == self.w.tabs.len() - 1) {
                     return;
                 }
                 self.set_folder(i, None);
-                let last = self.tabs.len() - 1;
+                let last = self.w.tabs.len() - 1;
                 self.move_tab(i, last);
             }
             _ => return,
@@ -3574,9 +3821,9 @@ impl App {
         if name.trim().is_empty() {
             return;
         }
-        if let Some(fi) = self.folders.iter().position(|f| f.id == id) {
-            self.folders[fi].name = name.trim().to_string();
-            set_text(&self.folder_views[fi].name, name.trim());
+        if let Some(fi) = self.w.folders.iter().position(|f| f.id == id) {
+            self.w.folders[fi].name = name.trim().to_string();
+            set_text(&self.w.folder_views[fi].name, name.trim());
             self.layout();
             self.save_session();
         }
@@ -3607,43 +3854,43 @@ impl App {
         let view: Retained<NSView> = if role == Role::Folder {
             add("Rename Folder…", 30);
             add("Delete Folder", 31);
-            let Some(fi) = self.folders.iter().position(|f| f.id == id) else { return };
-            Retained::into_super(self.folder_views[fi].row.clone())
+            let Some(fi) = self.w.folders.iter().position(|f| f.id == id) else { return };
+            Retained::into_super(self.w.folder_views[fi].row.clone())
         } else {
             let Some(i) = self.index_of(id) else { return };
-            if self.tabs[i].folder.is_some() {
+            if self.w.tabs[i].folder.is_some() {
                 add("Remove from Folder", 21);
             }
             add("New Folder with This Tab", 22);
             menu.addItem(&NSMenuItem::separatorItem(mtm));
             add("Close Tab", 20);
-            Retained::into_super(self.tabs[i].view.pill.clone())
+            Retained::into_super(self.w.tabs[i].view.pill.clone())
         };
         menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(12.0, view.bounds().size.height), Some(&view));
     }
 
     fn rebuild_space_chips(&mut self) {
-        for c in self.space_chips.drain(..) {
+        for c in self.w.space_chips.drain(..) {
             c.chip.removeFromSuperview();
         }
-        for (i, s) in self.spaces.iter().enumerate() {
+        for (i, s) in self.w.spaces.iter().enumerate() {
             let chip = DimView::new(self.mtm, Role::Space, i as u32);
             let dot = NSView::new(self.mtm);
             dot.setWantsLayer(true);
             let name = label(self.mtm, &s.name, &font(11.5, false, true), &rgb(TEXT, 1.0));
             chip.addSubview(&dot);
             chip.addSubview(&name);
-            self.spacebar.addSubview(&chip);
-            self.space_chips.push(SpaceChip { chip, dot, name });
+            self.w.spacebar.addSubview(&chip);
+            self.w.space_chips.push(SpaceChip { chip, dot, name });
         }
     }
 
     /// Dots when idle; named chips (and a +) while the mouse is on the bar.
     fn layout_spaces(&self) {
-        let bar = self.spacebar.bounds().size;
-        let open = self.spaces_hover;
+        let bar = self.w.spacebar.bounds().size;
+        let open = self.w.spaces_hover;
         let h = if open { 20.0 } else { 14.0 };
-        let widths: Vec<f64> = self.space_chips.iter().map(|c| if open { 8.0 + 8.0 + 6.0 + c.name.fittingSize().width.ceil() + 8.0 } else { 14.0 }).collect();
+        let widths: Vec<f64> = self.w.space_chips.iter().map(|c| if open { 8.0 + 8.0 + 6.0 + c.name.fittingSize().width.ceil() + 8.0 } else { 14.0 }).collect();
         let gap = if open { 4.0 } else { 3.0 };
         let add_w = if open { 22.0 + gap } else { 0.0 };
         let total: f64 = widths.iter().sum::<f64>() + gap * (widths.len().saturating_sub(1)) as f64 + add_w;
@@ -3652,9 +3899,9 @@ impl App {
         let window_w = bar.width + 84.0;
         let mut x = ((window_w - total) / 2.0 - 84.0).max(4.0).round();
         let y = ((bar.height - h) / 2.0).round();
-        for (i, c) in self.space_chips.iter().enumerate() {
-            let active = i == self.space;
-            let color = self.spaces.get(i).map(|s| s.color).unwrap_or(MUTED);
+        for (i, c) in self.w.space_chips.iter().enumerate() {
+            let active = i == self.w.space;
+            let color = self.w.spaces.get(i).map(|s| s.color).unwrap_or(MUTED);
             c.chip.setFrame(rect(x, y, widths[i], h));
             set_radius(&c.chip, h / 2.0);
             set_bg(&c.chip, &white(if open && active { 0.12 } else { 0.0 }));
@@ -3668,18 +3915,18 @@ impl App {
             place(&c.name, 22.0, h / 2.0, widths[i] - 28.0);
             x += widths[i] + gap;
         }
-        self.space_add.setHidden(!open);
-        self.space_add.setFrame(rect(x, y, 22.0, h));
-        self.space_add_icon.setFrame(rect(0.0, 0.0, 22.0, h));
+        self.w.space_add.setHidden(!open);
+        self.w.space_add.setFrame(rect(x, y, 22.0, h));
+        self.w.space_add_icon.setFrame(rect(0.0, 0.0, 22.0, h));
     }
 
     fn switch_space(&mut self, i: usize) {
-        if i >= self.spaces.len() || i == self.space {
+        if i >= self.w.spaces.len() || i == self.w.space {
             return;
         }
-        self.space = i;
-        let last = self.space_last.get(&i).and_then(|id| self.index_of(*id)).filter(|&t| self.tabs[t].space == i);
-        match last.or_else(|| self.tabs.iter().position(|t| t.space == i)) {
+        self.w.space = i;
+        let last = self.w.space_last.get(&i).and_then(|id| self.index_of(*id)).filter(|&t| self.w.tabs[t].space == i);
+        match last.or_else(|| self.w.tabs.iter().position(|t| t.space == i)) {
             Some(t) => self.activate(t),
             None => {
                 // An empty space starts with a fresh tab.
@@ -3693,45 +3940,45 @@ impl App {
     }
 
     fn new_space(&mut self, name: &str) {
-        let color = SPACE_COLORS[self.spaces.len() % SPACE_COLORS.len()].1;
-        let name = if name.trim().is_empty() { format!("Space {}", self.spaces.len() + 1) } else { name.trim().to_string() };
-        self.spaces.push(SpaceDef { name, color });
+        let color = SPACE_COLORS[self.w.spaces.len() % SPACE_COLORS.len()].1;
+        let name = if name.trim().is_empty() { format!("Space {}", self.w.spaces.len() + 1) } else { name.trim().to_string() };
+        self.w.spaces.push(SpaceDef { name, color });
         self.rebuild_space_chips();
-        self.switch_space(self.spaces.len() - 1);
+        self.switch_space(self.w.spaces.len() - 1);
     }
 
     fn delete_space(&mut self, i: usize) {
-        if self.spaces.len() < 2 || i >= self.spaces.len() {
+        if self.w.spaces.len() < 2 || i >= self.w.spaces.len() {
             return;
         }
         // Its tabs move to the neighbouring space rather than being closed.
         let to = if i == 0 { 0 } else { i - 1 };
-        for tab in &mut self.tabs {
+        for tab in &mut self.w.tabs {
             if tab.space == i {
                 tab.space = to;
             } else if tab.space > i {
                 tab.space -= 1;
             }
         }
-        for f in &mut self.folders {
+        for f in &mut self.w.folders {
             if f.space == i {
                 f.space = to;
             } else if f.space > i {
                 f.space -= 1;
             }
         }
-        self.spaces.remove(i);
-        self.space_last.clear();
-        self.space = self.tabs.get(self.active).map(|t| t.space).unwrap_or(0);
+        self.w.spaces.remove(i);
+        self.w.space_last.clear();
+        self.w.space = self.w.tabs.get(self.w.active).map(|t| t.space).unwrap_or(0);
         self.rebuild_space_chips();
         self.layout();
         self.save_session();
     }
 
     fn rename_space(&mut self, i: usize, name: &str) {
-        if let (Some(s), false) = (self.spaces.get_mut(i), name.trim().is_empty()) {
+        if let (Some(s), false) = (self.w.spaces.get_mut(i), name.trim().is_empty()) {
             s.name = name.trim().to_string();
-            if let Some(c) = self.space_chips.get(i) {
+            if let Some(c) = self.w.space_chips.get(i) {
                 set_text(&c.name, &s.name);
             }
             self.layout_spaces();
@@ -3741,7 +3988,7 @@ impl App {
 
     /// Right-click on a space: rename, recolor, delete.
     fn space_context_menu(&mut self, i: usize) {
-        let Some(chip) = self.space_chips.get(i).map(|c| c.chip.clone()) else { return };
+        let Some(chip) = self.w.space_chips.get(i).map(|c| c.chip.clone()) else { return };
         let mtm = self.mtm;
         let menu = NSMenu::new(mtm);
         let add = |title: &str, code: isize, image: Option<Retained<NSImage>>, on: bool| {
@@ -3759,11 +4006,11 @@ impl App {
                 let colors = NSArray::from_retained_slice(&[rgb(*color, 1.0)]);
                 img.imageWithSymbolConfiguration(&NSImageSymbolConfiguration::configurationWithPaletteColors(&colors))
             });
-            add(name, 10 + c as isize, swatch, self.spaces[i].color == *color);
+            add(name, 10 + c as isize, swatch, self.w.spaces[i].color == *color);
         }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         add("New Space", 2, None, false);
-        if self.spaces.len() > 1 {
+        if self.w.spaces.len() > 1 {
             add("Delete Space", 1, None, false);
         }
         menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, chip.bounds().size.height + 6.0), Some(&chip));
@@ -3774,7 +4021,7 @@ impl App {
         let id = i as u32;
         match code {
             0 => {
-                let Some(current) = self.spaces.get(i).map(|s| s.name.clone()) else { return };
+                let Some(current) = self.w.spaces.get(i).map(|s| s.name.clone()) else { return };
                 if let Some(name) = self.prompt("Rename Space", &current) {
                     self.rename_space(i, &name);
                 }
@@ -3802,7 +4049,7 @@ impl App {
             }
             // Folder menu.
             30 => {
-                let Some(current) = self.folders.iter().find(|f| f.id == id).map(|f| f.name.clone()) else { return };
+                let Some(current) = self.w.folders.iter().find(|f| f.id == id).map(|f| f.name.clone()) else { return };
                 if let Some(name) = self.prompt("Rename Folder", &current) {
                     self.rename_folder(id, &name);
                 }
@@ -3817,10 +4064,10 @@ impl App {
             }
             1 => self.delete_space(i),
             2 => self.new_space(""),
-            3 => self.switch_space((self.space + 1) % self.spaces.len()),
-            4 => self.switch_space((self.space + self.spaces.len() - 1) % self.spaces.len()),
+            3 => self.switch_space((self.w.space + 1) % self.w.spaces.len()),
+            4 => self.switch_space((self.w.space + self.w.spaces.len() - 1) % self.w.spaces.len()),
             c if c >= 10 => {
-                if let (Some(s), Some(color)) = (self.spaces.get_mut(i), SPACE_COLORS.get((c - 10) as usize)) {
+                if let (Some(s), Some(color)) = (self.w.spaces.get_mut(i), SPACE_COLORS.get((c - 10) as usize)) {
                     s.color = color.1;
                     self.layout_spaces();
                     self.save_session();
@@ -3832,30 +4079,30 @@ impl App {
 
     /// One switch per swipe: accumulate until it is clearly horizontal.
     fn space_scroll(&mut self, dx: f64, began: bool, gesture: bool, momentum: bool) {
-        if momentum || self.spaces.len() < 2 {
+        if momentum || self.w.spaces.len() < 2 {
             return;
         }
         if gesture {
             if began {
-                self.swipe = 0.0;
-                self.swiped = false;
+                self.w.swipe = 0.0;
+                self.w.swiped = false;
             }
-            self.swipe += dx;
-            if self.swiped || self.swipe.abs() < 36.0 {
+            self.w.swipe += dx;
+            if self.w.swiped || self.w.swipe.abs() < 36.0 {
                 return;
             }
-            self.swiped = true;
+            self.w.swiped = true;
         } else {
             // A mouse wheel has no gesture: one step per notch, rate-limited.
-            if dx.abs() < 1.0 || self.last_wheel.elapsed().as_millis() < 250 {
+            if dx.abs() < 1.0 || self.w.last_wheel.elapsed().as_millis() < 250 {
                 return;
             }
-            self.last_wheel = Instant::now();
-            self.swipe = dx;
+            self.w.last_wheel = Instant::now();
+            self.w.swipe = dx;
         }
-        let n = self.spaces.len();
+        let n = self.w.spaces.len();
         // Fingers moving left (negative) bring in the next space.
-        let next = if self.swipe < 0.0 { (self.space + 1).min(n - 1) } else { self.space.saturating_sub(1) };
+        let next = if self.w.swipe < 0.0 { (self.w.space + 1).min(n - 1) } else { self.w.space.saturating_sub(1) };
         self.switch_space(next);
     }
 
@@ -3880,11 +4127,11 @@ impl App {
                 None => r#"{"ok":false,"error":"unknown command"}"#.into(),
             },
             "type" => {
-                if self.palette.open {
+                if self.w.palette.open {
                     let text = format!("{}{}", self.palette_text(), rest);
-                    set_text(&self.palette.input, &text);
+                    set_text(&self.w.palette.input, &text);
                     // Caret at the end, as after real typing.
-                    if let Some(editor) = self.palette.input.currentEditor() {
+                    if let Some(editor) = self.w.palette.input.currentEditor() {
                         editor.setSelectedRange(NSRange::new(text.encode_utf16().count(), 0));
                     }
                     self.palette_changed();
@@ -3923,7 +4170,7 @@ impl App {
                     _ => None,
                 };
                 let index: usize = rest.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-                let id = if role == Some(Role::ExtAction) { index as u32 } else { self.tabs.get(index).map(|t| t.id).unwrap_or(0) };
+                let id = if role == Some(Role::ExtAction) { index as u32 } else { self.w.tabs.get(index).map(|t| t.id).unwrap_or(0) };
                 match role {
                     Some(r) => {
                         self.click(r, id);
@@ -3944,8 +4191,8 @@ impl App {
                 ok
             }
             "settext" => {
-                if self.palette.open {
-                    set_text(&self.palette.input, rest);
+                if self.w.palette.open {
+                    set_text(&self.w.palette.input, rest);
                     self.palette_changed();
                 }
                 ok
@@ -3975,8 +4222,8 @@ impl App {
                 // drag-hold <tab index> <x> <y>: like drag-tab but the
                 // button stays down (drag-tab ends it), to inspect the preview.
                 let v: Vec<f64> = rest.split(' ').filter_map(|p| p.parse().ok()).collect();
-                if let (Some(id), true) = (self.tabs.get(v.first().copied().unwrap_or(0.0) as usize).map(|t| t.id), v.len() >= 3) {
-                    let h = self.root.bounds().size.height;
+                if let (Some(id), true) = (self.w.tabs.get(v.first().copied().unwrap_or(0.0) as usize).map(|t| t.id), v.len() >= 3) {
+                    let h = self.w.root.bounds().size.height;
                     self.tab_drag(id, v[1] - 20.0, h - v[2] - 20.0, false);
                     self.tab_drag(id, v[1], h - v[2], false);
                 }
@@ -3985,11 +4232,11 @@ impl App {
             "drag-tab" => {
                 // drag-tab <tab index> <x> <y>  (window point, top-left origin)
                 let v: Vec<f64> = rest.split(' ').filter_map(|p| p.parse().ok()).collect();
-                let (Some(id), true) = (self.tabs.get(v.first().copied().unwrap_or(0.0) as usize).map(|t| t.id), v.len() >= 3) else {
+                let (Some(id), true) = (self.w.tabs.get(v.first().copied().unwrap_or(0.0) as usize).map(|t| t.id), v.len() >= 3) else {
                     let _ = reply.send(r#"{"ok":false,"error":"usage: drag-tab index x y"}"#.into());
                     return;
                 };
-                let h = self.root.bounds().size.height;
+                let h = self.w.root.bounds().size.height;
                 self.tab_drag(id, v[1] - 20.0, h - v[2] - 20.0, false);
                 self.tab_drag(id, v[1], h - v[2], false);
                 self.tab_drag(id, v[1], h - v[2], true);
@@ -4019,8 +4266,8 @@ impl App {
                 // Which view would a real click at (x, y from top-left) reach?
                 let mut it = rest.split(' ').filter_map(|v| v.parse::<f64>().ok());
                 let (x, y) = (it.next().unwrap_or(0.0), it.next().unwrap_or(0.0));
-                let h = self.window.frame().size.height;
-                let top = unsafe { self.root.superview() };
+                let h = self.w.window.frame().size.height;
+                let top = unsafe { self.w.root.superview() };
                 let hit = top.and_then(|t| t.hitTest(NSPoint::new(x, h - y)));
                 match hit {
                     Some(v) => {
@@ -4040,6 +4287,24 @@ impl App {
                 match &self.updater {
                     Some(u) => u.probe(),
                     None => {}
+                }
+                ok
+            }
+            "window" => {
+                // window new | private | close | focus <number>
+                let (what, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+                match what {
+                    "new" => self.open_window(None, false),
+                    "private" => self.open_window(None, true),
+                    "close" => self.w.window.close(),
+                    "focus" => {
+                        if let Ok(n) = arg.parse::<isize>() {
+                            if self.focus(n) {
+                                self.key = n;
+                            }
+                        }
+                    }
+                    _ => {}
                 }
                 ok
             }
@@ -4130,7 +4395,7 @@ impl App {
             }
             "hover" | "unhover" => {
                 let index: usize = rest.parse().unwrap_or(0);
-                match self.tabs.get(index).map(|t| t.id) {
+                match self.w.tabs.get(index).map(|t| t.id) {
                     Some(id) => {
                         self.hover(Role::Tab, id, verb == "hover");
                         ok
@@ -4139,7 +4404,7 @@ impl App {
                 }
             }
             "eval" => {
-                let Some(tab) = self.tabs.get(self.active) else {
+                let Some(tab) = self.w.tabs.get(self.w.active) else {
                     let _ = reply.send(r#"{"ok":false,"error":"no tab"}"#.into());
                     return;
                 };
@@ -4169,6 +4434,7 @@ impl App {
 
     fn state_json(&self) -> String {
         let tabs: Vec<String> = self
+            .w
             .tabs
             .iter()
             .enumerate()
@@ -4179,7 +4445,7 @@ impl App {
                     t.id,
                     json(&t.title),
                     json(&t.url),
-                    i == self.active,
+                    i == self.w.active,
                     t.loading,
                     t.pending.is_some(),
                     t.space,
@@ -4194,21 +4460,21 @@ impl App {
                 )
             })
             .collect();
-        let items: Vec<String> = self.palette.items.iter().map(|i| format!(r#"{{"title":{},"detail":{}}}"#, json(&i.title), json(&i.detail))).collect();
-        let f = self.window.frame();
+        let items: Vec<String> = self.w.palette.items.iter().map(|i| format!(r#"{{"title":{},"detail":{}}}"#, json(&i.title), json(&i.detail))).collect();
+        let f = self.w.window.frame();
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
-            self.palette.open,
-            json(&self.palette.count.stringValue().to_string()),
-            self.palette.mode,
+            self.w.palette.open,
+            json(&self.w.palette.count.stringValue().to_string()),
+            self.w.palette.mode,
             json(&self.palette_text()),
-            self.palette.selected,
+            self.w.palette.selected,
             items.join(","),
-            json(&self.address_text.stringValue().to_string()),
-            json(&self.info.stringValue().to_string()),
+            json(&self.w.address_text.stringValue().to_string()),
+            json(&self.w.info.stringValue().to_string()),
             self.updater.is_some(),
             json(self.update.as_deref().unwrap_or("")),
             serde_json::to_string(&self.extensions.iter().map(|e| e.0.clone()).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
@@ -4216,15 +4482,15 @@ impl App {
             self.config.block_trackers,
             self.full.len(),
             self.full_building,
-            self.drag_ghost.is_some(),
-            serde_json::to_string(&self.folders).unwrap_or_else(|_| "[]".into()),
-            self.space,
-            self.spaces_hover,
-            serde_json::to_string(&self.spaces).unwrap_or_else(|_| "[]".into()),
+            self.w.drag_ghost.is_some(),
+            serde_json::to_string(&self.w.folders).unwrap_or_else(|_| "[]".into()),
+            self.w.space,
+            self.w.spaces_hover,
+            serde_json::to_string(&self.w.spaces).unwrap_or_else(|_| "[]".into()),
             self.config.vertical_tabs,
-            !self.sidebar.isHidden(),
-            !self.side_peek.isHidden(),
-            self.content.frame().origin.x,
+            !self.w.sidebar.isHidden(),
+            !self.w.side_peek.isHidden(),
+            self.w.content.frame().origin.x,
             serde_json::to_string(&self.downloading.values().map(|d| (d.name.clone(), d.progress())).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&self.downloads).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&perms::list()).unwrap_or_else(|_| "[]".into()),
@@ -4238,18 +4504,21 @@ impl App {
             self.settings.as_ref().map(|ui| ui.window.windowNumber()).unwrap_or(0),
             serde_json::to_string(&self.config).unwrap_or_else(|_| "{}".into()),
             serde_json::to_string(&self.ext_menu.itemArray().iter().map(|i| i.title().to_string()).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
-            !self.dl.button.isHidden(),
-            self.dl.popover.isShown(),
-            json(&if self.dl.empty.isHidden() { String::new() } else { self.dl.empty.stringValue().to_string() }),
-            self.dl.list.frame().size.height,
-            self.dl.scroll.frame().size.height,
-            serde_json::to_string(&self.dl.shown.iter().enumerate().map(|(i, r)| {
+            !self.w.dl.button.isHidden(),
+            self.w.dl.popover.isShown(),
+            json(&if self.w.dl.empty.isHidden() { String::new() } else { self.w.dl.empty.stringValue().to_string() }),
+            self.w.dl.list.frame().size.height,
+            self.w.dl.scroll.frame().size.height,
+            serde_json::to_string(&self.w.dl.shown.iter().enumerate().map(|(i, r)| {
                 let kind = match r { DownloadRow::Active(_) => "active", DownloadRow::Stopped(_) => "stopped", DownloadRow::Done(_) => "done" };
-                let v = &self.dl.rows[i];
+                let v = &self.w.dl.rows[i];
                 (kind.to_string(), v.name.stringValue().to_string(), v.detail.stringValue().to_string())
             }).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
-            json(&self.title.stringValue().to_string()),
-            self.window.windowNumber(),
+            1 + self.others.len(),
+            self.w.private,
+            serde_json::to_string(&std::iter::once(&self.w).chain(self.others.iter()).map(|w| w.id).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
+            json(self.w.tabs.get(self.w.active).map(|t| t.title.as_str()).unwrap_or("")),
+            self.w.window.windowNumber(),
             f.origin.x as i64,
             (screen_h - f.origin.y - f.size.height) as i64,
             f.size.width as i64,

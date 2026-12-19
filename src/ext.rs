@@ -16,15 +16,36 @@ use objc2_web_kit::*;
 use std::cell::{Cell, RefCell};
 
 thread_local! {
-    static WINDOW: RefCell<Option<Retained<ExtWindow>>> = const { RefCell::new(None) };
+    /// Every open browser window, and the one the user is in.
+    static WINDOWS: RefCell<Vec<Retained<ExtWindow>>> = const { RefCell::new(Vec::new()) };
+    static FOCUSED: RefCell<Option<Retained<ExtWindow>>> = const { RefCell::new(None) };
 }
 
-pub fn window() -> Option<Retained<ExtWindow>> {
-    WINDOW.with(|w| w.borrow().clone())
+pub fn windows() -> Vec<Retained<ExtWindow>> {
+    WINDOWS.with(|w| w.borrow().clone())
 }
 
-pub fn set_window(window: &Retained<ExtWindow>) {
-    WINDOW.with(|w| *w.borrow_mut() = Some(window.clone()));
+pub fn focused() -> Option<Retained<ExtWindow>> {
+    FOCUSED.with(|w| w.borrow().clone()).or_else(|| windows().into_iter().next())
+}
+
+pub fn add_window(window: &Retained<ExtWindow>) {
+    WINDOWS.with(|w| w.borrow_mut().push(window.clone()));
+    set_focused(window);
+}
+
+pub fn remove_window(window: &Retained<ExtWindow>) {
+    WINDOWS.with(|w| w.borrow_mut().retain(|x| Retained::as_ptr(x) != Retained::as_ptr(window)));
+    FOCUSED.with(|f| {
+        let gone = f.borrow().as_ref().map(|x| Retained::as_ptr(x) == Retained::as_ptr(window)).unwrap_or(false);
+        if gone {
+            *f.borrow_mut() = None;
+        }
+    });
+}
+
+pub fn set_focused(window: &Retained<ExtWindow>) {
+    FOCUSED.with(|w| *w.borrow_mut() = Some(window.clone()));
 }
 
 pub struct TabIvars {
@@ -47,7 +68,9 @@ define_class!(
     unsafe impl WKWebExtensionTab for ExtTab {
         #[unsafe(method_id(windowForWebExtensionContext:))]
         fn window(&self, _ctx: &WKWebExtensionContext) -> Option<Retained<ProtocolObject<dyn WKWebExtensionWindow>>> {
-            window().map(ProtocolObject::from_retained)
+            // The window whose tab list holds this tab.
+            let id = self.ivars().id;
+            windows().into_iter().find(|w| w.ivars().tabs.borrow().iter().any(|t| t.ivars().id == id)).map(ProtocolObject::from_retained)
         }
 
         #[unsafe(method(indexInWindowForWebExtensionContext:))]

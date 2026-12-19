@@ -151,6 +151,17 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication, handler: &Handler) ->
             current = Some((*menu, submenu(mtm, &bar, menu)));
         }
         let target = &current.as_ref().unwrap().1;
+        if *menu == "File" && *title == "New Tab" {
+            for (label, key, mods, tag) in [("New Window", "n", CMD, 0), ("New Private Window", "n", CMD | SHIFT, 1)] {
+                let it = item(mtm, label, Some(sel!(newWindow:)), key, mods);
+                unsafe { it.setTarget(Some(handler)) };
+                it.setTag(tag);
+                target.addItem(&it);
+            }
+        }
+        if *menu == "File" && *title == "Reopen Closed Tab" {
+            target.addItem(&item(mtm, "Close Window", Some(sel!(performClose:)), "w", CMD | SHIFT));
+        }
         if title.is_empty() {
             target.addItem(&NSMenuItem::separatorItem(mtm));
             continue;
