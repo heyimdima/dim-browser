@@ -439,6 +439,7 @@ pub struct Win {
     folder_views: Vec<FolderView>,
     folder_add: Retained<DimView>,
     folder_add_icon: Retained<NSImageView>,
+    folder_add_text: Retained<NSTextField>,
     folder_rule: Retained<NSView>,
     /// Tab-strip rows from the last layout: (position, extent, what is there).
     rows: Vec<(f64, f64, RowTarget)>,
@@ -742,7 +743,10 @@ fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, bounds: Opt
     let folder_add_icon = symbol(mtm, "folder.badge.plus", 11.0, &rgb(MUTED, 1.0));
     folder_add.addSubview(&folder_add_icon);
     folder_add.setToolTip(Some(ns_string!("New Folder")));
-    side_new.addSubview(&folder_add);
+    let folder_add_text = label(mtm, "New Folder", &font(12.0, false, false), &rgb(MUTED, 1.0));
+    folder_add.addSubview(&folder_add_text);
+    // Its own row under the folders (a small button in the top tab bar).
+    strip.addSubview(&folder_add);
     let folder_rule = NSView::new(mtm);
     set_bg(&folder_rule, &white(0.07));
     strip.addSubview(&folder_rule);
@@ -828,6 +832,7 @@ fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, bounds: Opt
         side_rule,
         folder_add,
         folder_add_icon,
+        folder_add_text,
         folder_rule,
         spacebar,
         space_add,
@@ -3459,6 +3464,7 @@ impl App {
                 parent.addSubview(&fv.row);
             }
             parent.addSubview(&self.w.folder_rule);
+            parent.addSubview(&self.w.folder_add);
         }
         if let Some(tab) = self.w.tabs.get(self.w.active) {
             tab.web.setFrame(self.w.content.bounds());
@@ -3471,7 +3477,8 @@ impl App {
         // In the top bar, folder chips take their room before the tabs.
         let chip_w = |fv: &FolderView| (30.0 + fv.name.fittingSize().width.ceil() + 8.0).min(160.0);
         let chips: f64 = self.w.folders.iter().zip(&self.w.folder_views).filter(|(f, _)| f.space == self.w.space).map(|(_, fv)| chip_w(fv) + 4.0).sum();
-        let avail = w - 16.0 - 32.0 - if chips > 0.0 { chips + 9.0 } else { 0.0 };
+        // (The new-folder button and the divider are always there.)
+        let avail = w - 16.0 - 32.0 - chips - 30.0 - 9.0;
         let (pill_w, ph) = if vertical {
             ((panel_w - 16.0).max(40.0), SIDE_ROW_H)
         } else {
@@ -3488,13 +3495,13 @@ impl App {
         self.w.rows.clear();
         let hint = |t: usize| order.iter().position(|&o| o == t).filter(|p| *p < 8).map(|p| format!("⌘{}", p + 1)).unwrap_or_default();
         if vertical {
-            let mut row_y = 8.0 + SIDE_ROW_H + 6.0;
-            let mut any_folder = false;
+            // Folders first, then New Folder, a divider, New Tab and the
+            // loose tabs.
+            let mut row_y = 8.0;
             for (fi, f) in self.w.folders.iter().enumerate() {
                 if f.space != self.w.space {
                     continue;
                 }
-                any_folder = true;
                 if let Some(fv) = self.w.folder_views.get(fi) {
                     fv.row.setHidden(false);
                     fv.row.setFrame(rect(8.0, row_y, pill_w, 28.0));
@@ -3512,21 +3519,23 @@ impl App {
                     }
                 }
             }
-            self.w.folder_rule.setHidden(!any_folder);
-            if any_folder {
-                self.w.folder_rule.setFrame(rect(16.0, row_y + 5.0, pill_w - 16.0, 1.0));
-                row_y += 12.0;
-            }
+            self.w.folder_add.setFrame(rect(8.0, row_y, pill_w, 28.0));
+            self.w.folder_add_icon.setFrame(rect(8.0, 6.0, 16.0, 16.0));
+            self.w.folder_add_text.setHidden(false);
+            place(&self.w.folder_add_text, 30.0, 14.0, pill_w - 40.0);
+            row_y += 30.0;
+            self.w.folder_rule.setHidden(false);
+            self.w.folder_rule.setFrame(rect(16.0, row_y + 5.0, pill_w - 16.0, 1.0));
+            row_y += 12.0;
+            self.w.side_new.setFrame(rect(8.0, row_y, pill_w, SIDE_ROW_H));
+            self.w.side_new_icon.setFrame(rect(8.0, (SIDE_ROW_H - 16.0) / 2.0, 16.0, 16.0));
+            place(&self.w.side_new_text, 30.0, SIDE_ROW_H / 2.0, pill_w - 40.0);
+            row_y += SIDE_ROW_H + 2.0;
             for &t in order.iter().filter(|&&t| self.w.tabs[t].folder.is_none()) {
                 place_pill(&self.w.tabs[t].view, 8.0, row_y, pill_w, ph, &hint(t));
                 self.w.rows.push((row_y, ph + 2.0, RowTarget::Tab(self.w.tabs[t].id)));
                 row_y += ph + 2.0;
             }
-            self.w.side_new.setFrame(rect(8.0, 8.0, pill_w, SIDE_ROW_H));
-            self.w.side_new_icon.setFrame(rect(8.0, (SIDE_ROW_H - 16.0) / 2.0, 16.0, 16.0));
-            place(&self.w.side_new_text, 30.0, SIDE_ROW_H / 2.0, pill_w - 70.0);
-            self.w.folder_add.setFrame(rect(pill_w - 28.0, 4.0, 24.0, 22.0));
-            self.w.folder_add_icon.setFrame(rect(0.0, 0.0, 24.0, 22.0));
             self.w.strip.setFrame(rect(0.0, 0.0, panel_w, (row_y + 8.0).max(content_h)));
         } else {
             // Top bar: [folder chip][its tabs]… | loose tabs.
@@ -3552,11 +3561,14 @@ impl App {
                     }
                 }
             }
-            self.w.folder_rule.setHidden(chips == 0.0);
-            if chips > 0.0 {
-                self.w.folder_rule.setFrame(rect(x + 2.0, y + 6.0, 1.0, PILL_H - 12.0));
-                x += 9.0;
-            }
+            // New Folder sits with the folders, apart from the + for tabs.
+            self.w.folder_add.setFrame(rect(x, y, 26.0, PILL_H));
+            self.w.folder_add_icon.setFrame(rect(0.0, 0.0, 26.0, PILL_H));
+            self.w.folder_add_text.setHidden(true);
+            x += 30.0;
+            self.w.folder_rule.setHidden(false);
+            self.w.folder_rule.setFrame(rect(x + 2.0, y + 6.0, 1.0, PILL_H - 12.0));
+            x += 9.0;
             for &t in order.iter().filter(|&&t| self.w.tabs[t].folder.is_none()) {
                 place_pill(&self.w.tabs[t].view, x, y, pill_w, ph, &hint(t));
                 self.w.rows.push((x, pill_w + 4.0, RowTarget::Tab(self.w.tabs[t].id)));

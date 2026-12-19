@@ -44,8 +44,8 @@ Spaces: hover the top bar to see names, click `+` to add one, swipe
 horizontally on it to switch (or hold `⌘` and swipe anywhere in the window),
 right-click a space to rename, recolor or delete it.
 
-Folders: use the folder button in the sidebar, Spaces → New Folder, or
-right-click a tab. Drag tabs onto a folder to keep them; drag them out to
+Folders sit at the top of the sidebar (or the left of the tab bar), with
+New Folder beneath them; Spaces → New Folder and right-clicking a tab work too. Drag tabs onto a folder to keep them; drag them out to
 release them.
 
 ## Data
