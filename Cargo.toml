@@ -3,6 +3,7 @@ name = "dim"
 version = "0.2.0"
 edition = "2024"
 description = "Dim: a fast, minimal browser. Rust shell on AppKit, pages rendered by WebKit."
+license = "MIT"
 publish = false
 
 [[bin]]

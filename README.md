@@ -109,3 +109,12 @@ with `generate_keys -x <file>`: without it, new updates cannot be signed.
 - `⌥⌘I` and the blocked-request counter use WebKit calls that are not public
   API. Right-click → Inspect Element is the supported route.
 - macOS only.
+
+## License
+
+MIT; see [LICENSE](LICENSE). The name "Dim" and the app icon are not covered
+by the license.
+
+Dim bundles [Sparkle](https://sparkle-project.org) (MIT) in release builds and
+uses Brave's [adblock](https://github.com/brave/adblock-rust) library
+(MPL-2.0). Filter lists are downloaded at run time and are not part of Dim.
