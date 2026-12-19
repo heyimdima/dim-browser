@@ -213,7 +213,7 @@ pub struct Config {
     pub sleep_after_minutes: u64,
     /// Ask GitHub once a day whether a newer Dim exists.
     pub check_for_updates: bool,
-    /// Block common ad and tracker hosts (WebKit build).
+    /// Block ads and trackers.
     pub block_trackers: bool,
 }
 

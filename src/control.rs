@@ -1,19 +1,16 @@
-//! Local control socket: `dim <url>` hands URLs to a running Dim, and
-//! `dimctl` can inspect and drive the browser (handy for scripting and for
-//! Dim's own end-to-end tests).
+//! Control socket for `dimctl`: one request line in, one JSON line out.
+//! Used for testing without touching the keyboard or mouse.
 //!
-//! Protocol: one request line per connection, one JSON line back.
+//! It can run script in the active tab, so it is off unless Dim is started
+//! with DIM_TEST or DIM_ALLOW_CONTROL set.
 
-use crate::ui::{Action, dispatch};
-use cef::*;
+use crate::app::{Event, dispatch};
+use dispatch2::DispatchQueue;
 use std::{
     io::{BufRead, BufReader, Write},
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
+    os::unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}},
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::mpsc,
     time::Duration,
 };
 
@@ -21,33 +18,10 @@ pub fn socket_path() -> PathBuf {
     crate::store::data_dir().join("dim.sock")
 }
 
-/// Send one request to a running Dim. `None` if none is listening.
-pub fn request(line: &str) -> Option<String> {
-    let mut s = UnixStream::connect(socket_path()).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(20))).ok()?;
-    writeln!(s, "{line}").ok()?;
-    let mut reply = String::new();
-    BufReader::new(s).read_line(&mut reply).ok()?;
-    Some(reply.trim_end().to_string())
-}
-
-type Pending = Arc<Mutex<Option<(String, mpsc::Sender<String>)>>>;
-
-wrap_task! {
-    struct ControlTask {
-        pending: Pending,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            if let Some((req, reply)) = self.pending.lock().ok().and_then(|mut p| p.take()) {
-                dispatch(Action::Control { req, reply });
-            }
-        }
-    }
-}
-
 pub fn serve() {
+    if std::env::var_os("DIM_TEST").is_none() && std::env::var_os("DIM_ALLOW_CONTROL").is_none() {
+        return;
+    }
     let path = socket_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -74,9 +48,8 @@ fn handle(mut stream: UnixStream) {
         return;
     }
     let (tx, rx) = mpsc::channel();
-    let pending: Pending = Arc::new(Mutex::new(Some((line.trim().to_string(), tx))));
-    let mut task = ControlTask::new(pending);
-    post_task(ThreadId::UI, Some(&mut task));
+    let req = line.trim().to_string();
+    DispatchQueue::main().exec_async(move || dispatch(Event::Control(req, tx)));
     let reply = rx
         .recv_timeout(Duration::from_secs(15))
         .unwrap_or_else(|_| r#"{"ok":false,"error":"timeout"}"#.to_string());

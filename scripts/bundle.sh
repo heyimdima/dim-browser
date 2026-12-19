@@ -1,14 +1,14 @@
 #!/bin/sh
 # Build the app bundle.
 #
-#   ./bundle.sh              "Dim WebKit.app" for local use (ad-hoc signed)
-#   ./bundle.sh --release    Dim.app + Dim.dmg, signed with your Developer ID
+#   scripts/bundle.sh              target/Dim.app for local use (ad-hoc signed)
+#   scripts/bundle.sh --release    target/dist/Dim.app + Dim.dmg, signed with your Developer ID
 #                            (hardened runtime), notarized and stapled.
 #                            Needs the notary profile from:
 #                              xcrun notarytool store-credentials dim-notary
-#   ./bundle.sh --release --no-notarize    sign and package only
+#   scripts/bundle.sh --release --no-notarize    sign and package only
 set -e
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 RELEASE=; NOTARIZE=1
 for a in "$@"; do
   case "$a" in
@@ -19,16 +19,14 @@ for a in "$@"; do
 done
 cargo build --release
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-if [ -n "$RELEASE" ]; then
-  OUT=target/dist; NAME="Dim"; DISPLAY="Dim"; ID=com.dimbrowser.dim
-else
-  OUT=target; NAME="Dim WebKit"; DISPLAY="Dim WebKit"; ID=com.dimbrowser.dim.webkit
-fi
+NAME="Dim"; DISPLAY="Dim"; ID=com.dimbrowser.dim
+if [ -n "$RELEASE" ]; then OUT=target/dist; else OUT=target; fi
+mkdir -p "$OUT"
 APP="$OUT/$NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/dimw "$APP/Contents/MacOS/dimw"
-cp ../resources/mac/dim.icns "$APP/Contents/Resources/dim.icns"
+cp target/release/dim "$APP/Contents/MacOS/dim"
+cp resources/mac/dim.icns "$APP/Contents/Resources/dim.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -37,7 +35,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Dim</string>
   <key>CFBundleDisplayName</key><string>$DISPLAY</string>
   <key>CFBundleIdentifier</key><string>$ID</string>
-  <key>CFBundleExecutable</key><string>dimw</string>
+  <key>CFBundleExecutable</key><string>dim</string>
   <key>CFBundleIconFile</key><string>dim</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
@@ -76,7 +74,7 @@ fi
 IDENTITY=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
 [ -n "$IDENTITY" ] || { echo "No Developer ID Application certificate in the keychain."; exit 1; }
 echo "signing as: ${IDENTITY%% (*}"
-codesign --force --options runtime --timestamp --entitlements entitlements.plist --sign "$IDENTITY" "$APP"
+codesign --force --options runtime --timestamp --entitlements resources/mac/entitlements.plist --sign "$IDENTITY" "$APP"
 codesign --verify --strict --verbose=2 "$APP"
 
 DMG="$OUT/Dim.dmg"

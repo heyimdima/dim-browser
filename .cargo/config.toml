@@ -1,4 +1,0 @@
-# Keep the downloaded CEF (Chromium) binaries inside the project so they are
-# fetched once and reused across clean builds.
-[env]
-CEF_PATH = { value = ".cef", relative = true }

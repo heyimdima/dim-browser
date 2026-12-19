@@ -64,6 +64,8 @@ const ITEMS: &[(&str, &str, &str, usize, Option<Command>)] = &[
     ("Tab", "", "", 0, None),
     ("Tab", "Copy URL", "c", CMD | SHIFT, Some(Command::CopyUrl)),
     ("Tab", "Copy as Markdown Link", "c", CMD | SHIFT | ALT, Some(Command::CopyMarkdownLink)),
+    // Shown in the Dim menu instead (see `install`).
+    ("", "Check for Updates…", "", 0, Some(Command::CheckForUpdates)),
 ];
 
 pub fn command_for(tag: isize) -> Option<Command> {
@@ -117,6 +119,11 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication, handler: &Handler) ->
     unsafe { default.setTarget(Some(handler)) };
     dim.addItem(&default);
     dim.addItem(&NSMenuItem::separatorItem(mtm));
+    let updates = item(mtm, "Check for Updates…", Some(sel!(menu:)), "", 0);
+    unsafe { updates.setTarget(Some(handler)) };
+    updates.setTag(ITEMS.iter().position(|i| i.4 == Some(Command::CheckForUpdates)).map(|i| i as isize).unwrap_or(-1));
+    dim.addItem(&updates);
+    dim.addItem(&NSMenuItem::separatorItem(mtm));
     dim.addItem(&item(mtm, "Hide Dim", Some(sel!(hide:)), "h", CMD));
     dim.addItem(&item(mtm, "Hide Others", Some(sel!(hideOtherApplications:)), "h", CMD | ALT));
     dim.addItem(&NSMenuItem::separatorItem(mtm));
@@ -124,6 +131,9 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication, handler: &Handler) ->
 
     let mut current: Option<(&str, Retained<NSMenu>)> = None;
     for (i, (menu, title, key, mods, _)) in ITEMS.iter().enumerate() {
+        if menu.is_empty() {
+            continue;
+        }
         if current.as_ref().map(|c| c.0) != Some(*menu) {
             // Edit sits between File and View, as on every Mac app.
             if *menu == "View" {

@@ -1,4 +1,4 @@
-//! Dim's state and behaviour on WebKit. Everything runs on the main thread;
+//! Dim's state and behaviour. Everything runs on the main thread;
 //! callbacks become `Event`s that are handled one at a time.
 
 use crate::commands::{Command, PaletteMode};
@@ -7,7 +7,7 @@ use crate::palette::{self, Item, Sources, TabInfo};
 use crate::store::{self, Bookmarks, Config, History, Session};
 use crate::views::*;
 use crate::ext::{ExtTab, ExtWindow};
-use crate::{blocker, control, ext, menu, omnibox};
+use crate::{blocker, control, ext, menu, omnibox, update};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -168,6 +168,8 @@ pub enum Event {
     /// One full-list chunk came back from WebKit (found or compiled).
     FullRule { id: String, list: Option<Retained<WKContentRuleList>>, rules: usize, fresh: bool },
     ToggleBlocker,
+    /// A newer release exists (its version), or a manual check found none.
+    Update(Option<String>, bool),
     /// "Proceed anyway" was clicked on a certificate error page.
     CertProceed(usize),
     MakeDefault,
@@ -299,6 +301,8 @@ pub struct App {
     peeking: bool,
     /// Which container the tab pills currently sit in.
     pills_vertical: Option<bool>,
+    /// Version of a newer release, once the daily check has found one.
+    update: Option<String>,
     rules: Option<Retained<WKContentRuleList>>,
     /// Runs web extensions (same format Safari uses) in every tab.
     ext_controller: Retained<WKWebExtensionController>,
@@ -453,7 +457,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     let debug = std::env::var_os("DIM_DEBUG").is_some();
     let mark = |what: &str| {
         if debug {
-            eprintln!("dimw: {:>4} ms  {what}", t0.elapsed().as_millis());
+            eprintln!("dim: {:>4} ms  {what}", t0.elapsed().as_millis());
         }
     };
     mark("start");
@@ -664,6 +668,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         resizing: false,
         peeking: false,
         pills_vertical: None,
+        update: None,
         rules: None,
         ext_controller: unsafe { WKWebExtensionController::new(mtm) },
         extensions: Vec::new(),
@@ -718,6 +723,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         app_state.ext_controller.didFocusWindow(Some(&ExtWindow::proto(&ext_window)));
     }
     app_state.load_rules();
+    app_state.check_for_updates(false);
     app_state.load_extensions();
     app_state.load_full_rules();
 
@@ -1253,6 +1259,17 @@ impl App {
                     ws.setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(&app, &ns(scheme), None);
                 }
             }
+            Event::Update(version, manual) => {
+                match &version {
+                    Some(v) => self.set_notice(&format!("Dim {v} is available")),
+                    None if manual => self.set_notice(&format!("Dim {} is up to date", update::VERSION)),
+                    None => {}
+                }
+                if version.is_some() {
+                    self.update = version;
+                }
+                self.refresh_status();
+            }
             Event::ToggleBlocker => {
                 self.config.block_trackers = !self.config.block_trackers;
                 self.config.save(&self.data_dir);
@@ -1501,8 +1518,9 @@ impl App {
     }
 
     fn failed(&mut self, ptr: usize, url: String, message: String, code: i64) {
-        // -999 is "cancelled" (the user navigated elsewhere): not an error.
-        if code == -999 {
+        // -999 is "cancelled" and 102 is WebKit's "frame load interrupted":
+        // both mean another navigation took over, not that this one failed.
+        if code == -999 || code == 102 {
             return;
         }
         let Some(i) = self.index_of_web(ptr) else { return };
@@ -1599,7 +1617,7 @@ impl App {
             if safari {
                 match NSBundle::bundleWithPath(&ns(path)) {
                     Some(bundle) => WKWebExtension::extensionWithAppExtensionBundle_completionHandler(&bundle, &block, self.mtm),
-                    None => eprintln!("dimw: not a bundle: {path}"),
+                    None => eprintln!("dim: not a bundle: {path}"),
                 }
             } else {
                 let url = NSURL::fileURLWithPath_isDirectory(&ns(path), true);
@@ -1671,7 +1689,7 @@ impl App {
             b.0.set_arg(n as u32);
         }
         if let Err(e) = unsafe { self.ext_controller.unloadExtensionContext_error(&ctx) } {
-            eprintln!("dimw: extension did not stop: {}", e.localizedDescription());
+            eprintln!("dim: extension did not stop: {}", e.localizedDescription());
         }
         self.layout();
     }
@@ -1761,7 +1779,7 @@ impl App {
         let ext = match result {
             Ok(ext) => ext,
             Err(e) => {
-                eprintln!("dimw: extension {name} did not load: {e}");
+                eprintln!("dim: extension {name} did not load: {e}");
                 self.set_notice(&format!("extension {name} failed to load"));
                 return;
             }
@@ -1782,17 +1800,17 @@ impl App {
                 ctx.setPermissionStatus_forMatchPattern(WKWebExtensionContextPermissionStatus::GrantedExplicitly, &m);
             }
             if let Err(e) = self.ext_controller.loadExtensionContext_error(&ctx) {
-                eprintln!("dimw: extension {name} did not start: {}", e.localizedDescription());
+                eprintln!("dim: extension {name} did not start: {}", e.localizedDescription());
                 return;
             }
             for e in ctx.errors().iter() {
-                eprintln!("dimw: extension {name}: {}", e.localizedDescription());
+                eprintln!("dim: extension {name}: {}", e.localizedDescription());
             }
             if ext.hasBackgroundContent() {
                 let label = name.clone();
                 let block = RcBlock::new(move |err: *mut NSError| {
                     if let Some(e) = err.as_ref() {
-                        eprintln!("dimw: extension {label} background: {}", e.localizedDescription());
+                        eprintln!("dim: extension {label} background: {}", e.localizedDescription());
                     }
                 });
                 ctx.loadBackgroundContentWithCompletionHandler(&block);
@@ -1816,6 +1834,25 @@ impl App {
         self.layout();
     }
 
+    /// Ask (off the main thread) whether a newer release exists. The daily
+    /// check is silent unless there is one; a manual check always answers.
+    fn check_for_updates(&mut self, manual: bool) {
+        if !manual {
+            let off = !self.config.check_for_updates || std::env::var_os("DIM_NO_UPDATE_CHECK").is_some();
+            let test_without_url = self.test && std::env::var_os("DIM_UPDATE_URL").is_none();
+            if off || test_without_url || !update::due(&self.data_dir) {
+                return;
+            }
+        }
+        std::thread::Builder::new()
+            .name("dim-update".into())
+            .spawn(move || {
+                let newer = update::latest().and_then(|tag| update::newer_than_current(&tag));
+                dispatch2::DispatchQueue::main().exec_async(move || dispatch(Event::Update(newer, manual)));
+            })
+            .ok();
+    }
+
     // ---- content blocking -------------------------------------------------
 
     /// Fetch the compiled rule list, compiling it only when the rules changed.
@@ -1831,7 +1868,7 @@ impl App {
             }
             let compiled = RcBlock::new(|list: *mut WKContentRuleList, err: *mut NSError| {
                 if let Some(err) = unsafe { err.as_ref() } {
-                    eprintln!("dimw: block list did not compile: {}", err.localizedDescription());
+                    eprintln!("dim: block list did not compile: {}", err.localizedDescription());
                 }
                 dispatch(Event::Rules(unsafe { Retained::retain(list) }));
             });
@@ -1903,7 +1940,7 @@ impl App {
             let (key, rules) = (chunk.id.clone(), chunk.rules);
             let block = RcBlock::new(move |list: *mut WKContentRuleList, err: *mut NSError| {
                 if let Some(err) = unsafe { err.as_ref() } {
-                    eprintln!("dimw: filter list did not compile: {}", err.localizedDescription());
+                    eprintln!("dim: filter list did not compile: {}", err.localizedDescription());
                 }
                 dispatch(Event::FullRule { id: key.clone(), list: unsafe { Retained::retain(list) }, rules, fresh: true });
             });
@@ -2160,6 +2197,16 @@ impl App {
                         }
                         op.runOperationModalForWindow_delegate_didRunSelector_contextInfo(&self.window, None, None, std::ptr::null_mut());
                     }
+                }
+            }
+            Command::CheckForUpdates => {
+                if let Some(v) = self.update.clone() {
+                    // Already known: take the user to the download.
+                    self.set_notice(&format!("Dim {v} is available"));
+                    self.add_tab(Some(update::RELEASES_PAGE), None, false);
+                    self.layout();
+                } else {
+                    self.check_for_updates(true);
                 }
             }
             Command::Quit => {
@@ -2580,6 +2627,9 @@ impl App {
         if !self.notice.is_empty() {
             parts.push(self.notice.clone());
         } else {
+            if let Some(v) = &self.update {
+                parts.push(format!("↑ {v}"));
+            }
             if self.bookmarks.contains(&tab.url) {
                 parts.push("★".into());
             }

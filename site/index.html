@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dim — a fast, keyboard-first browser for developers</title>
-<meta name="description" content="Dim is a minimal browser for developers: a native Rust shell around the Chromium engine, driven by a command palette.">
+<meta name="description" content="Dim is a fast, minimal browser for the Mac: a native shell written in Rust, with spaces, folders and a command palette.">
 <meta property="og:title" content="Dim — a fast, keyboard-first browser for developers">
-<meta property="og:description" content="A native Rust shell around the Chromium engine, driven by a command palette.">
+<meta property="og:description" content="A fast, minimal Mac browser written in Rust, with spaces, folders and a command palette.">
 <meta property="og:image" content="https://dimbrowser.com/dim.png">
 <style>
   :root {
@@ -74,28 +74,29 @@
   <main>
     <div class="hero">
       <h1>The browser that stays out of your way.</h1>
-      <p class="lede">Dim is a minimal browser for developers. A native shell written in Rust around the Chromium engine: one command palette for tabs, history, commands and addresses, a terminal-style status line, and nothing else on screen.</p>
+      <p class="lede">Dim is a fast, minimal browser for the Mac. A native shell written in Rust on the system web engine: one command palette for tabs, history, commands and addresses, spaces and folders for your tabs, a terminal-style status line, and nothing else on screen.</p>
       <div class="cta">
         <a class="button" href="https://github.com/heyimdima/dim-browser/releases/latest/download/Dim.dmg">Download for macOS</a>
-        <span class="meta">Apple silicon · macOS 11 or later · <a href="https://github.com/heyimdima/dim-browser/releases/latest">release notes</a></span>
+        <span class="meta">Apple silicon · macOS 15.4 or later · 2 MB · <a href="https://github.com/heyimdima/dim-browser/releases/latest">release notes</a></span>
       </div>
     </div>
 
     <figure class="shot">
-      <img src="dim.png" width="2560" height="1640" alt="Dim's command palette open over the start page, listing commands and history that match the letters “re”.">
+      <img src="dim.png" width="2560" height="1640" alt="Dim with its command palette open over a page: spaces named Personal and Work in the top bar, and a sidebar with a folder and three tabs.">
     </figure>
 
     <section>
       <h2>What it does</h2>
       <div class="grid">
         <div class="cell"><h3>One palette for everything</h3><p>⌘K finds open tabs, commands, bookmarks and history with fuzzy matching. ⌘L and ⌘T use the same palette as the address bar.</p></div>
-        <div class="cell"><h3>Chromium inside</h3><p>Pages are laid out and scripted by the same engine as Chrome. Video in H.264/AAC and DRM-protected streaming don't play in current builds.</p></div>
-        <div class="cell"><h3>DevTools, docked</h3><p>⌥⌘I opens Chrome's DevTools beside the page. Right-click → Inspect Element selects the node.</p></div>
-        <div class="cell"><h3>Built for local work</h3><p>Type <code>:3000</code> to open localhost. Self-signed certificates ask instead of failing. Clear site data or disable the cache from the palette.</p></div>
-        <div class="cell"><h3>Light on memory</h3><p>Restored tabs don't load until you open them, and background tabs you haven't touched go to sleep.</p></div>
-        <div class="cell"><h3>Tabs where you want them</h3><p>A slim tab bar on top, or a sidebar on the left that hides with ⇧⌘S.</p></div>
-        <div class="cell"><h3>Scriptable</h3><p><code>dimctl</code> reads and drives the browser from your terminal: open tabs, run commands, read console output.</p></div>
-        <div class="cell"><h3>No telemetry</h3><p>Dim sends nothing about you. Its only automatic request is a daily update check, which you can switch off in the settings file.</p></div>
+        <div class="cell"><h3>Small and quick</h3><p>The download is about 2 MB. Pages are rendered by WebKit, the engine built into macOS, so video and sites behave as they do in Safari.</p></div>
+        <div class="cell"><h3>Spaces</h3><p>Keep Work, Personal and anything else apart. Each space has its own tabs; swipe along the top bar or click a dot to switch.</p></div>
+        <div class="cell"><h3>Folders instead of bookmarks</h3><p>Drag a tab into a folder to keep it. Closing it puts it to sleep at its saved address, ready for next time.</p></div>
+        <div class="cell"><h3>Ads and trackers blocked</h3><p>EasyList and EasyPrivacy are compiled into the engine's own blocker, so blocked requests are never made.</p></div>
+        <div class="cell"><h3>Extensions</h3><p>Runs web extensions, including ones you already have installed for Safari, after asking what each may access.</p></div>
+        <div class="cell"><h3>Tabs where you want them</h3><p>A slim tab bar on top, or a sidebar on the left that hides with ⇧⌘S and floats back when you touch the edge.</p></div>
+        <div class="cell"><h3>Built for local work</h3><p>Type <code>:3000</code> to open localhost. Self-signed certificates ask instead of failing. ⌥⌘I opens the Web Inspector.</p></div>
+        <div class="cell"><h3>No telemetry</h3><p>Dim sends nothing about you. Its automatic requests are a daily update check and a filter-list refresh, and both can be switched off.</p></div>
         <div class="cell"><h3>Open source</h3><p>The whole shell is on GitHub. Build it yourself with Cargo.</p></div>
       </div>
     </section>
@@ -107,6 +108,7 @@
         <tr><td>⌘L · ⌘T</td><td>go to address · open in a new tab</td></tr>
         <tr><td>⌘F</td><td>find in page</td></tr>
         <tr><td>⌘1–9 · ⌃⇥</td><td>switch tabs</td></tr>
+        <tr><td>⌃⌘[ · ⌃⌘]</td><td>previous · next space</td></tr>
         <tr><td>⌘D</td><td>bookmark this page</td></tr>
         <tr><td>⇧⌘S</td><td>show or hide the sidebar</td></tr>
         <tr><td>⌥⌘I</td><td>developer tools</td></tr>
@@ -120,14 +122,14 @@
         <ol>
           <li>Download <strong>Dim.dmg</strong> and open it.</li>
           <li>Drag <strong>Dim</strong> into your Applications folder.</li>
-          <li>Open Dim. If macOS says it can't check the app, open <strong>System Settings → Privacy &amp; Security</strong> and choose <strong>Open Anyway</strong>. Early builds aren't notarized by Apple yet.</li>
+          <li>Open Dim. It is signed and notarized, so macOS opens it without a warning.</li>
         </ol>
       </div>
     </section>
   </main>
 
   <footer>
-    <span>dim — built with Rust on the Chromium Embedded Framework</span>
+    <span>dim — built with Rust, AppKit and WebKit</span>
     <span><a href="https://github.com/heyimdima/dim-browser">source</a> · <a href="https://github.com/heyimdima/dim-browser/issues">report a problem</a></span>
   </footer>
 </div>
