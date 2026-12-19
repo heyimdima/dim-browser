@@ -292,6 +292,15 @@ define_class!(
             unsafe { download.setDelegate(Some(ProtocolObject::from_ref(self))) };
         }
 
+        // "Download Image" and "Download Linked File" in the right-click
+        // menu. WebKit hands these downloads to this method, which is not
+        // public API; without it they start with nobody listening and are
+        // dropped.
+        #[unsafe(method(_webView:contextMenuDidCreateDownload:))]
+        fn context_menu_download(&self, _web: &WKWebView, download: &WKDownload) {
+            unsafe { download.setDelegate(Some(ProtocolObject::from_ref(self))) };
+        }
+
         #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
         fn response_became_download(&self, _web: &WKWebView, _response: &WKNavigationResponse, download: &WKDownload) {
             unsafe { download.setDelegate(Some(ProtocolObject::from_ref(self))) };

@@ -108,8 +108,8 @@ with `generate_keys -x <file>`: without it, new updates cannot be signed.
 
 - One window; no private windows.
 - Camera, microphone and location requests use WebKit's own prompts.
-- `⌥⌘I` and the blocked-request counter use WebKit calls that are not public
-  API. Right-click → Inspect Element is the supported route.
+- `⌥⌘I`, the blocked-request counter and right-click → Download Image use
+  WebKit calls that are not public API. Right-click → Inspect Element is the supported route.
 - macOS only.
 
 ## License
