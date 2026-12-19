@@ -9,7 +9,7 @@ with AppKit; pages are rendered by WebKit, the engine built into macOS.
 - **Tabs on top or in a sidebar** that docks, resizes, hides, and floats back at the left edge.
 - **Ad and tracker blocking** from EasyList and EasyPrivacy, compiled into WebKit's own blocker.
 - **Web extensions**, including ones installed for Safari, with a consent prompt.
-- **Terminal-style status line**: address, load time, blocked count.
+- **Terminal-style status line**: address, load time, blocked count, download progress.
 
 Requires macOS 15.4 or later on Apple silicon.
 
@@ -53,6 +53,8 @@ Everything lives in `~/Library/Application Support/Dim`:
 | `config.json` | settings (search URL, sidebar, blocking, update check) |
 | `session.json`, `spaces.json` | open tabs, spaces, folders |
 | `history.json`, `bookmarks.json` | history and bookmarks |
+| `downloads.json` | finished downloads (shown in the palette) |
+| `icons/` | cached site icons |
 | `filters/` | downloaded filter lists |
 | `extensions/extensions.json` | extensions you added |
 | `blocklist.txt` | extra hosts to block, one per line (optional) |
@@ -104,8 +106,6 @@ with `generate_keys -x <file>`: without it, new updates cannot be signed.
 ## Known gaps
 
 - One window; no private windows.
-- Downloads have no progress or cancel, and the list is not kept across restarts.
-- Site icons are not saved, so sleeping tabs show a generic icon until loaded.
 - Camera, microphone and location requests use WebKit's own prompts.
 - `⌥⌘I` and the blocked-request counter use WebKit calls that are not public
   API. Right-click → Inspect Element is the supported route.

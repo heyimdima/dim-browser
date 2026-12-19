@@ -175,6 +175,14 @@ n=40; until [ -f "$DIM_DOWNLOAD_DIR/attached.txt" ] || [ $n -eq 0 ]; do sleep 0.
 check "attachment response is saved" attached "$(cat "$DIM_DOWNLOAD_DIR/attached.txt" 2>/dev/null)"
 check "downloads are listed" True "$(j "any(d[0]=='attached.txt' for d in s['downloads'])")"
 q cmd close-tab
+q open "$W/slow"; until_is "len(s['downloading'])" 1
+until_is "s['downloading'][0][1] not in ('', '0%')" True 6
+check "a running download shows its progress" True "$(j "'↓ slow.bin' in s['status']['info'] and s['downloading'][0][1].endswith('%')")"
+q cmd palette
+check "the palette offers to cancel it" True "$(j "s['palette']['items'][0]['title'].startswith('Cancel Download: slow.bin')")"
+q key enter; sleep 0.4
+check "cancelling stops it and removes the partial file" "0 no" "$(j "len(s['downloading'])") $([ -f "$DIM_DOWNLOAD_DIR/slow.bin" ] && echo yes || echo no)"
+q cmd close-tab
 fi
 
 if section tabs; then
@@ -300,6 +308,7 @@ fi
 # --- quit and restore ------------------------------------------------------
 if section session; then
 echo "quit and restore"
+q open "$W/iconpage"; loaded; until_is "a['icon']" True 5
 q space new Later; q open "$W/two"; loaded
 BEFORE=$(j "str(len(s['spaces']['list']))+' '+str(len(s['folders']))+' '+str(len(s['ext_items']))")
 q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
@@ -310,6 +319,8 @@ check "spaces, folders and extensions come back" "$BEFORE" "$(j "str(len(s['spac
 check "the active space and tab come back" "Later two" "$(j "s['spaces']['list'][s['spaces']['active']]['name']+' '+a['title']")"
 check "other tabs wait unloaded" True "$(j "all(t['sleeping'] for t in T if not t['active'])")"
 check "folder tab keeps its folder" True "$(j "any(t['folder'] for t in T)")"
+check "a sleeping tab keeps its site icon" "True True" "$(j "next(str(t['sleeping'])+' '+str(t['icon']) for t in T if t['title']=='iconpage')")"
+check "finished downloads are remembered" True "$(j "any(d[0]=='attached.txt' for d in s['downloads'])")"
 fi
 
 echo

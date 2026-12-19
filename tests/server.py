@@ -1,6 +1,6 @@
 """Local test server for e2e.sh: plain HTTP on argv[1], and (if a cert is
 given as argv[3] / key argv[4]) HTTPS with that self-signed cert on argv[2]."""
-import base64, http.server, ssl, sys, threading
+import base64, http.server, ssl, sys, threading, time
 
 PAGES = sys.argv[5] if len(sys.argv) > 5 else "."
 
@@ -22,6 +22,24 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(200, b"<title>secret page</title>ok")
         if path == "/attach":
             return self.send(200, b"attached", "text/plain", [("Content-Disposition", 'attachment; filename="attached.txt"')])
+        if path == "/slow":
+            # A download that takes a few seconds, for progress and cancel.
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", 'attachment; filename="slow.bin"')
+            self.send_header("Content-Length", str(200 * 20000))
+            self.end_headers()
+            try:
+                for _ in range(200):
+                    self.wfile.write(b"x" * 20000); self.wfile.flush(); time.sleep(0.05)
+            except OSError:
+                pass
+            return
+        if path == "/icon.png":
+            png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+            return self.send(200, png, "image/png")
+        if path == "/iconpage":
+            return self.send(200, b"<title>iconpage</title><link rel=icon href='/icon.png'>icon")
         if path == "/":
             return self.send(200, b"<title>home</title><h1>home</h1><a id=next href='/two'>two</a>")
         if path == "/two":

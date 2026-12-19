@@ -359,7 +359,9 @@ define_class!(
             let shown = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let text = path.to_string_lossy().to_string();
             let url = NSURL::fileURLWithPath(&NSString::from_str(&text));
-            dispatch(Event::Download(download as *const WKDownload as usize, Download::Started(shown, text)));
+            if let Some(keep) = unsafe { Retained::retain(download as *const WKDownload as *mut WKDownload) } {
+                dispatch(Event::Download(download as *const WKDownload as usize, Download::Started(shown, text, keep)));
+            }
             done.call((Retained::as_ptr(&url) as *mut NSURL,));
         }
 

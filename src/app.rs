@@ -60,6 +60,8 @@ struct SpacesFile {
     spaces: Vec<SpaceDef>,
     active: usize,
     tab_spaces: Vec<usize>,
+    /// Icon address of each saved tab, so a sleeping tab keeps its icon.
+    tab_icons: Vec<String>,
     folders: Vec<FolderDef>,
     /// Folder id and kept address of each saved tab, same order.
     tab_folders: Vec<Option<u32>>,
@@ -97,6 +99,26 @@ struct ExtItem {
     enabled: bool,
 }
 
+struct ActiveDownload {
+    name: String,
+    path: String,
+    download: Retained<WKDownload>,
+}
+
+impl ActiveDownload {
+    /// "42%" when the size is known, otherwise how much has arrived.
+    fn progress(&self) -> String {
+        let progress: Option<Retained<NSProgress>> = unsafe { msg_send![&*self.download, progress] };
+        let Some(p) = progress else { return String::new() };
+        let (done, total) = (p.completedUnitCount(), p.totalUnitCount());
+        if total > 0 {
+            format!("{:.0}%", (done as f64 / total as f64 * 100.0).clamp(0.0, 100.0))
+        } else {
+            format!("{:.1} MB", done as f64 / 1_048_576.0)
+        }
+    }
+}
+
 struct SpaceChip {
     chip: Retained<DimView>,
     dot: Retained<NSView>,
@@ -116,8 +138,8 @@ pub enum Key {
 }
 
 pub enum Download {
-    /// (file name, full path)
-    Started(String, String),
+    /// (file name, full path, the download itself)
+    Started(String, String, Retained<WKDownload>),
     Finished,
     Failed,
 }
@@ -146,6 +168,8 @@ pub fn download_target(suggested: &str) -> std::path::PathBuf {
 pub enum Event {
     Download(usize, Download),
     Context(Role, u32),
+    /// Refresh the progress readout while downloads run.
+    DownloadTick,
     /// A tab is being dragged: pointer in window coordinates.
     TabDrag { id: u32, x: f64, y: f64, done: bool },
     /// Sidebar resize: pointer x in the window, and whether the drag ended.
@@ -254,6 +278,10 @@ struct PaletteUi {
     items: Vec<Item>,
     selected: usize,
     found: Option<bool>,
+    /// Where the pointer was when the rows were last laid out. A row only
+    /// takes the selection once the pointer has moved from there, so a
+    /// mouse left resting under the palette cannot change what Enter runs.
+    pointer: NSPoint,
 }
 
 pub struct App {
@@ -326,7 +354,8 @@ pub struct App {
     full_pending: Vec<(String, Option<Retained<WKContentRuleList>>, usize)>,
     full_expected: usize,
     full_building: bool,
-    downloading: HashMap<usize, (String, String)>,
+    downloading: HashMap<usize, ActiveDownload>,
+    download_ticking: bool,
     /// Finished downloads (name, path), newest first.
     downloads: Vec<(String, String)>,
     /// Holds the active web view. Not flipped: WebKit docks its inspector
@@ -687,6 +716,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         full_expected: 0,
         full_building: false,
         downloading: HashMap::new(),
+        download_ticking: false,
         downloads: Vec::new(),
         content,
         progress,
@@ -727,6 +757,13 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         app_state.ext_controller.didOpenWindow(&ExtWindow::proto(&ext_window));
         app_state.ext_controller.didFocusWindow(Some(&ExtWindow::proto(&ext_window)));
     }
+    app_state.downloads = std::fs::read(app_state.data_dir.join("downloads.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<(String, String)>>(&b).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| std::path::Path::new(&d.1).exists())
+        .collect();
     app_state.load_rules();
     // Tests leave the updater off unless they ask for it.
     if !app_state.test || std::env::var_os("DIM_TEST_UPDATER").is_some() {
@@ -776,7 +813,12 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         let folder = saved.tab_folders.get(i).copied().flatten().filter(|f| saved.folders.iter().any(|d| d.id == *f));
         app_state.tabs[t].folder = folder;
         app_state.tabs[t].home = folder.and(saved.tab_homes.get(i).cloned().flatten());
+        if let Some(icon) = saved.tab_icons.get(i).filter(|u| !u.is_empty()) {
+            app_state.tabs[t].icon_url = icon.clone();
+            app_state.load_saved_icon(icon);
+        }
     }
+    app_state.prune_icons();
     app_state.folders = saved.folders.clone();
     app_state.next_folder = app_state.folders.iter().map(|f| f.id).max().unwrap_or(0) + 1;
     app_state.rebuild_folder_views();
@@ -911,6 +953,7 @@ fn build_palette(mtm: MainThreadMarker, root: &DimView, handler: &Handler) -> Pa
         items: Vec::new(),
         selected: 0,
         found: None,
+        pointer: NSPoint::new(-1.0, -1.0),
     }
 }
 
@@ -1338,22 +1381,40 @@ impl App {
                 self.set_notice(if self.config.block_trackers { "blocking on — reload to apply" } else { "blocking off — reload to apply" });
             }
             Event::Download(key, state) => match state {
-                Download::Started(name, path) => {
-                    self.set_notice(&format!("↓ {name}"));
-                    self.downloading.insert(key, (name, path));
+                Download::Started(name, path, download) => {
+                    self.downloading.insert(key, ActiveDownload { name, path, download });
+                    self.refresh_status();
+                    if !self.download_ticking {
+                        self.download_ticking = true;
+                        self.handle(Event::DownloadTick);
+                    }
                 }
                 Download::Finished => {
-                    if let Some(entry) = self.downloading.remove(&key) {
-                        self.set_notice(&format!("✓ {}", entry.0));
-                        self.downloads.insert(0, entry);
+                    if let Some(d) = self.downloading.remove(&key) {
+                        self.set_notice(&format!("✓ {}", d.name));
+                        self.downloads.retain(|e| e.1 != d.path);
+                        self.downloads.insert(0, (d.name, d.path));
+                        self.downloads.truncate(50);
+                        self.save_downloads();
                     }
                 }
                 Download::Failed => {
-                    if let Some((name, _)) = self.downloading.remove(&key) {
-                        self.set_notice(&format!("download failed: {name}"));
+                    // Also arrives after a cancel, when it is already gone.
+                    if let Some(d) = self.downloading.remove(&key) {
+                        let _ = std::fs::remove_file(&d.path);
+                        self.set_notice(&format!("download failed: {}", d.name));
                     }
                 }
             },
+            Event::DownloadTick => {
+                if self.downloading.is_empty() {
+                    self.download_ticking = false;
+                } else {
+                    let when = dispatch2::DispatchTime::NOW.time(400_000_000);
+                    let _ = dispatch2::DispatchQueue::main().after(when, || dispatch(Event::DownloadTick));
+                }
+                self.refresh_status();
+            }
             Event::Middle(Role::Tab, id) => {
                 if let Some(i) = self.index_of(id) {
                     self.close_tab(i);
@@ -1500,7 +1561,8 @@ impl App {
             Role::Address => set_bg(&self.address, &white(if inside { 0.05 } else { 0.0 })),
             Role::PaletteHint => set_bg(&self.hint, &white(if inside { 0.12 } else { 0.06 })),
             Role::Row => {
-                if inside && (arg as usize) < self.palette.items.len() && self.palette.selected != arg as usize {
+                let moved = NSEvent::mouseLocation() != self.palette.pointer;
+                if inside && moved && (arg as usize) < self.palette.items.len() && self.palette.selected != arg as usize {
                     self.palette.selected = arg as usize;
                     self.paint_rows();
                 }
@@ -2034,6 +2096,23 @@ impl App {
         }
     }
 
+    // ---- downloads -----------------------------------------------------
+
+    fn save_downloads(&self) {
+        if let Ok(bytes) = serde_json::to_vec_pretty(&self.downloads) {
+            let _ = std::fs::write(self.data_dir.join("downloads.json"), bytes);
+        }
+    }
+
+    fn cancel_download(&mut self, key: usize) {
+        if let Some(d) = self.downloading.remove(&key) {
+            unsafe { d.download.cancel(None) };
+            // WebKit leaves the partial file behind.
+            let _ = std::fs::remove_file(&d.path);
+            self.set_notice(&format!("cancelled {}", d.name));
+        }
+    }
+
     // ---- favicons -------------------------------------------------------
 
     fn want_icon(&mut self, id: u32, url: String) {
@@ -2060,9 +2139,50 @@ impl App {
         }
         let data = NSData::with_bytes(&bytes);
         if let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) {
+            // Keep a copy on disk for tabs restored asleep.
+            let path = self.icon_file(&url);
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(path, &bytes);
             self.icons.insert(url, img);
             self.paint_tabs();
         }
+    }
+
+    /// Where an icon is cached: `<data>/icons/<hash of its address>`.
+    fn icon_file(&self, url: &str) -> std::path::PathBuf {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in url.bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        self.data_dir.join("icons").join(format!("{h:016x}"))
+    }
+
+    fn load_saved_icon(&mut self, url: &str) {
+        if self.icons.contains_key(url) {
+            return;
+        }
+        let Ok(bytes) = std::fs::read(self.icon_file(url)) else { return };
+        if let Some(img) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&bytes)) {
+            self.icons.insert(url.to_string(), img);
+        }
+    }
+
+    /// Drop cached icons no open tab uses that are older than 60 days.
+    fn prune_icons(&self) {
+        let keep: std::collections::HashSet<std::path::PathBuf> = self.tabs.iter().filter(|t| !t.icon_url.is_empty()).map(|t| self.icon_file(&t.icon_url)).collect();
+        let dir = self.data_dir.join("icons");
+        std::thread::spawn(move || {
+            let old = std::time::Duration::from_secs(60 * 24 * 3600);
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let stale = entry.metadata().and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_default() > old).unwrap_or(false);
+                if stale && !keep.contains(&path) {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        });
     }
 
     // ---- commands -------------------------------------------------------
@@ -2317,10 +2437,12 @@ impl App {
             self.find(&text, true);
         } else {
             let infos: Vec<TabInfo> = self.tabs.iter().map(|t| TabInfo { id: t.id, title: &t.title, url: &t.url }).collect();
-            let src = Sources { tabs: &infos, history: self.history.entries(), bookmarks: self.bookmarks.items(), downloads: &self.downloads };
+            let active: Vec<(String, usize)> = self.downloading.iter().map(|(k, d)| (format!("{} ({})", d.name, d.progress()), *k)).collect();
+            let src = Sources { tabs: &infos, history: self.history.entries(), bookmarks: self.bookmarks.items(), downloads: &self.downloads, active_downloads: &active };
             self.palette.items = palette::build(self.palette.mode, &text, &src, ROWS, now());
         }
         self.palette.selected = 0;
+        self.palette.pointer = NSEvent::mouseLocation();
         self.layout_palette();
     }
 
@@ -2380,6 +2502,7 @@ impl App {
                             self.refresh();
                         }
                     }
+                    palette::Action::CancelDownload(key) => self.cancel_download(key),
                     palette::Action::Reveal(path) => {
                         NSWorkspace::sharedWorkspace().selectFile_inFileViewerRootedAtPath(Some(&ns(&path)), ns_string!(""));
                     }
@@ -2660,12 +2783,19 @@ impl App {
         self.reload.1.setImage(symbol_image(if tab.loading { "xmark" } else { "arrow.clockwise" }, 10.5).as_deref());
 
         let mut parts: Vec<String> = Vec::new();
+        // Running downloads: the first by name, the rest as a count.
+        let downloading = self.downloading.values().next().map(|d| {
+            let more = self.downloading.len() - 1;
+            format!("↓ {} {}{}", palette::truncate(&d.name, 24), d.progress(), if more > 0 { format!(" +{more}") } else { String::new() })
+        });
         if !self.notice.is_empty() {
+            parts.extend(downloading);
             parts.push(self.notice.clone());
         } else {
             if let Some(v) = &self.update {
                 parts.push(format!("↑ {v}"));
             }
+            parts.extend(downloading);
             if self.bookmarks.contains(&tab.url) {
                 parts.push("★".into());
             }
@@ -2708,6 +2838,7 @@ impl App {
             spaces: self.spaces.clone(),
             active: self.space,
             tab_spaces: self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.space).collect(),
+            tab_icons: self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.icon_url.clone()).collect(),
             folders: self.folders.clone(),
             tab_folders: self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.folder).collect(),
             tab_homes: self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.home.clone()).collect(),
@@ -3320,6 +3451,12 @@ impl App {
                 }
                 ok
             }
+            "cancel-download" => {
+                if let Some(key) = self.downloading.keys().next().copied() {
+                    self.cancel_download(key);
+                }
+                ok
+            }
             "title-double-click" => {
                 self.handle(Event::TitleDoubleClick);
                 ok
@@ -3403,7 +3540,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.palette.open,
             self.palette.mode,
@@ -3427,6 +3564,7 @@ impl App {
             !self.sidebar.isHidden(),
             !self.side_peek.isHidden(),
             self.content.frame().origin.x,
+            serde_json::to_string(&self.downloading.values().map(|d| (d.name.clone(), d.progress())).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&self.downloads).unwrap_or_else(|_| "[]".into()),
             json(&self.title.stringValue().to_string()),
             self.window.windowNumber(),

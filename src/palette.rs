@@ -15,6 +15,8 @@ pub enum Action {
     Open(String),
     /// Show a downloaded file in Finder.
     Reveal(String),
+    /// Stop a download that is still running (its key).
+    CancelDownload(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -34,6 +36,7 @@ impl Item {
             Action::SwitchTab(_) => "⇥",
             Action::Open(_) => "↗",
             Action::Reveal(_) => "↓",
+            Action::CancelDownload(_) => "×",
         }
     }
 
@@ -76,10 +79,12 @@ pub struct Sources<'a> {
     pub bookmarks: &'a [Bookmark],
     /// (file name, full path) of finished downloads, newest first.
     pub downloads: &'a [(String, String)],
+    /// (label, key) of downloads still running.
+    pub active_downloads: &'a [(String, usize)],
 }
 
 pub fn build(mode: PaletteMode, text: &str, src: &Sources, limit: usize, now: u64) -> Vec<Item> {
-    let Sources { tabs, history, bookmarks, downloads } = *src;
+    let Sources { tabs, history, bookmarks, downloads, active_downloads } = *src;
     if mode == PaletteMode::Find {
         return Vec::new();
     }
@@ -173,6 +178,19 @@ pub fn build(mode: PaletteMode, text: &str, src: &Sources, limit: usize, now: u6
                         detail: omnibox::display_url(&b.url),
                         starred: true,
                     },
+                ));
+            }
+        }
+    }
+    // Running downloads lead the list, so cancelling one is a keystroke away.
+    if mode == PaletteMode::All {
+        for (label, key) in active_downloads {
+            let title = format!("Cancel Download: {label}");
+            let score = if query.is_empty() { Some(0) } else { query.score(&title) };
+            if let Some(s) = score {
+                scored.push((
+                    s as f64 + 5000.0,
+                    Item { action: Action::CancelDownload(*key), title, detail: String::new(), starred: false },
                 ));
             }
         }
