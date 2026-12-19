@@ -218,6 +218,9 @@ pub struct Config {
     /// Spaces in the top bar are dots until the pointer is over them
     /// (off: their names always show).
     pub spaces_dots: bool,
+    /// Short animations and trackpad taps when switching spaces, moving
+    /// tabs and opening the sidebar.
+    pub motion: bool,
 }
 
 impl Default for Config {
@@ -231,6 +234,7 @@ impl Default for Config {
             check_for_updates: true,
             block_trackers: true,
             spaces_dots: true,
+            motion: true,
         }
     }
 }

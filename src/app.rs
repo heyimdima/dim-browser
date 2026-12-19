@@ -10,6 +10,7 @@ use crate::ext::{ExtTab, ExtWindow};
 use crate::settings::{self, SettingsUi};
 use crate::{blocker, control, ext, menu, omnibox, perms, updater};
 use block2::RcBlock;
+use objc2_quartz_core::CAMediaTiming;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, msg_send, sel};
@@ -33,6 +34,9 @@ const STATUS_H: f64 = 28.0;
 const PILL_H: f64 = 26.0;
 const SIDE_ROW_H: f64 = 30.0;
 const SIDEBAR_W: i32 = 280;
+/// How long every animation in Dim takes, in seconds. Short on purpose:
+/// enough to show what moved, not enough to wait for.
+const MOTION: f64 = 0.16;
 /// How dark the frosted chrome is (0 = clear glass, 1 = solid).
 const CHROME_TINT: f64 = 0.62;
 const SPACE_COLORS: &[(&str, u32)] = &[
@@ -492,6 +496,8 @@ pub struct Win {
     notice: String,
     notice_seq: u64,
     title_h: f64,
+    /// The sidebar was on screen at the last layout (to slide it in or out).
+    side_shown: bool,
 }
 
 /// Everything Dim knows. `w` is the window being worked on; the others
@@ -543,6 +549,8 @@ pub struct App {
     ephemeral: bool,
     /// Driven by the test harness: never take focus, always paint.
     test: bool,
+    /// Inside `animated`: layout changes are being animated.
+    in_motion: bool,
 }
 
 thread_local! {
@@ -867,6 +875,7 @@ fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, bounds: Opt
         closed: Vec::new(),
         notice: String::new(),
         notice_seq: 0,
+        side_shown: false,
     }
 }
 
@@ -928,6 +937,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         user_agent_suffix: format!("Version/{} Safari/605.1.15", safari_version()),
         ephemeral: std::env::var_os("DIM_EPHEMERAL").is_some(),
         test: std::env::var_os("DIM_TEST").is_some(),
+        in_motion: false,
         data_dir,
     };
 
@@ -1491,6 +1501,67 @@ impl App {
 
     // ---- events ---------------------------------------------------------
 
+    // ---- motion ----------------------------------------------------------
+
+    /// Animations are on unless the user or the system says otherwise.
+    /// Tests run without them so that what they read has settled
+    /// (`DIM_MOTION=1` turns them on there).
+    fn motion(&self) -> bool {
+        if self.test && std::env::var_os("DIM_MOTION").is_none() {
+            return false;
+        }
+        self.config.motion && !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+    }
+
+    /// Run `f` with its layout changes animated: one duration and one
+    /// ease-out curve everywhere, so everything moves the same way.
+    fn animated(&mut self, f: impl FnOnce(&mut App)) {
+        if !self.motion() || self.in_motion {
+            return f(self);
+        }
+        NSAnimationContext::beginGrouping();
+        let ctx = NSAnimationContext::currentContext();
+        ctx.setDuration(MOTION);
+        ctx.setAllowsImplicitAnimation(true);
+        ctx.setTimingFunction(Some(&objc2_quartz_core::CAMediaTimingFunction::functionWithName(unsafe { objc2_quartz_core::kCAMediaTimingFunctionEaseOut })));
+        self.in_motion = true;
+        f(self);
+        self.in_motion = false;
+        NSAnimationContext::endGrouping();
+    }
+
+    /// Bring a view in from `dx` points to the side of where it now is,
+    /// optionally fading up from clear. The view is already in its final
+    /// place; only what is drawn moves.
+    fn glide(view: &NSView, dx: f64, fade: bool) {
+        let Some(layer) = view.layer() else { return };
+        let ease = objc2_quartz_core::CAMediaTimingFunction::functionWithName(unsafe { objc2_quartz_core::kCAMediaTimingFunctionEaseOut });
+        let mut moves: Vec<(&str, f64, f64)> = Vec::new();
+        if dx != 0.0 {
+            moves.push(("transform.translation.x", dx, 0.0));
+        }
+        if fade {
+            moves.push(("opacity", 0.0, 1.0));
+        }
+        for (path, from, to) in moves {
+            let anim = objc2_quartz_core::CABasicAnimation::animationWithKeyPath(Some(&ns(path)));
+            unsafe {
+                anim.setFromValue(Some(&NSNumber::new_f64(from)));
+                anim.setToValue(Some(&NSNumber::new_f64(to)));
+            }
+            anim.setDuration(MOTION);
+            anim.setTimingFunction(Some(&ease));
+            layer.addAnimation_forKey(&anim, Some(&ns(&format!("dim-{path}"))));
+        }
+    }
+
+    /// A light tap on the trackpad (felt only while a finger is on it).
+    fn tap(&self, pattern: NSHapticFeedbackPattern) {
+        if self.motion() {
+            NSHapticFeedbackManager::defaultPerformer().performFeedbackPattern_performanceTime(pattern, NSHapticFeedbackPerformanceTime::Now);
+        }
+    }
+
     // ---- windows ---------------------------------------------------------
 
     /// Fill the current window from its saved session (or a start page).
@@ -2036,11 +2107,12 @@ impl App {
             Role::SpaceAdd => set_bg(&self.w.space_add, &white(if inside { 0.12 } else { 0.0 })),
             Role::SideEdge if inside => {
                 self.w.peeking = true;
-                self.layout();
+                self.animated(|a| a.layout());
+                self.tap(NSHapticFeedbackPattern::Alignment);
             }
             Role::SidePeek if !inside && self.w.peeking && !self.w.resizing => {
                 self.w.peeking = false;
-                self.layout();
+                self.animated(|a| a.layout());
             }
             Role::ExtAction => {
                 if let Some(b) = self.w.ext_buttons.get(arg as usize) {
@@ -2639,6 +2711,7 @@ impl App {
             settings::TABS => self.config.vertical_tabs = ui.tabs_vertical(),
             settings::SIDEBAR => self.config.sidebar_visible = ui.sidebar_open(),
             settings::SPACE_DOTS => self.config.spaces_dots = ui.dots_on(),
+            settings::MOTION => self.config.motion = ui.motion_on(),
             settings::SEARCH | settings::CUSTOM => {
                 if let Some(url) = ui.search_url() {
                     self.config.search_url = url;
@@ -2692,7 +2765,7 @@ impl App {
         // Settings are shared, so every window follows.
         self.each_win(|a| {
             a.w.peeking = false;
-            a.layout();
+            a.animated(|b| b.layout());
         });
     }
 
@@ -3090,7 +3163,7 @@ impl App {
                 self.config.vertical_tabs = !self.config.vertical_tabs;
                 self.config.sidebar_visible = true;
                 self.config.save(&self.data_dir);
-                self.each_win(|a| a.layout());
+                self.each_win(|a| a.animated(|b| b.layout()));
             }
             Command::ToggleSidebar => {
                 self.w.peeking = false;
@@ -3101,7 +3174,8 @@ impl App {
                     self.config.sidebar_visible = true;
                 }
                 self.config.save(&self.data_dir);
-                self.each_win(|a| a.layout());
+                self.each_win(|a| a.animated(|b| b.layout()));
+                self.tap(NSHapticFeedbackPattern::Alignment);
             }
             Command::ShowDownloads => {
                 let dir = download_target("x");
@@ -3349,12 +3423,30 @@ impl App {
         let content_y = top + tab_h;
         let content_h = h - content_y - STATUS_H;
         self.w.content.setFrame(rect(side_w, content_y, w - side_w, content_h));
-        self.w.sidebar.setHidden(!docked && !floating);
-        self.w.sidebar.setFrame(rect(0.0, content_y, panel_w, content_h));
-        self.w.side_rule.setHidden(!docked && !floating);
-        self.w.side_rule.setFrame(rect(panel_w - 1.0, content_y, 1.0, content_h));
-        self.w.side_peek.setHidden(!floating);
-        self.w.side_peek.setFrame(rect(0.0, content_y, panel_w, content_h));
+        // The sidebar slides in from the left edge and back out. Sliding
+        // out, it stays on screen until the motion ends, then a follow-up
+        // layout hides it.
+        let shown = docked || floating;
+        let sliding_in = self.in_motion && shown && !self.w.side_shown;
+        let sliding_out = self.in_motion && !shown && self.w.side_shown;
+        let side_x = if sliding_out { -panel_w } else { 0.0 };
+        if sliding_out {
+            let when = dispatch2::DispatchTime::NOW.time((MOTION * 1.1e9) as i64);
+            let id = self.w.id;
+            let _ = dispatch2::DispatchQueue::main().after(when, move || dispatch_to(Some(id), Event::Layout));
+        }
+        self.w.side_shown = shown;
+        self.w.sidebar.setHidden(!shown && !sliding_out);
+        self.w.sidebar.setFrame(rect(side_x, content_y, panel_w, content_h));
+        self.w.side_rule.setHidden(!shown && !sliding_out);
+        self.w.side_rule.setFrame(rect(side_x + panel_w - 1.0, content_y, 1.0, content_h));
+        self.w.side_peek.setHidden(!floating && !(sliding_out && !self.w.side_peek.isHidden()));
+        self.w.side_peek.setFrame(rect(side_x, content_y, panel_w, content_h));
+        if sliding_in {
+            for view in [&*self.w.sidebar as &NSView, &self.w.side_rule, &self.w.side_peek] {
+                Self::glide(view, -panel_w, false);
+            }
+        }
         self.w.side_resize.setHidden(!docked && !floating);
         self.w.side_resize.setFrame(rect(panel_w - 3.0, content_y, 7.0, content_h));
         self.w.side_edge.setHidden(!vertical || docked || floating);
@@ -3849,7 +3941,9 @@ impl App {
             }
             _ => return,
         }
-        self.layout();
+        // The other tabs glide out of the way, with a tick for each slot.
+        self.animated(|a| a.layout());
+        self.tap(NSHapticFeedbackPattern::Alignment);
     }
 
     fn rename_folder(&mut self, id: u32, name: &str) {
@@ -3960,6 +4054,7 @@ impl App {
         if i >= self.w.spaces.len() || i == self.w.space {
             return;
         }
+        let forward = i > self.w.space;
         self.w.space = i;
         let last = self.w.space_last.get(&i).and_then(|id| self.index_of(*id)).filter(|&t| self.w.tabs[t].space == i);
         match last.or_else(|| self.w.tabs.iter().position(|t| t.space == i)) {
@@ -3971,7 +4066,18 @@ impl App {
                 self.show_start_page();
             }
         }
-        self.layout();
+        // The dots animate to their new sizes; the incoming page and tabs
+        // slide in a short way from the side they came from, fading up.
+        self.animated(|a| a.layout());
+        if self.motion() {
+            let shift = if forward { 28.0 } else { -28.0 };
+            if let Some(tab) = self.w.tabs.get(self.w.active) {
+                Self::glide(&tab.web, shift, true);
+            }
+            let strip: &NSView = if self.config.vertical_tabs { &self.w.strip } else { &self.w.tabbar };
+            Self::glide(strip, shift / 2.0, true);
+        }
+        self.tap(NSHapticFeedbackPattern::LevelChange);
         self.save_session();
     }
 
@@ -4326,6 +4432,14 @@ impl App {
                 }
                 ok
             }
+            "motion-probe" => {
+                // Where things are on screen right now, as opposed to where
+                // they are heading: [sidebar x, page x, page opacity].
+                let on_screen = |v: &NSView| v.layer().and_then(|l| unsafe { l.presentationLayer() }).map(|p| (p.frame().origin.x, p.opacity() as f64));
+                let side = on_screen(&self.w.sidebar).map(|p| p.0).unwrap_or(0.0);
+                let web = self.w.tabs.get(self.w.active).and_then(|t| on_screen(&t.web)).unwrap_or((0.0, 1.0));
+                format!(r#"{{"ok":true,"sidebar_x":{:.1},"page_x":{:.1},"page_opacity":{:.2}}}"#, side, web.0, web.1)
+            }
             "window" => {
                 // window new | private | close | focus <number>
                 let (what, arg) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -4389,6 +4503,10 @@ impl App {
                             "block" => {
                                 ui.block.setState(state);
                                 settings::BLOCK
+                            }
+                            "motion" => {
+                                ui.motion.setState(state);
+                                settings::MOTION
                             }
                             "dots" => {
                                 ui.dots.setState(state);

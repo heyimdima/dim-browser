@@ -276,6 +276,9 @@ q settings set sidebar off
 check "unticking keeps the sidebar closed" 0 "$(j "int(s['layout']['content_x'])")"
 q settings set sidebar on; q settings set tabs top
 check "back to the top bar" False "$(j "s['layout']['vertical']")"
+q settings set motion off
+check "animations can be switched off" False "$(python3 -c "import json; print(json.load(open('$DIM_DATA_DIR/config.json'))['motion'])")"
+q settings set motion on
 check "spaces are dots by default" False "$(j "s['spaces']['names']")"
 q settings set dots off
 check "turning the dots setting off always shows their names" True "$(j "s['spaces']['names']")"
