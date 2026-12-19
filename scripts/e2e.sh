@@ -276,6 +276,11 @@ q settings set sidebar off
 check "unticking keeps the sidebar closed" 0 "$(j "int(s['layout']['content_x'])")"
 q settings set sidebar on; q settings set tabs top
 check "back to the top bar" False "$(j "s['layout']['vertical']")"
+check "spaces are dots by default" False "$(j "s['spaces']['names']")"
+q settings set dots off
+check "turning the dots setting off always shows their names" True "$(j "s['spaces']['names']")"
+q settings set dots on
+check "and turning it on goes back to dots" False "$(j "s['spaces']['names']")"
 q settings set search 1
 q cmd palette; q type "rust lang"
 check "the search engine changes" True "$(j "s['palette']['items'][0]['title'].startswith('Search Duckduckgo')")"

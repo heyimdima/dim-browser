@@ -2638,6 +2638,7 @@ impl App {
         match tag {
             settings::TABS => self.config.vertical_tabs = ui.tabs_vertical(),
             settings::SIDEBAR => self.config.sidebar_visible = ui.sidebar_open(),
+            settings::SPACE_DOTS => self.config.spaces_dots = ui.dots_on(),
             settings::SEARCH | settings::CUSTOM => {
                 if let Some(url) = ui.search_url() {
                     self.config.search_url = url;
@@ -3922,7 +3923,8 @@ impl App {
     /// Dots when idle; named chips (and a +) while the mouse is on the bar.
     fn layout_spaces(&self) {
         let bar = self.w.spacebar.bounds().size;
-        let open = self.w.spaces_hover;
+        // Names show on hover, or always when the dots setting is off.
+        let open = self.w.spaces_hover || !self.config.spaces_dots;
         let h = if open { 20.0 } else { 14.0 };
         let widths: Vec<f64> = self.w.space_chips.iter().map(|c| if open { 8.0 + 8.0 + 6.0 + c.name.fittingSize().width.ceil() + 8.0 } else { 14.0 }).collect();
         let gap = if open { 4.0 } else { 3.0 };
@@ -4388,6 +4390,10 @@ impl App {
                                 ui.block.setState(state);
                                 settings::BLOCK
                             }
+                            "dots" => {
+                                ui.dots.setState(state);
+                                settings::SPACE_DOTS
+                            }
                             "updates" => {
                                 ui.updates.setState(state);
                                 settings::UPDATES
@@ -4501,7 +4507,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"hover":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"hover":{},"names":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.w.palette.open,
             json(&self.w.palette.count.stringValue().to_string()),
@@ -4522,6 +4528,7 @@ impl App {
             serde_json::to_string(&self.w.folders).unwrap_or_else(|_| "[]".into()),
             self.w.space,
             self.w.spaces_hover,
+            self.w.space_chips.first().map(|c| !c.name.isHidden()).unwrap_or(false),
             serde_json::to_string(&self.w.spaces).unwrap_or_else(|_| "[]".into()),
             self.config.vertical_tabs,
             !self.w.sidebar.isHidden(),

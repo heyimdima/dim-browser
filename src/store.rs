@@ -215,6 +215,9 @@ pub struct Config {
     pub check_for_updates: bool,
     /// Block ads and trackers.
     pub block_trackers: bool,
+    /// Spaces in the top bar are dots until the pointer is over them
+    /// (off: their names always show).
+    pub spaces_dots: bool,
 }
 
 impl Default for Config {
@@ -227,6 +230,7 @@ impl Default for Config {
             sleep_after_minutes: 15,
             check_for_updates: true,
             block_trackers: true,
+            spaces_dots: true,
         }
     }
 }

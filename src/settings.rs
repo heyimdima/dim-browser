@@ -25,6 +25,7 @@ pub const DEFAULT_BROWSER: isize = 8;
 pub const OPEN_FILE: isize = 9;
 pub const OPEN_FOLDER: isize = 10;
 pub const CHECK_NOW: isize = 11;
+pub const SPACE_DOTS: isize = 12;
 /// "Remove" buttons in the site-permissions list are FORGET + row.
 pub const FORGET: isize = 1000;
 /// Extensions pane: enable checkbox / remove button for extension i, the
@@ -75,6 +76,7 @@ pub struct SettingsUi {
     pub custom: Retained<NSTextField>,
     pub block: Retained<NSButton>,
     pub updates: Retained<NSButton>,
+    pub dots: Retained<NSButton>,
     /// Site permissions: a scrolling list rebuilt from `perms::list()`.
     list: Retained<DimView>,
     scroll: Retained<NSScrollView>,
@@ -190,6 +192,9 @@ impl SettingsUi {
         p.y += 34.0;
         let sidebar = p.checkbox("Keep the sidebar open", SIDEBAR);
         p.note("When it is closed, move the pointer to the window’s left edge to bring it back. Drag its edge to resize it.");
+        p.caption("Spaces");
+        let dots = p.checkbox("Show spaces as dots until hovered", SPACE_DOTS);
+        p.note("Turn this off to always show their names in the top bar.");
         p.caption("Default browser");
         p.button("Make Dim the Default Browser…", DEFAULT_BROWSER);
         p.y += 8.0;
@@ -260,7 +265,7 @@ impl SettingsUi {
         window.setTitle(ns_string!("Settings"));
         window.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
         window.center();
-        let ui = Self { window, panes, tabs, sidebar, search, custom, block, updates, list, scroll, ext_list, ext_scroll, handler: handler.retain(), rows: Default::default() };
+        let ui = Self { window, panes, tabs, sidebar, dots, search, custom, block, updates, list, scroll, ext_list, ext_scroll, handler: handler.retain(), rows: Default::default() };
         ui.sync_permissions();
         ui
     }
@@ -278,6 +283,7 @@ impl SettingsUi {
         }
         set(&self.block, config.block_trackers);
         set(&self.updates, config.check_for_updates);
+        set(&self.dots, config.spaces_dots);
     }
 
     /// Which pane is showing, and switching to one.
@@ -395,6 +401,10 @@ impl SettingsUi {
 
     pub fn sidebar_open(&self) -> bool {
         on(&self.sidebar)
+    }
+
+    pub fn dots_on(&self) -> bool {
+        on(&self.dots)
     }
 
     pub fn block_on(&self) -> bool {
