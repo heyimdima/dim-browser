@@ -403,7 +403,7 @@ q folder new Dev
 check "new folder" "Dev True" "$(j "s['folders'][0]['name']+' '+str(s['folders'][0]['open'])")"
 FID=$(j "s['folders'][0]['id']")
 HOME_I=$(j "next(i for i,t in enumerate(T) if t['title']=='home')")
-q drag-tab "$HOME_I" 30 45
+q drag-tab "$HOME_I" 60 45
 check "dragging onto the folder chip keeps the tab there" "$FID" "$(j "next(t['folder'] for t in T if t['title']=='home')")"
 HOME_I=$(j "next(i for i,t in enumerate(T) if t['title']=='home')")
 q click tab "$HOME_I"; loaded

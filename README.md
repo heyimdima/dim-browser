@@ -47,10 +47,10 @@ horizontally on it to switch (or hold `⌘` and swipe anywhere in the window),
 right-click a space to rename, recolor or delete it.
 
 Move a tab to another space or window by dragging it onto a space in the top
-bar or onto another window, or from its right-click menu.
+bar or onto another window, or from Move To in its right-click menu.
 
-Folders sit at the top of the sidebar (or the left of the tab bar), with
-New Folder beneath them; Spaces → New Folder and right-clicking a tab work too. Drag tabs onto a folder to keep them; drag them out to
+New Folder and the folders sit at the top of the sidebar (or the left of the
+tab bar); Spaces → New Folder and right-clicking a tab work too. Drag tabs onto a folder to keep them; drag them out to
 release them.
 
 ## Data

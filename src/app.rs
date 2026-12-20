@@ -3758,9 +3758,13 @@ impl App {
         self.w.rows.clear();
         let hint = |t: usize| order.iter().position(|&o| o == t).filter(|p| *p < 8).map(|p| format!("⌘{}", p + 1)).unwrap_or_default();
         if vertical {
-            // Folders first, then New Folder, a divider, New Tab and the
-            // loose tabs.
+            // New Folder, the folders, a divider, New Tab and the loose tabs.
             let mut row_y = 8.0;
+            self.w.folder_add.setFrame(rect(8.0, row_y, pill_w, 28.0));
+            self.w.folder_add_icon.setFrame(rect(8.0, 6.0, 16.0, 16.0));
+            self.w.folder_add_text.setHidden(false);
+            place(&self.w.folder_add_text, 30.0, 14.0, pill_w - 40.0);
+            row_y += 30.0;
             for (fi, f) in self.w.folders.iter().enumerate() {
                 if f.space != self.w.space {
                     continue;
@@ -3782,11 +3786,6 @@ impl App {
                     }
                 }
             }
-            self.w.folder_add.setFrame(rect(8.0, row_y, pill_w, 28.0));
-            self.w.folder_add_icon.setFrame(rect(8.0, 6.0, 16.0, 16.0));
-            self.w.folder_add_text.setHidden(false);
-            place(&self.w.folder_add_text, 30.0, 14.0, pill_w - 40.0);
-            row_y += 30.0;
             self.w.folder_rule.setHidden(false);
             self.w.folder_rule.setFrame(rect(16.0, row_y + 5.0, pill_w - 16.0, 1.0));
             row_y += 12.0;
@@ -3801,7 +3800,11 @@ impl App {
             }
             self.w.strip.setFrame(rect(0.0, 0.0, panel_w, (row_y + 8.0).max(content_h)));
         } else {
-            // Top bar: [folder chip][its tabs]… | loose tabs.
+            // Top bar: [new folder][folder chip][its tabs]… | loose tabs.
+            self.w.folder_add.setFrame(rect(x, y, 26.0, PILL_H));
+            self.w.folder_add_icon.setFrame(rect(0.0, 0.0, 26.0, PILL_H));
+            self.w.folder_add_text.setHidden(true);
+            x += 30.0;
             for (fi, f) in self.w.folders.iter().enumerate() {
                 if f.space != self.w.space {
                     continue;
@@ -3824,11 +3827,6 @@ impl App {
                     }
                 }
             }
-            // New Folder sits with the folders, apart from the + for tabs.
-            self.w.folder_add.setFrame(rect(x, y, 26.0, PILL_H));
-            self.w.folder_add_icon.setFrame(rect(0.0, 0.0, 26.0, PILL_H));
-            self.w.folder_add_text.setHidden(true);
-            x += 30.0;
             self.w.folder_rule.setHidden(false);
             self.w.folder_rule.setFrame(rect(x + 2.0, y + 6.0, 1.0, PILL_H - 12.0));
             x += 9.0;
@@ -4289,15 +4287,28 @@ impl App {
             }
             add("New Folder with This Tab", 22);
             menu.addItem(&NSMenuItem::separatorItem(mtm));
-            // Other spaces of this window, then other windows.
+            // "Move To ▸": the other spaces of this window, then windows.
+            let moves = NSMenu::new(mtm);
+            let add_move = |title: &str, code: isize| {
+                let it = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &ns(title), Some(sel!(spaceMenu:)), ns_string!("")) };
+                unsafe { it.setTarget(Some(&self.handler)) };
+                it.setTag(((id as isize) << 8) | code);
+                moves.addItem(&it);
+            };
             let here = self.w.tabs[i].space;
             for (n, space) in self.w.spaces.iter().enumerate().filter(|(n, _)| *n != here).take(20) {
-                add(&format!("Move to {}", space.name), 40 + n as isize);
+                add_move(&space.name, 40 + n as isize);
+            }
+            if moves.numberOfItems() > 0 {
+                moves.addItem(&NSMenuItem::separatorItem(mtm));
             }
             for (k, _) in self.others.iter().enumerate().filter(|(_, w)| w.private == self.w.private).take(20) {
-                add(&format!("Move to Window {}", k + 2), 70 + k as isize);
+                add_move(&format!("Window {}", k + 2), 70 + k as isize);
             }
-            add("Move to New Window", 60);
+            add_move("New Window", 60);
+            let holder = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), ns_string!("Move To"), None, ns_string!("")) };
+            holder.setSubmenu(Some(&moves));
+            menu.addItem(&holder);
             menu.addItem(&NSMenuItem::separatorItem(mtm));
             add("Close Tab", 20);
             Retained::into_super(self.w.tabs[i].view.pill.clone())
