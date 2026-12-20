@@ -42,9 +42,9 @@ open target/Dim.app
 | `⌥⌘I` | Web Inspector |
 | `⌘,` | settings |
 
-Spaces: hover the top bar to see names, click `+` to add one, swipe
-horizontally on it to switch (or hold `⌘` and swipe anywhere in the window),
-right-click a space to rename, recolor or delete it.
+Spaces are listed by name in the top bar: click one to switch, `+` to add
+one, swipe horizontally on the bar (or hold `⌘` and swipe anywhere in the
+window), and right-click a space to rename, recolor or delete it.
 
 Move a tab to another space or window by dragging it onto a space in the top
 bar or onto another window, or from Move To in its right-click menu.

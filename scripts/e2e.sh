@@ -291,8 +291,11 @@ q tab move-space "$I" 1
 check "a tab can be moved to another space" "1 0" "$(j "str(next(t['space'] for t in T if t['title']=='home'))+' '+str(s['spaces']['active'])")"
 q space switch 1
 I=$(j "next(i for i,t in enumerate(T) if t['title']=='home')")
-q space hover on; CX=$(j "int(s['spaces']['chips'][0][0])"); CY=$(j "int(s['spaces']['chips'][0][1])"); q space hover off
+CX=$(j "int(s['spaces']['chips'][0][0])"); CY=$(j "int(s['spaces']['chips'][0][1])")
+q drag-hold "$I" "$CX" "$CY"
+check "a tab held over a space lights that space up" 0 "$(j "s['spaces']['drop']")"
 q drag-tab "$I" "$CX" "$CY"
+check "and the highlight clears on release" -1 "$(j "s['spaces']['drop']")"
 check "dragging a tab onto a space moves it there" 0 "$(j "next(t['space'] for t in T if t['title']=='home')")"
 q space switch 0; q space delete 1
 while [ "$(j "sum(1 for t in T if t['url']=='')")" -gt 0 ]; do q click tab "$(j "next(i for i,t in enumerate(T) if t['url']=='')")"; q cmd close-tab; done
@@ -342,11 +345,7 @@ check "back to the top bar" False "$(j "s['layout']['vertical']")"
 q settings set motion off
 check "animations can be switched off" False "$(python3 -c "import json; print(json.load(open('$DIM_DATA_DIR/config.json'))['motion'])")"
 q settings set motion on
-check "spaces are dots by default" False "$(j "s['spaces']['names']")"
-q settings set dots off
-check "turning the dots setting off always shows their names" True "$(j "s['spaces']['names']")"
-q settings set dots on
-check "and turning it on goes back to dots" False "$(j "s['spaces']['names']")"
+check "spaces always show their names" True "$(j "s['spaces']['names']")"
 q settings set search 1
 q cmd palette; q type "rust lang"
 check "the search engine changes" True "$(j "s['palette']['items'][0]['title'].startswith('Search Duckduckgo')")"
@@ -390,7 +389,6 @@ q title-double-click; sleep 0.6
 check "double-clicking the top bar fills the screen" True "$(j "s['window']['bounds']['width']>1280 or s['window']['bounds']['height']>820")"
 q title-double-click; sleep 0.6
 check "double-clicking again restores the size" "$SIZE" "$(j "str(s['window']['bounds']['width'])+'x'+str(s['window']['bounds']['height'])")"
-q space hover on; check "hover expands the bar" True "$(j "s['spaces']['hover']")"; q space hover off
 q space delete 1
 check "delete moves its tabs to the neighbour" "1 True" "$(j "str(len(s['spaces']['list']))+' '+str(all(t['space']==0 for t in T))")"
 while [ "$(j "len(T)")" -gt "$N" ]; do q cmd last-tab; q cmd close-tab; done

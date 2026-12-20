@@ -25,7 +25,6 @@ pub const DEFAULT_BROWSER: isize = 8;
 pub const OPEN_FILE: isize = 9;
 pub const OPEN_FOLDER: isize = 10;
 pub const CHECK_NOW: isize = 11;
-pub const SPACE_DOTS: isize = 12;
 pub const MOTION: isize = 14;
 pub const CLEAR_HISTORY: isize = 15;
 pub const CLEAR_DATA: isize = 16;
@@ -80,7 +79,6 @@ pub struct SettingsUi {
     pub custom: Retained<NSTextField>,
     pub block: Retained<NSButton>,
     pub updates: Retained<NSButton>,
-    pub dots: Retained<NSButton>,
     pub motion: Retained<NSButton>,
     /// Site permissions: a scrolling list rebuilt from `perms::list()`.
     list: Retained<DimView>,
@@ -197,9 +195,6 @@ impl SettingsUi {
         p.y += 34.0;
         let sidebar = p.checkbox("Keep the sidebar open", SIDEBAR);
         p.note("When it is closed, move the pointer to the window’s left edge to bring it back. Drag its edge to resize it.");
-        p.caption("Spaces");
-        let dots = p.checkbox("Show spaces as dots until hovered", SPACE_DOTS);
-        p.note("Turn this off to always show their names in the top bar.");
         p.caption("Motion");
         let motion = p.checkbox("Animations and trackpad feedback", MOTION);
         p.note("Brief movement when you switch spaces, move tabs or open the sidebar, with a light tap for spaces and tabs. Follows the system’s Reduce Motion setting.");
@@ -279,7 +274,7 @@ impl SettingsUi {
         window.setTitle(ns_string!("Settings"));
         window.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
         window.center();
-        let ui = Self { window, panes, tabs, sidebar, dots, motion, search, custom, block, updates, list, scroll, ext_list, ext_scroll, handler: handler.retain(), rows: Default::default() };
+        let ui = Self { window, panes, tabs, sidebar, motion, search, custom, block, updates, list, scroll, ext_list, ext_scroll, handler: handler.retain(), rows: Default::default() };
         ui.sync_permissions();
         ui
     }
@@ -297,7 +292,6 @@ impl SettingsUi {
         }
         set(&self.block, config.block_trackers);
         set(&self.updates, config.check_for_updates);
-        set(&self.dots, config.spaces_dots);
         set(&self.motion, config.motion);
     }
 
@@ -420,10 +414,6 @@ impl SettingsUi {
 
     pub fn motion_on(&self) -> bool {
         on(&self.motion)
-    }
-
-    pub fn dots_on(&self) -> bool {
-        on(&self.dots)
     }
 
     pub fn block_on(&self) -> bool {

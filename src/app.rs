@@ -467,8 +467,8 @@ pub struct Win {
     space_chips: Vec<SpaceChip>,
     space_add: Retained<DimView>,
     space_add_icon: Retained<NSImageView>,
-    /// Mouse is over the top bar: show names instead of dots.
-    spaces_hover: bool,
+    /// The space a dragged tab is being held over, to light it up.
+    drop_space: Option<usize>,
     swipe: f64,
     swiped: bool,
     last_wheel: Instant,
@@ -875,7 +875,7 @@ fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, bounds: Opt
         space: 0,
         space_last: HashMap::new(),
         space_chips: Vec::new(),
-        spaces_hover: false,
+        drop_space: None,
         swipe: 0.0,
         swiped: false,
         last_wheel: Instant::now(),
@@ -2243,10 +2243,7 @@ impl App {
             Role::Back => set_bg(&self.w.back.0, &white(if inside { 0.08 } else { 0.0 })),
             Role::Forward => set_bg(&self.w.forward.0, &white(if inside { 0.08 } else { 0.0 })),
             Role::Reload => set_bg(&self.w.reload.0, &white(if inside { 0.08 } else { 0.0 })),
-            Role::SpaceBar => {
-                self.w.spaces_hover = inside;
-                self.layout_spaces();
-            }
+            Role::SpaceBar => {}
             Role::Folder => {
                 if let Some(fi) = self.w.folders.iter().position(|f| f.id == arg) {
                     set_bg(&self.w.folder_views[fi].row, &white(if inside { 0.05 } else { 0.0 }));
@@ -2868,7 +2865,6 @@ impl App {
         match tag {
             settings::TABS => self.config.vertical_tabs = ui.tabs_vertical(),
             settings::SIDEBAR => self.config.sidebar_visible = ui.sidebar_open(),
-            settings::SPACE_DOTS => self.config.spaces_dots = ui.dots_on(),
             settings::MOTION => self.config.motion = ui.motion_on(),
             settings::SEARCH | settings::CUSTOM => {
                 if let Some(url) = ui.search_url() {
@@ -4145,12 +4141,9 @@ impl App {
             }
             if std::mem::take(&mut self.w.dragging) {
                 // Dropped on a space in the top bar, or on another window?
-                // (Measured while the names are still showing.)
                 let inside = |p: NSPoint, f: NSRect, pad: f64| p.x >= f.origin.x - pad && p.x <= f.origin.x + f.size.width + pad && p.y >= f.origin.y - pad && p.y <= f.origin.y + f.size.height + pad;
-                let bar = self.w.spacebar.convertPoint_fromView(NSPoint::new(x, y), None);
-                let chip = self.w.space_chips.iter().position(|c| inside(bar, c.chip.frame(), 6.0));
-                if self.w.spaces_hover {
-                    self.w.spaces_hover = false;
+                let chip = self.w.drop_space.take();
+                if chip.is_some() {
                     self.layout_spaces();
                 }
                 let screen = self.w.window.convertPointToScreen(NSPoint::new(x, y));
@@ -4199,11 +4192,25 @@ impl App {
         if let Some(ghost) = &self.w.drag_ghost {
             ghost.setFrameOrigin(NSPoint::new(at.x - self.w.drag_grab.0, at.y - self.w.drag_grab.1));
         }
-        // Over the top bar the spaces show their names, as drop targets.
+        // Held over the top bar, the space under the pointer lights up as
+        // the place the tab will go; the tab strip is left alone meanwhile.
         let over_bar = at.y < self.w.title_h;
-        if over_bar != self.w.spaces_hover {
-            self.w.spaces_hover = over_bar;
+        let target = if over_bar {
+            let p = self.w.spacebar.convertPoint_fromView(NSPoint::new(x, y), None);
+            // Generous sideways, so a space is easy to hit.
+            self.w.space_chips.iter().position(|c| {
+                let f = c.chip.frame();
+                p.x >= f.origin.x - 4.0 && p.x <= f.origin.x + f.size.width + 4.0
+            })
+        } else {
+            None
+        };
+        if target != self.w.drop_space {
+            self.w.drop_space = target;
             self.animated(|a| a.layout_spaces());
+            if target.is_some() {
+                self.tap(NSHapticFeedbackPattern::Alignment);
+            }
         }
         if over_bar {
             return;
@@ -4333,15 +4340,12 @@ impl App {
     }
 
     /// Dots when idle; named chips (and a +) while the mouse is on the bar.
+    /// The spaces in the top bar: a chip for each (dot and name), then +.
     fn layout_spaces(&self) {
         let bar = self.w.spacebar.bounds().size;
-        // Names show on hover, or always when the dots setting is off.
-        let open = self.w.spaces_hover || !self.config.spaces_dots;
-        let h = if open { 20.0 } else { 14.0 };
-        let widths: Vec<f64> = self.w.space_chips.iter().map(|c| if open { 8.0 + 8.0 + 6.0 + c.name.fittingSize().width.ceil() + 8.0 } else { 14.0 }).collect();
-        let gap = if open { 4.0 } else { 3.0 };
-        let add_w = if open { 22.0 + gap } else { 0.0 };
-        let total: f64 = widths.iter().sum::<f64>() + gap * (widths.len().saturating_sub(1)) as f64 + add_w;
+        let (h, gap) = (20.0, 4.0);
+        let widths: Vec<f64> = self.w.space_chips.iter().map(|c| 8.0 + 8.0 + 6.0 + c.name.fittingSize().width.ceil() + 8.0).collect();
+        let total: f64 = widths.iter().sum::<f64>() + gap * widths.len() as f64 + 22.0;
         // Centred on the window, not on the bar (which starts after the
         // traffic lights).
         let window_w = bar.width + 84.0;
@@ -4349,21 +4353,26 @@ impl App {
         let y = ((bar.height - h) / 2.0).round();
         for (i, c) in self.w.space_chips.iter().enumerate() {
             let active = i == self.w.space;
+            // A dragged tab held over a space: that is where it will land.
+            let target = self.w.drop_space == Some(i);
             let color = self.w.spaces.get(i).map(|s| s.color).unwrap_or(MUTED);
             c.chip.setFrame(rect(x, y, widths[i], h));
             set_radius(&c.chip, h / 2.0);
-            set_bg(&c.chip, &white(if open && active { 0.12 } else { 0.0 }));
-            let d = if open || !active { 8.0 } else { 10.0 };
-            c.dot.setFrame(rect(if open { 8.0 } else { (14.0 - d) / 2.0 }, (h - d) / 2.0, d, d));
-            set_radius(&c.dot, d / 2.0);
+            if target {
+                set_bg(&c.chip, &rgb(color, 0.34));
+            } else {
+                set_bg(&c.chip, &white(if active { 0.12 } else { 0.0 }));
+            }
+            c.dot.setFrame(rect(8.0, (h - 8.0) / 2.0, 8.0, 8.0));
+            set_radius(&c.dot, 4.0);
             // The current space is lit; the others are dimmed.
-            set_bg(&c.dot, &rgb(color, if active { 1.0 } else if open { 0.75 } else { 0.32 }));
-            c.name.setHidden(!open);
-            c.name.setTextColor(Some(&rgb(if active { TEXT } else { MUTED }, 1.0)));
+            set_bg(&c.dot, &rgb(color, if active || target { 1.0 } else { 0.6 }));
+            c.name.setHidden(false);
+            c.name.setTextColor(Some(&rgb(if active || target { TEXT } else { MUTED }, 1.0)));
             place(&c.name, 22.0, h / 2.0, widths[i] - 28.0);
             x += widths[i] + gap;
         }
-        self.w.space_add.setHidden(!open);
+        self.w.space_add.setHidden(false);
         self.w.space_add.setFrame(rect(x, y, 22.0, h));
         self.w.space_add_icon.setFrame(rect(0.0, 0.0, 22.0, h));
     }
@@ -4728,7 +4737,6 @@ impl App {
                     "rename" => self.rename_space(index, a2),
                     "delete" => self.delete_space(index),
                     "color" => self.space_menu_action(((index as isize) << 8) | (10 + a2.parse::<isize>().unwrap_or(0))),
-                    "hover" => self.hover(Role::SpaceBar, 0, a1 != "off"),
                     "swipe" => {
                         let dx: f64 = a1.parse().unwrap_or(0.0);
                         self.space_scroll(dx / 2.0, true, true, false);
@@ -4853,10 +4861,6 @@ impl App {
                                 ui.motion.setState(state);
                                 settings::MOTION
                             }
-                            "dots" => {
-                                ui.dots.setState(state);
-                                settings::SPACE_DOTS
-                            }
                             "updates" => {
                                 ui.updates.setState(state);
                                 settings::UPDATES
@@ -4970,7 +4974,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"hover":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"drop":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.w.palette.open,
             json(&self.w.palette.count.stringValue().to_string()),
@@ -4990,7 +4994,7 @@ impl App {
             self.w.drag_ghost.is_some(),
             serde_json::to_string(&self.w.folders).unwrap_or_else(|_| "[]".into()),
             self.w.space,
-            self.w.spaces_hover,
+            self.w.drop_space.map(|d| d as i64).unwrap_or(-1),
             self.w.space_chips.first().map(|c| !c.name.isHidden()).unwrap_or(false),
             {
                 // Centre of each space's chip in window coordinates (from the top-left).
