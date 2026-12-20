@@ -227,6 +227,8 @@ pub struct Config {
     /// Short animations and trackpad taps when switching spaces, moving
     /// tabs and opening the sidebar.
     pub motion: bool,
+    /// The first-run tour has been shown.
+    pub onboarded: bool,
 }
 
 impl Default for Config {
@@ -239,6 +241,7 @@ impl Default for Config {
             sleep_after_minutes: 15,
             check_for_updates: true,
             block_trackers: true,
+            onboarded: false,
             motion: true,
         }
     }

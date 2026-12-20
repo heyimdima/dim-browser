@@ -10,6 +10,7 @@ with AppKit; pages are rendered by WebKit, the engine built into macOS.
 - **Ad and tracker blocking** from EasyList and EasyPrivacy, compiled into WebKit's own blocker.
 - **Web extensions**, including ones installed for Safari, with a consent prompt.
 - **Windows and private windows**: each window has its own tabs and spaces; a private window keeps no history and forgets its site data.
+- **Start page** with a search box and your most-visited sites, and a short first-run tour you can skip (reopen it from the palette: "Welcome Tour").
 - **History page** (`⌘Y`) with search and per-entry removal; site data can be cleared for one site or all.
 - **Site permissions**: camera, microphone and location are asked per site and listed in Settings.
 - **Subtle motion** when switching spaces, moving tabs and opening the sidebar, with a light trackpad tap for spaces and tabs (one short duration throughout; off in Settings, and off when the system's Reduce Motion is on).

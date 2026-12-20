@@ -480,6 +480,26 @@ check "closing it leaves the others" 2 "$(j "s['windows']['count']")"
 q window focus "$MAIN"
 fi
 
+# --- start page and first-run tour ------------------------------------------
+if section pages; then
+echo "start page and tour"
+BEFORE=$(j "len(T)"); WAS=$(j "s['layout']['vertical']")
+q cmd welcome; until_is "a['title']" "Welcome to Dim" 5
+check "the tour opens in a tab" "Welcome to Dim" "$(j "a['title']")"
+ev 'document.getElementById("side").click(),1' >/dev/null; sleep 0.3
+check "choosing the sidebar applies at once" True "$(j "s['layout']['vertical']")"
+ev 'document.getElementById("top").click(),1' >/dev/null; sleep 0.3
+check "and so does choosing the top bar" False "$(j "s['layout']['vertical']")"
+[ "$WAS" = True ] && { ev 'document.getElementById("side").click(),1' >/dev/null; sleep 0.3; }
+ev 'document.getElementById("skip").click(),1' >/dev/null; until_is "a['title']" "New Tab" 5
+check "skipping lands on the start page" true "$(ev 'document.getElementById("q") !== null')"
+check "which lists the sites visited most" true "$(ev 'document.querySelectorAll(".site").length > 0')"
+ev "location.href='dim://go?q='+encodeURIComponent('127.0.0.1:$PORT/two'),1" >/dev/null; until_is "a['title']" two 5
+check "its search box goes to an address" "$W/two" "$(j "a['url']")"
+q cmd close-tab
+check "nothing is left behind" "$BEFORE" "$(j "len(T)")"
+fi
+
 # --- quit and restore ------------------------------------------------------
 if section session; then
 echo "quit and restore"

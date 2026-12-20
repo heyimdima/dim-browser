@@ -1670,14 +1670,86 @@ impl App {
         self.w.tabs.iter().position(|t| Retained::as_ptr(&t.web) as usize == ptr)
     }
 
+    /// The new-tab page: a search box and the sites visited most.
     fn show_start_page(&mut self) {
-        let Some(tab) = self.w.tabs.get(self.w.active) else { return };
-        let html = "<!doctype html><meta name=color-scheme content=dark><title>New Tab</title>\
-            <style>html,body{height:100%;margin:0;background:#0d0f12;color:#5b6474;font:13px -apple-system,sans-serif}\
-            body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}\
-            b{font:600 40px -apple-system;color:#e3e7ed;letter-spacing:-1px}kbd{font:12px ui-monospace,Menlo;color:#8f98a8}</style>\
-            <b>Dim</b><div><kbd>⌘T</kbd> new tab &nbsp; <kbd>⌘L</kbd> address &nbsp; <kbd>⌘K</kbd> anything</div>";
-        unsafe { tab.web.loadHTMLString_baseURL(&ns(html), None) };
+        let sites = self.top_sites(8);
+        let html = pages::start(&sites, self.w.private);
+        let active = self.w.active;
+        let Some(tab) = self.w.tabs.get_mut(active) else { return };
+        tab.internal = Some("start");
+        unsafe { tab.web.loadHTMLString_baseURL(&ns(&html), None) };
+    }
+
+    /// The sites visited most, one per host: (name, address).
+    fn top_sites(&self, max: usize) -> Vec<(String, String)> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let mut hosts: HashMap<String, (f64, String)> = HashMap::new();
+        for v in self.history.entries() {
+            let Some((scheme, _)) = v.url.split_once("://") else { continue };
+            // Host with its port, so a local server keeps working.
+            let host = v.url[scheme.len() + 3..].split(['/', '?', '#']).next().unwrap_or("").to_string();
+            if host.is_empty() || host.contains('@') || !(scheme == "https" || scheme == "http") {
+                continue;
+            }
+            let e = hosts.entry(host.clone()).or_insert((0.0, format!("{scheme}://{host}/")));
+            e.0 += v.rank(now);
+        }
+        let mut ranked: Vec<(String, (f64, String))> = hosts.into_iter().collect();
+        ranked.sort_by(|a, b| b.1 .0.partial_cmp(&a.1 .0).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+        ranked.into_iter().take(max).map(|(host, (_, url))| (host.trim_start_matches("www.").to_string(), url)).collect()
+    }
+
+    /// The first-run tour, in tab `i`.
+    fn show_welcome(&mut self, i: usize) {
+        let html = pages::welcome(self.config.vertical_tabs, self.config.block_trackers);
+        let Some(tab) = self.w.tabs.get_mut(i) else { return };
+        tab.internal = Some("welcome");
+        tab.pending = None;
+        tab.failed = None;
+        tab.url.clear();
+        tab.title = "Welcome to Dim".to_string();
+        unsafe { tab.web.loadHTMLString_baseURL(&ns(&html), None) };
+        self.refresh();
+    }
+
+    /// A `dim://` link from the start page or the tour.
+    fn internal_link(&mut self, i: usize, link: &str) {
+        match (self.w.tabs[i].internal, link) {
+            (Some("start"), l) if l.starts_with("dim://go?q=") => {
+                let typed = pages::percent_decode(&l["dim://go?q=".len()..]);
+                let url = omnibox::classify(&typed).to_url();
+                self.load(i, &url);
+                self.refresh();
+            }
+            (Some("welcome"), "dim://welcome-set?tabs=top") | (Some("welcome"), "dim://welcome-set?tabs=sidebar") => {
+                self.config.vertical_tabs = link.ends_with("sidebar");
+                self.config.sidebar_visible = true;
+                self.config_changed();
+            }
+            (Some("welcome"), "dim://welcome-set?block=on") | (Some("welcome"), "dim://welcome-set?block=off") => {
+                self.config.block_trackers = link.ends_with("on");
+                self.apply_rules();
+                self.config_changed();
+            }
+            (Some("welcome"), "dim://welcome-default") => self.handle(Event::MakeDefault),
+            (Some("welcome"), "dim://welcome-done") => {
+                if self.w.active == i {
+                    self.w.tabs[i].title = "New Tab".to_string();
+                    self.show_start_page();
+                    self.refresh();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Save the settings and let every window (and Settings) follow.
+    fn config_changed(&mut self) {
+        self.config.save(&self.data_dir);
+        self.each_win(|a| {
+            a.w.peeking = false;
+            a.animated(|b| b.layout());
+        });
     }
 
     // ---- events ---------------------------------------------------------
@@ -1779,7 +1851,18 @@ impl App {
         }
         if self.w.tabs.is_empty() {
             self.add_tab(None, None, false);
-            self.show_start_page();
+            // The very first launch opens on the tour, once.
+            let fresh = !self.config.onboarded && self.history.entries().is_empty() && (!self.test || std::env::var_os("DIM_TEST_WELCOME").is_some());
+            if !self.config.onboarded {
+                self.config.onboarded = true;
+                self.config.save(&self.data_dir);
+            }
+            if fresh && !self.w.private {
+                let i = self.w.active;
+                self.show_welcome(i);
+            } else {
+                self.show_start_page();
+            }
         } else if cli.is_empty() {
             let i = session.active.min(self.w.tabs.len() - 1);
             let want = self.w.space;
@@ -1952,8 +2035,11 @@ impl App {
             Event::WindowClosing => self.window_closing(),
             Event::NewWindow(private) => self.open_window(None, private),
             Event::Internal(ptr, link) => {
-                // Only from a tab that is showing Dim's own history page.
-                let Some(i) = self.index_of_web(ptr).filter(|&i| self.w.tabs[i].internal == Some("history")) else { return };
+                // Only from a tab that is showing one of Dim's own pages.
+                let Some(i) = self.index_of_web(ptr) else { return };
+                if self.w.tabs[i].internal != Some("history") {
+                    return self.internal_link(i, &link);
+                }
                 if let Some(encoded) = link.strip_prefix("dim://history-forget?u=") {
                     self.history.remove(&pages::percent_decode(encoded));
                     self.show_history(i);
@@ -3491,6 +3577,12 @@ impl App {
             Command::NextSpace => self.space_menu_action(0xFF00 | 3),
             Command::PrevSpace => self.space_menu_action(0xFF00 | 4),
             Command::NewFolder => self.space_menu_action(0xFF00 | 23),
+            Command::ShowWelcome => {
+                let i = self.insert_tab(None);
+                self.activate(i);
+                self.show_welcome(i);
+                self.layout();
+            }
             Command::ShowHistory => {
                 let i = self.insert_tab(None);
                 self.activate(i);
