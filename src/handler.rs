@@ -258,9 +258,13 @@ define_class!(
                 && (flags.contains(NSEventModifierFlags::Command) || button == 2);
             let target = unsafe { action.request().URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
             // The "proceed anyway" link on Dim's own certificate error page.
-            let proceed = target.starts_with("dim://cert-proceed");
-            if proceed {
+            let proceed = target.starts_with("dim://");
+            if target.starts_with("dim://cert-proceed") {
                 dispatch(Event::CertProceed(ptr(_web)));
+            } else if proceed {
+                // Links on Dim's own pages (history). The app checks that
+                // the tab really is showing one before acting.
+                dispatch(Event::Internal(ptr(_web), target.clone()));
             }
             let mut opened = proceed;
             if wants_tab {

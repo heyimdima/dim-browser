@@ -8,7 +8,7 @@ use crate::store::{self, Config, History, Session};
 use crate::views::*;
 use crate::ext::{ExtTab, ExtWindow};
 use crate::settings::{self, SettingsUi};
-use crate::{blocker, control, ext, menu, omnibox, perms, updater};
+use crate::{blocker, control, ext, menu, omnibox, pages, perms, updater};
 use block2::RcBlock;
 use objc2_quartz_core::CAMediaTiming;
 use objc2::rc::Retained;
@@ -307,6 +307,12 @@ pub enum Event {
     /// One full-list chunk came back from WebKit (found or compiled).
     FullRule { id: String, list: Option<Retained<WKContentRuleList>>, rules: usize, fresh: bool },
     ToggleBlocker,
+    /// A `dim://` link was clicked on one of Dim's own pages (web view, link).
+    Internal(usize, String),
+    /// A page's source arrived (address, markup): show it in a tab.
+    Source(String, String),
+    /// Website data was cleared (what to say; reload the page if true).
+    DataCleared(String, bool),
     /// A browser window became the one the user is in.
     Focused,
     /// A browser window is closing.
@@ -369,6 +375,9 @@ struct Tab {
     failed: Option<String>,
     /// Host with a bad certificate, while its error page offers to proceed.
     cert_host: Option<String>,
+    /// Showing one of Dim's own pages ("history"), whose `dim://` links
+    /// are honoured.
+    internal: Option<&'static str>,
     zoom: f64,
     /// Requests the blocker stopped on the current page.
     blocked: u32,
@@ -1315,6 +1324,7 @@ impl App {
             pending: None,
             failed: None,
             cert_host: None,
+            internal: None,
             zoom: 1.0,
             blocked: 0,
             space: self.w.space,
@@ -1347,10 +1357,14 @@ impl App {
     }
 
     fn load(&mut self, i: usize, url: &str) {
+        if url == "dim://history" {
+            return self.show_history(i);
+        }
         let Some(tab) = self.w.tabs.get_mut(i) else { return };
         tab.pending = None;
         tab.failed = None;
         tab.cert_host = None;
+        tab.internal = None;
         tab.url = url.to_string();
         if let Some(u) = NSURL::URLWithString(&ns(url)) {
             unsafe { tab.web.loadRequest(&NSURLRequest::requestWithURL(&u)) };
@@ -1396,24 +1410,31 @@ impl App {
     }
 
     /// Unload a folder tab back to its kept address.
-    fn sleep_tab(&mut self, i: usize) {
+    /// Put a tab to sleep: its page is dropped and it reloads its address
+    /// (a folder tab: the address it was kept at) when next shown.
+    fn unload(&mut self, i: usize) {
         let Some(tab) = self.w.tabs.get_mut(i) else { return };
-        if tab.pending.is_none() {
-            let home = tab.home.clone().unwrap_or_else(|| tab.url.clone());
-            tab.pending = Some(home.clone());
-            tab.url = home;
-            if let Some(title) = &tab.home_title {
-                tab.title = title.clone();
-            }
-            tab.loading = false;
-            tab.progress = 0.0;
-            tab.blocked = 0;
-            unsafe {
-                tab.web.stopLoading();
-                tab.web.loadHTMLString_baseURL(ns_string!(""), None);
-            }
-            tab.web.removeFromSuperview();
+        if tab.pending.is_some() || tab.url.is_empty() || tab.internal.is_some() {
+            return;
         }
+        let home = tab.home.clone().unwrap_or_else(|| tab.url.clone());
+        tab.pending = Some(home.clone());
+        tab.url = home;
+        if let Some(title) = &tab.home_title {
+            tab.title = title.clone();
+        }
+        tab.loading = false;
+        tab.progress = 0.0;
+        tab.blocked = 0;
+        unsafe {
+            tab.web.stopLoading();
+            tab.web.loadHTMLString_baseURL(ns_string!(""), None);
+        }
+        tab.web.removeFromSuperview();
+    }
+
+    fn sleep_tab(&mut self, i: usize) {
+        self.unload(i);
         if i == self.w.active {
             let space = self.w.tabs[i].space;
             let awake = |t: &Tab| t.space == space && t.pending.is_none();
@@ -1453,6 +1474,12 @@ impl App {
         if self.w.hover_tab == Some(tab.id) {
             self.w.hover_tab = None;
         }
+        self.after_tab_left(i, tab.space);
+    }
+
+    /// The tab that was at index `i` (in `space`) has gone, closed or moved
+    /// away: pick what to show now, or close the window if it was the last.
+    fn after_tab_left(&mut self, i: usize, space: usize) {
         if self.w.tabs.is_empty() {
             self.save_session();
             self.w.window.close();
@@ -1466,12 +1493,12 @@ impl App {
             self.activate(current);
         } else {
             // Stay in this space: the neighbour to the right, else the left.
-            let here: Vec<usize> = (0..self.w.tabs.len()).filter(|&t| self.w.tabs[t].space == tab.space).collect();
+            let here: Vec<usize> = (0..self.w.tabs.len()).filter(|&t| self.w.tabs[t].space == space).collect();
             match here.iter().copied().find(|&t| t >= i).or(here.last().copied()) {
                 Some(next) => self.activate(next),
                 None => {
                     // Last tab of the space: leave a fresh one in its place.
-                    self.w.space = tab.space;
+                    self.w.space = space;
                     let t = self.insert_tab(None);
                     self.activate(t);
                     self.show_start_page();
@@ -1479,6 +1506,107 @@ impl App {
             }
         }
         self.layout();
+    }
+
+    /// Move a tab to another space of this window. You stay where you are.
+    fn move_tab_to_space(&mut self, i: usize, space: usize) {
+        if i >= self.w.tabs.len() || space >= self.w.spaces.len() || self.w.tabs[i].space == space {
+            return;
+        }
+        let from = self.w.tabs[i].space;
+        let name = self.w.spaces[space].name.clone();
+        let tab = &mut self.w.tabs[i];
+        tab.space = space;
+        tab.folder = None;
+        tab.home = None;
+        tab.home_title = None;
+        tab.web.removeFromSuperview();
+        if i == self.w.active {
+            // Something else in the space left behind takes its place.
+            let here: Vec<usize> = (0..self.w.tabs.len()).filter(|&t| self.w.tabs[t].space == from).collect();
+            self.w.active = usize::MAX;
+            match here.iter().copied().find(|&t| t > i).or(here.last().copied()) {
+                Some(next) => self.activate(next),
+                None => {
+                    self.w.space = from;
+                    let t = self.insert_tab(None);
+                    self.activate(t);
+                    self.show_start_page();
+                }
+            }
+        }
+        self.w.space_last.insert(space, self.w.tabs[i].id);
+        self.animated(|a| a.layout());
+        self.set_notice(&format!("moved to {name}"));
+        self.save_session();
+    }
+
+    /// Move a tab to another window (`None`: a new one) and go there.
+    fn move_tab_to_window(&mut self, i: usize, target: Option<isize>) {
+        if i >= self.w.tabs.len() || target == Some(self.w.id) {
+            return;
+        }
+        let source = self.w.id;
+        // A private tab must not surface in an ordinary window, or the
+        // other way round: their site data is kept apart.
+        let private = match target {
+            Some(id) => match self.others.iter().find(|w| w.id == id) {
+                Some(w) => w.private,
+                None => return,
+            },
+            None => self.w.private,
+        };
+        if private != self.w.private {
+            self.set_notice("tabs cannot move between private and ordinary windows");
+            return;
+        }
+        let space = self.w.tabs[i].space;
+        let mut tab = self.w.tabs.remove(i);
+        tab.web.removeFromSuperview();
+        tab.view.pill.removeFromSuperview();
+        tab.view.pill.setAlphaValue(1.0);
+        if self.w.hover_tab == Some(tab.id) {
+            self.w.hover_tab = None;
+        }
+        self.sync_ext();
+        unsafe { self.ext_controller.didCloseTab_windowIsClosing(&ExtTab::proto(&tab.ext), false) };
+        // Open the destination first if it is new, so the source is never
+        // the last window when it loses its last tab.
+        let dest = match target {
+            Some(id) => id,
+            None => {
+                self.open_window(None, private);
+                self.w.id
+            }
+        };
+        self.focus(source);
+        self.after_tab_left(i, space);
+        self.save_session();
+        self.focus(dest);
+        // A window made for this tab starts with a blank one: drop it.
+        let fresh = target.is_none();
+        tab.space = self.w.space;
+        tab.folder = None;
+        tab.home = None;
+        tab.home_title = None;
+        let id = tab.id;
+        let parent: &NSView = if self.config.vertical_tabs { &self.w.strip } else { &self.w.tabbar };
+        parent.addSubview(&tab.view.pill);
+        self.w.tabs.push(tab);
+        self.sync_ext();
+        if let Some(t) = self.index_of(id) {
+            unsafe { self.ext_controller.didOpenTab(&ExtTab::proto(&self.w.tabs[t].ext)) };
+            self.activate(t);
+        }
+        if fresh {
+            if let Some(blank) = self.w.tabs.iter().position(|t| t.id != id && t.url.is_empty() && t.pending.is_none()) {
+                self.remove_tab(blank);
+            }
+        }
+        self.layout();
+        self.w.window.makeKeyAndOrderFront(None);
+        self.key = self.w.id;
+        self.save_session();
     }
 
     /// Keep the extension-facing window in step with the tab list.
@@ -1662,6 +1790,7 @@ impl App {
         let tab = |id: u32| move |t: &Tab| t.id == id;
         let placed = match &ev {
             Event::Finished(p) | Event::Crashed(p) | Event::Closed(p) | Event::Blocked(p) | Event::CertProceed(p) => self.locate(web(*p)),
+            Event::Internal(p, _) => self.locate(web(*p)),
             Event::Failed(p, ..) => self.locate(web(*p)),
             Event::Web(id) | Event::IconUrl(id, _) | Event::ExtActivate(id) | Event::ExtClose(id) => self.locate(tab(*id)),
             Event::TabDrag { id, .. } => self.locate(tab(*id)),
@@ -1774,6 +1903,29 @@ impl App {
             }
             Event::WindowClosing => self.window_closing(),
             Event::NewWindow(private) => self.open_window(None, private),
+            Event::Internal(ptr, link) => {
+                // Only from a tab that is showing Dim's own history page.
+                let Some(i) = self.index_of_web(ptr).filter(|&i| self.w.tabs[i].internal == Some("history")) else { return };
+                if let Some(encoded) = link.strip_prefix("dim://history-forget?u=") {
+                    self.history.remove(&pages::percent_decode(encoded));
+                    self.show_history(i);
+                } else if link.starts_with("dim://history-clear") && self.confirm("Clear all browsing history?", "This cannot be undone.", "Clear History") {
+                    self.history.clear();
+                    self.show_history(i);
+                }
+            }
+            Event::Source(url, html) => {
+                let i = self.insert_tab(None);
+                self.activate(i);
+                unsafe { self.w.tabs[i].web.loadHTMLString_baseURL(&ns(&pages::source(&url, &html)), None) };
+                self.layout();
+            }
+            Event::DataCleared(what, reload) => {
+                self.set_notice(&what);
+                if let (true, Some(tab)) = (reload, self.w.tabs.get(self.w.active)) {
+                    unsafe { tab.web.reload() };
+                }
+            }
             Event::Click(role, arg) => self.click(role, arg),
             Event::Drag(x, done) => {
                 let w = self.w.root.bounds().size.width;
@@ -2161,8 +2313,10 @@ impl App {
         tab.loading = loading;
         tab.progress = progress;
         if tab.failed.is_none() && !url.is_empty() && url != "about:blank" {
+            // A real address: no longer one of Dim's own pages.
             tab.url = url;
-        } else if tab.failed.is_none() && url == "about:blank" && !loading {
+            tab.internal = None;
+        } else if tab.failed.is_none() && tab.internal.is_none() && url == "about:blank" && !loading {
             tab.url.clear();
         }
         if tab.title != title {
@@ -2187,7 +2341,7 @@ impl App {
     fn finished(&mut self, ptr: usize) {
         let Some(i) = self.index_of_web(ptr) else { return };
         let (id, url, title) = (self.w.tabs[i].id, self.w.tabs[i].url.clone(), self.w.tabs[i].title.clone());
-        if self.w.tabs[i].failed.is_none() && !self.w.private {
+        if self.w.tabs[i].failed.is_none() && self.w.tabs[i].internal.is_none() && !self.w.private {
             self.history.record(&url, &title);
         }
         // Ask the page for its icon; WebKit has no favicon API.
@@ -2739,6 +2893,14 @@ impl App {
             }
             settings::DEFAULT_BROWSER => return self.handle(Event::MakeDefault),
             settings::CHECK_NOW => return self.run(Command::CheckForUpdates),
+            settings::SHOW_HISTORY => return self.run(Command::ShowHistory),
+            settings::CLEAR_DATA => return self.run(Command::ClearAllSiteData),
+            settings::CLEAR_HISTORY => {
+                if self.confirm("Clear all browsing history?", "This cannot be undone.", "Clear History") {
+                    self.run(Command::ClearHistory);
+                }
+                return;
+            }
             settings::OPEN_FOLDER => {
                 NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&ns(&self.data_dir.to_string_lossy())));
                 return;
@@ -2771,6 +2933,63 @@ impl App {
             a.w.peeking = false;
             a.animated(|b| b.layout());
         });
+    }
+
+    // ---- history and site data ----------------------------------------
+
+    /// Show the history page in tab `i`.
+    fn show_history(&mut self, i: usize) {
+        let html = pages::history(self.history.entries());
+        let Some(tab) = self.w.tabs.get_mut(i) else { return };
+        tab.internal = Some("history");
+        tab.pending = None;
+        tab.failed = None;
+        tab.url = "dim://history".to_string();
+        tab.title = "History".to_string();
+        unsafe { tab.web.loadHTMLString_baseURL(&ns(&html), None) };
+        self.refresh();
+    }
+
+    /// Ask before something that cannot be undone. Tests say yes.
+    fn confirm(&self, title: &str, detail: &str, button: &str) -> bool {
+        if self.test {
+            return true;
+        }
+        let alert = NSAlert::new(self.mtm);
+        alert.setMessageText(&ns(title));
+        alert.setInformativeText(&ns(detail));
+        alert.addButtonWithTitle(&ns(button));
+        alert.addButtonWithTitle(ns_string!("Cancel"));
+        alert.runModal() == NSAlertFirstButtonReturn
+    }
+
+    /// Remove cookies, storage and caches: for the current site, or all.
+    fn clear_site_data(&mut self, all: bool) {
+        let Some(tab) = self.w.tabs.get(self.w.active) else { return };
+        let store = unsafe { tab.web.configuration().websiteDataStore() };
+        let types = unsafe { WKWebsiteDataStore::allWebsiteDataTypes(self.mtm) };
+        if all {
+            if !self.confirm("Clear all website data?", "You will be signed out of sites, and what they stored on this Mac will be removed.", "Clear Data") {
+                return;
+            }
+            let done = RcBlock::new(|| dispatch(Event::DataCleared("website data cleared".into(), false)));
+            unsafe { store.removeDataOfTypes_modifiedSince_completionHandler(&types, &NSDate::distantPast(), &done) };
+            return;
+        }
+        // "www.example.co" and "example.co" store under the same name.
+        let host = host_of(&tab.url);
+        let site = host.rsplitn(3, '.').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(".");
+        if site.is_empty() {
+            return;
+        }
+        let (store2, types2, label) = (store.clone(), types.clone(), site.clone());
+        let found = RcBlock::new(move |records: std::ptr::NonNull<NSArray<WKWebsiteDataRecord>>| {
+            let mine: Vec<Retained<WKWebsiteDataRecord>> = unsafe { records.as_ref() }.iter().filter(|r| unsafe { r.displayName() }.to_string().ends_with(&label)).collect();
+            let label = label.clone();
+            let done = RcBlock::new(move || dispatch(Event::DataCleared(format!("cleared data for {label}"), true)));
+            unsafe { store2.removeDataOfTypes_forDataRecords_completionHandler(&types2, &NSArray::from_retained_slice(&mine), &done) };
+        });
+        unsafe { store.fetchDataRecordsOfTypes_completionHandler(&types, &found) };
     }
 
     // ---- downloads -----------------------------------------------------
@@ -3220,7 +3439,45 @@ impl App {
                 NSApplication::sharedApplication(self.mtm).terminate(None);
             }
             Command::NextTab | Command::PrevTab | Command::SelectTab(_) | Command::SelectLastTab | Command::MoveTabLeft | Command::MoveTabRight => {}
-            _ => self.set_notice("not in the WebKit prototype yet"),
+            Command::NewWindow => self.open_window(None, false),
+            Command::NewPrivateWindow => self.open_window(None, true),
+            Command::NewSpace => self.new_space(""),
+            Command::NextSpace => self.space_menu_action(0xFF00 | 3),
+            Command::PrevSpace => self.space_menu_action(0xFF00 | 4),
+            Command::NewFolder => self.space_menu_action(0xFF00 | 23),
+            Command::ShowHistory => {
+                let i = self.insert_tab(None);
+                self.activate(i);
+                self.show_history(i);
+                self.layout();
+            }
+            Command::SleepOtherTabs => {
+                let (space, active) = (self.w.space, self.w.active);
+                let mut slept = 0;
+                for i in 0..self.w.tabs.len() {
+                    let t = &self.w.tabs[i];
+                    if i != active && t.space == space && t.pending.is_none() && !t.url.is_empty() && t.internal.is_none() {
+                        self.unload(i);
+                        slept += 1;
+                    }
+                }
+                self.layout();
+                self.set_notice(&format!("{slept} tab{} asleep", if slept == 1 { "" } else { "s" }));
+            }
+            Command::ViewSource => {
+                if let Some(tab) = self.w.tabs.get(self.w.active) {
+                    let url = tab.url.clone();
+                    let block = RcBlock::new(move |value: *mut AnyObject, _err: *mut NSError| {
+                        if let Some(html) = unsafe { value.as_ref() }.and_then(|v| v.downcast_ref::<NSString>()) {
+                            dispatch(Event::Source(url.clone(), html.to_string()));
+                        }
+                    });
+                    let js = "(document.doctype ? new XMLSerializer().serializeToString(document.doctype) + '\\n' : '') + document.documentElement.outerHTML";
+                    unsafe { tab.web.evaluateJavaScript_completionHandler(&ns(js), Some(&block)) };
+                }
+            }
+            Command::ClearSiteData => self.clear_site_data(false),
+            Command::ClearAllSiteData => self.clear_site_data(true),
         }
     }
 
@@ -3284,7 +3541,8 @@ impl App {
             self.w.palette.items.clear();
             self.find(&text, true, true);
         } else {
-            let infos: Vec<TabInfo> = self.w.tabs.iter().map(|t| TabInfo { id: t.id, title: &t.title, url: &t.url }).collect();
+            // Tabs from every window, this one's first.
+            let infos: Vec<TabInfo> = std::iter::once(&self.w).chain(self.others.iter()).flat_map(|w| w.tabs.iter()).map(|t| TabInfo { id: t.id, title: &t.title, url: &t.url }).collect();
             let active: Vec<(String, usize)> = self.downloading.iter().map(|(k, d)| (format!("{} ({})", d.name, d.progress()), *k)).collect();
             let src = Sources { tabs: &infos, history: self.history.entries(), bookmarks: &[], downloads: &self.downloads, active_downloads: &active };
             self.w.palette.items = palette::build(self.w.palette.mode, &text, &src, ROWS, now());
@@ -3373,8 +3631,13 @@ impl App {
                 match item.action {
                     palette::Action::Command(cmd) => self.run(cmd),
                     palette::Action::SwitchTab(id) => {
-                        if let Some(i) = self.index_of(id) {
-                            self.activate(i);
+                        // It may be in another window: go there.
+                        if self.locate(|t| t.id == id) {
+                            if let Some(i) = self.index_of(id) {
+                                self.activate(i);
+                            }
+                            self.w.window.makeKeyAndOrderFront(None);
+                            self.key = self.w.id;
                         }
                     }
                     palette::Action::Open(url) => {
@@ -3883,7 +4146,22 @@ impl App {
                 self.w.tabs[i].view.pill.setAlphaValue(1.0);
             }
             if std::mem::take(&mut self.w.dragging) {
-                self.save_session();
+                // Dropped on a space in the top bar, or on another window?
+                // (Measured while the names are still showing.)
+                let inside = |p: NSPoint, f: NSRect, pad: f64| p.x >= f.origin.x - pad && p.x <= f.origin.x + f.size.width + pad && p.y >= f.origin.y - pad && p.y <= f.origin.y + f.size.height + pad;
+                let bar = self.w.spacebar.convertPoint_fromView(NSPoint::new(x, y), None);
+                let chip = self.w.space_chips.iter().position(|c| inside(bar, c.chip.frame(), 6.0));
+                if self.w.spaces_hover {
+                    self.w.spaces_hover = false;
+                    self.layout_spaces();
+                }
+                let screen = self.w.window.convertPointToScreen(NSPoint::new(x, y));
+                let other = if inside(screen, self.w.window.frame(), 0.0) { None } else { self.others.iter().find(|w| inside(screen, w.window.frame(), 0.0)).map(|w| w.id) };
+                match (self.index_of(id), chip, other) {
+                    (Some(i), Some(space), _) => self.move_tab_to_space(i, space),
+                    (Some(i), None, Some(window)) => self.move_tab_to_window(i, Some(window)),
+                    _ => self.save_session(),
+                }
             }
             return;
         }
@@ -3922,6 +4200,15 @@ impl App {
         }
         if let Some(ghost) = &self.w.drag_ghost {
             ghost.setFrameOrigin(NSPoint::new(at.x - self.w.drag_grab.0, at.y - self.w.drag_grab.1));
+        }
+        // Over the top bar the spaces show their names, as drop targets.
+        let over_bar = at.y < self.w.title_h;
+        if over_bar != self.w.spaces_hover {
+            self.w.spaces_hover = over_bar;
+            self.animated(|a| a.layout_spaces());
+        }
+        if over_bar {
+            return;
         }
         let vertical = self.config.vertical_tabs;
         // Pointer along the tab strip's axis.
@@ -4001,6 +4288,16 @@ impl App {
                 add("Remove from Folder", 21);
             }
             add("New Folder with This Tab", 22);
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            // Other spaces of this window, then other windows.
+            let here = self.w.tabs[i].space;
+            for (n, space) in self.w.spaces.iter().enumerate().filter(|(n, _)| *n != here).take(20) {
+                add(&format!("Move to {}", space.name), 40 + n as isize);
+            }
+            for (k, _) in self.others.iter().enumerate().filter(|(_, w)| w.private == self.w.private).take(20) {
+                add(&format!("Move to Window {}", k + 2), 70 + k as isize);
+            }
+            add("Move to New Window", 60);
             menu.addItem(&NSMenuItem::separatorItem(mtm));
             add("Close Tab", 20);
             Retained::into_super(self.w.tabs[i].view.pill.clone())
@@ -4189,6 +4486,22 @@ impl App {
                     self.set_folder(t, None);
                     self.layout();
                     self.save_session();
+                }
+            }
+            c if (40..60).contains(&c) => {
+                if let Some(t) = self.index_of(id) {
+                    self.move_tab_to_space(t, (c - 40) as usize);
+                }
+            }
+            60 => {
+                if let Some(t) = self.index_of(id) {
+                    self.move_tab_to_window(t, None);
+                }
+            }
+            c if (70..90).contains(&c) => {
+                let target = self.others.get((c - 70) as usize).map(|w| w.id);
+                if let (Some(t), Some(target)) = (self.index_of(id), target) {
+                    self.move_tab_to_window(t, Some(target));
                 }
             }
             22 => {
@@ -4450,6 +4763,17 @@ impl App {
                 let web = self.w.tabs.get(self.w.active).and_then(|t| on_screen(&t.web)).unwrap_or((0.0, 1.0));
                 format!(r#"{{"ok":true,"sidebar_x":{:.1},"page_x":{:.1},"page_opacity":{:.2}}}"#, side, web.0, web.1)
             }
+            "tab" => {
+                // tab move-space <tab index> <space> | tab move-window <tab index> <number|new>
+                let mut parts = rest.split(' ');
+                let (what, i, arg) = (parts.next().unwrap_or(""), parts.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0), parts.next().unwrap_or(""));
+                match what {
+                    "move-space" => self.move_tab_to_space(i, arg.parse().unwrap_or(0)),
+                    "move-window" => self.move_tab_to_window(i, arg.parse::<isize>().ok()),
+                    _ => {}
+                }
+                ok
+            }
             "window" => {
                 // window new | private | close | focus <number>
                 let (what, arg) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -4635,7 +4959,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"hover":{},"names":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"hover":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.w.palette.open,
             json(&self.w.palette.count.stringValue().to_string()),
@@ -4657,6 +4981,15 @@ impl App {
             self.w.space,
             self.w.spaces_hover,
             self.w.space_chips.first().map(|c| !c.name.isHidden()).unwrap_or(false),
+            {
+                // Centre of each space's chip in window coordinates (from the top-left).
+                let centres: Vec<(f64, f64)> = self.w.space_chips.iter().map(|c| {
+                    let f = c.chip.frame();
+                    let p = self.w.root.convertPoint_fromView(NSPoint::new(f.origin.x + f.size.width / 2.0, f.origin.y + f.size.height / 2.0), Some(&self.w.spacebar));
+                    (p.x.round(), p.y.round())
+                }).collect();
+                serde_json::to_string(&centres).unwrap_or_else(|_| "[]".into())
+            },
             serde_json::to_string(&self.w.spaces).unwrap_or_else(|_| "[]".into()),
             self.config.vertical_tabs,
             !self.w.sidebar.isHidden(),

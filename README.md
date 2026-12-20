@@ -10,6 +10,7 @@ with AppKit; pages are rendered by WebKit, the engine built into macOS.
 - **Ad and tracker blocking** from EasyList and EasyPrivacy, compiled into WebKit's own blocker.
 - **Web extensions**, including ones installed for Safari, with a consent prompt.
 - **Windows and private windows**: each window has its own tabs and spaces; a private window keeps no history and forgets its site data.
+- **History page** (`⌘Y`) with search and per-entry removal; site data can be cleared for one site or all.
 - **Site permissions**: camera, microphone and location are asked per site and listed in Settings.
 - **Subtle motion** when switching spaces, moving tabs and opening the sidebar, with a light trackpad tap for spaces and tabs (one short duration throughout; off in Settings, and off when the system's Reduce Motion is on).
 - **Terminal-style status line**: address, load time, blocked count, download progress.
@@ -37,12 +38,16 @@ open target/Dim.app
 | `⌘1`–`⌘9` · `⌃Tab` | switch tabs (within the current space) |
 | `⌃⌘[` · `⌃⌘]` | previous · next space |
 | `⇧⌘S` | show or hide the sidebar |
+| `⌘Y` | history |
 | `⌥⌘I` | Web Inspector |
 | `⌘,` | settings |
 
 Spaces: hover the top bar to see names, click `+` to add one, swipe
 horizontally on it to switch (or hold `⌘` and swipe anywhere in the window),
 right-click a space to rename, recolor or delete it.
+
+Move a tab to another space or window by dragging it onto a space in the top
+bar or onto another window, or from its right-click menu.
 
 Folders sit at the top of the sidebar (or the left of the tab bar), with
 New Folder beneath them; Spaces → New Folder and right-clicking a tab work too. Drag tabs onto a folder to keep them; drag them out to

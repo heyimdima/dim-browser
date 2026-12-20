@@ -242,6 +242,69 @@ check "duplicate tab" 4 "$(j "len(T)")"
 q cmd close-tab
 fi
 
+if section extras; then
+echo "palette commands, history, site data, moving tabs"
+q cmd palette; q settext "new window"
+check "the palette can open windows" "New Window" "$(j "s['palette']['items'][0]['title']")"
+q settext "settings"
+check "settings is labelled plainly" True "$(j "any(i['title']=='Settings…' for i in s['palette']['items'])")"
+q settext "cache"
+check "the dead cache command is gone" False "$(j "any('HTTP Cache' in i['title'] for i in s['palette']['items'])")"
+q key esc
+N=$(j "len(T)")
+q cmd select-tab-1; q cmd view-source; until_is "len(T)" $((N+1)); sleep 0.4
+check "view source opens the markup in a tab" True "$(j "a['title'].startswith('Source of')")"
+check "and shows it as text" true "$(ev "document.querySelector('pre').textContent.includes('<title>')")"
+q cmd close-tab
+q cmd select-tab-1; q cmd sleep-other-tabs
+check "sleep other tabs unloads the rest" True "$(j "all(t['sleeping'] for t in T if not t['active'] and t['url'])")"
+q cmd select-tab-2; loaded
+check "a sleeping tab wakes when shown" False "$(j "a['sleeping'] or a['title']==''")"
+q cmd select-tab-1
+# history page
+q cmd history; until_is "a['title']" History
+check "history opens as a page" "History dim://history" "$(j "a['title']+' '+a['url']")"
+ROWS=$(ev "document.querySelectorAll('.row').length")
+check "it lists visited pages" True "$([ "$ROWS" -ge 2 ] && echo True)"
+q eval "document.querySelector('.x').click(), 1"; until_ev "document.querySelectorAll('.row').length" $((ROWS-1)) 4
+check "× forgets one page" $((ROWS-1)) "$(ev "document.querySelectorAll('.row').length")"
+q eval "(document.getElementById('q').value='zzzz-none', document.getElementById('q').dispatchEvent(new Event('input')), 1)"
+check "the search box filters" '"Nothing matches."' "$(ev "document.querySelector('.empty').textContent")"
+q cmd close-tab
+q cmd select-tab-1; q eval "location.href='dim://history-clear', 1"; sleep 0.4
+q cmd history; until_is "a['title']" History
+check "a web page cannot clear history" True "$([ "$(ev "document.querySelectorAll('.row').length")" -ge 1 ] && echo True)"
+q eval "document.getElementById('clear').click(), 1"; until_ev "document.querySelectorAll('.row').length" 0 4
+check "Clear all empties it" '"No history yet."' "$(ev "document.querySelector('.empty').textContent")"
+q cmd close-tab
+# site data
+q open "$W/"; loaded
+q eval "(localStorage.setItem('k','v'), 1)"
+check "a page can store data" '"v"' "$(ev "localStorage.getItem('k')")"
+q cmd clear-site-data; until_is "'cleared data' in s['status']['info']" True 5; loaded
+check "clearing this site's data removes it" null "$(ev "localStorage.getItem('k')")"
+q cmd close-tab
+# moving tabs
+q space new Tmp; q space switch 0
+I=$(j "next(i for i,t in enumerate(T) if t['title']=='home')")
+q tab move-space "$I" 1
+check "a tab can be moved to another space" "1 0" "$(j "str(next(t['space'] for t in T if t['title']=='home'))+' '+str(s['spaces']['active'])")"
+q space switch 1
+I=$(j "next(i for i,t in enumerate(T) if t['title']=='home')")
+q space hover on; CX=$(j "int(s['spaces']['chips'][0][0])"); CY=$(j "int(s['spaces']['chips'][0][1])"); q space hover off
+q drag-tab "$I" "$CX" "$CY"
+check "dragging a tab onto a space moves it there" 0 "$(j "next(t['space'] for t in T if t['title']=='home')")"
+q space switch 0; q space delete 1
+while [ "$(j "sum(1 for t in T if t['url']=='')")" -gt 0 ]; do q click tab "$(j "next(i for i,t in enumerate(T) if t['url']=='')")"; q cmd close-tab; done
+MAIN=$(j "s['window']['number']"); N=$(j "len(T)")
+I=$(j "next(i for i,t in enumerate(T) if t['title']=='home')")
+q tab move-window "$I" new; sleep 0.8
+check "a tab can be moved to a new window" "2 1 home" "$(j "str(s['windows']['count'])+' '+str(len(T))+' '+a['title']")"
+q tab move-window 0 "$MAIN"; sleep 0.8
+check "moving it back closes the emptied window" "1 $N" "$(j "str(s['windows']['count'])+' '+str(len(T))")"
+check "and the page was never reloaded" home "$(j "a['title']")"
+fi
+
 if section sidebar; then
 echo "sidebar"
 q cmd toggle-sidebar

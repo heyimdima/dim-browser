@@ -144,6 +144,15 @@ impl History {
         }
     }
 
+    /// Forget one page.
+    pub fn remove(&mut self, url: &str) {
+        if self.index.contains_key(url) {
+            self.entries.retain(|e| e.url != url);
+            self.reindex();
+            self.save();
+        }
+    }
+
     /// Forget everything (and write the empty history to disk).
     pub fn clear(&mut self) {
         self.entries.clear();

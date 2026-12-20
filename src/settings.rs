@@ -27,6 +27,9 @@ pub const OPEN_FOLDER: isize = 10;
 pub const CHECK_NOW: isize = 11;
 pub const SPACE_DOTS: isize = 12;
 pub const MOTION: isize = 14;
+pub const CLEAR_HISTORY: isize = 15;
+pub const CLEAR_DATA: isize = 16;
+pub const SHOW_HISTORY: isize = 17;
 /// "Remove" buttons in the site-permissions list are FORGET + row.
 pub const FORGET: isize = 1000;
 /// Extensions pane: enable checkbox / remove button for extension i, the
@@ -241,11 +244,17 @@ impl SettingsUi {
         p.caption("Blocking");
         let block = p.checkbox("Block ads and trackers", BLOCK);
         p.note("Uses EasyList and EasyPrivacy, refreshed every few days. Reload a page to apply a change.");
+        p.caption("History");
+        p.button("Show History", SHOW_HISTORY);
+        p.button("Clear History…", CLEAR_HISTORY);
+        p.caption("Website data");
+        p.button("Clear All Website Data…", CLEAR_DATA);
+        p.note("Signs you out of sites and removes what they stored. One site can be cleared from History → Clear This Site’s Data.");
         let heading = label(mtm, "Site permissions", &font(13.0, false, true), &rgb(TEXT, 1.0));
         heading.setFrame(rect(24.0, p.y, 300.0, 18.0));
         p.root.addSubview(&heading);
         p.y += 26.0;
-        let (scroll, list) = p.list(170.0);
+        let (scroll, list) = p.list(130.0);
         p.finish(&panes, PANES[2].0, PANES[2].1);
 
         // Extensions
