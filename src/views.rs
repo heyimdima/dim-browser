@@ -53,6 +53,11 @@ pub struct ViewIvars {
     area: RefCell<Option<Retained<NSTrackingArea>>>,
 }
 
+thread_local! {
+    /// The tab being pressed or dragged: (window number, tab id).
+    pub static TAB_PRESS: Cell<Option<(isize, u32)>> = const { Cell::new(None) };
+}
+
 define_class!(
     // SAFETY: NSView allows subclassing; DimView has no Drop.
     #[unsafe(super(NSView))]
@@ -102,6 +107,11 @@ define_class!(
                 let _: () = unsafe { msg_send![super(self), mouseDown: event] };
                 return;
             }
+            if self.role() == Role::Tab {
+                // From here an app-wide monitor follows the pointer, so the
+                // drag keeps going (and ends) wherever the pointer is.
+                TAB_PRESS.set(self.window().map(|w| (w.windowNumber(), self.arg())));
+            }
             self.send(Event::Click(self.role(), self.arg()));
         }
 
@@ -110,8 +120,7 @@ define_class!(
             if self.role() == Role::SideResize {
                 self.send(Event::Drag(event.locationInWindow().x, false));
             } else if self.role() == Role::Tab {
-                let p = event.locationInWindow();
-                self.send(Event::TabDrag { id: self.arg(), x: p.x, y: p.y, done: false });
+                // Followed by the app-wide monitor.
             } else {
                 let _: () = unsafe { msg_send![super(self), mouseDragged: event] };
             }
@@ -122,8 +131,7 @@ define_class!(
             if self.role() == Role::SideResize {
                 self.send(Event::Drag(event.locationInWindow().x, true));
             } else if self.role() == Role::Tab {
-                let p = event.locationInWindow();
-                self.send(Event::TabDrag { id: self.arg(), x: p.x, y: p.y, done: true });
+                // Ended by the app-wide monitor.
             } else {
                 let _: () = unsafe { msg_send![super(self), mouseUp: event] };
             }

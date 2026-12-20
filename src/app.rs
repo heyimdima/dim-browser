@@ -456,7 +456,7 @@ pub struct Win {
     dragging: bool,
     /// A picture of the dragged tab that follows the pointer, and where
     /// in the tab it was grabbed.
-    drag_ghost: Option<Retained<NSImageView>>,
+    drag_ghost: Option<Retained<NSWindow>>,
     drag_grab: (f64, f64),
     spaces: Vec<SpaceDef>,
     /// The space on screen.
@@ -601,7 +601,17 @@ pub fn dispatch_to(window: Option<isize>, ev: Event) {
     drain();
 }
 
+/// Clears the "handling events" mark even if a handler panics, so one bad
+/// event cannot leave every later one waiting in the queue for good.
+struct Draining;
+impl Drop for Draining {
+    fn drop(&mut self) {
+        DRAINING.set(false);
+    }
+}
+
 fn drain() {
+    let _mark = Draining;
     DRAINING.set(true);
     while let Some((window, ev)) = QUEUE.with(|q| q.borrow_mut().pop_front()) {
         APP.with(|a| {
@@ -622,8 +632,10 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
         return None;
     }
     DRAINING.set(true);
-    let out = APP.with(|a| a.borrow_mut().as_mut().map(f));
-    DRAINING.set(false);
+    let out = {
+        let _mark = Draining;
+        APP.with(|a| a.borrow_mut().as_mut().map(f))
+    };
     drain();
     out
 }
@@ -894,6 +906,17 @@ fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, bounds: Opt
 }
 
 pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
+    // A panic is also written to the data folder: an app opened from the
+    // Finder has nowhere else to show it.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        use std::io::Write;
+        let trace = std::backtrace::Backtrace::force_capture();
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(store::data_dir().join("panic.log")) {
+            let _ = writeln!(f, "Dim {} panic: {info}\n{trace}\n", env!("CARGO_PKG_VERSION"));
+        }
+        previous(info);
+    }));
     let debug = std::env::var_os("DIM_DEBUG").is_some();
     let mark = |what: &str| {
         if debug {
@@ -1045,6 +1068,31 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &swipe) });
     // Lives as long as the app.
     std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDown, &monitor) });
+    // A pressed tab is followed here rather than by its own view: a view
+    // stops hearing about the pointer once it is over another window (the
+    // drag preview included), which left the drag hanging.
+    let follow = RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+        let ev = unsafe { event.as_ref() };
+        if let Some((number, id)) = crate::views::TAB_PRESS.get() {
+            let done = ev.r#type() == NSEventType::LeftMouseUp;
+            if done {
+                crate::views::TAB_PRESS.set(None);
+            }
+            if let Some(window) = NSApplication::sharedApplication(mtm).windowWithWindowNumber(number) {
+                // The event may be addressed to another window of ours
+                // (or to none): go through screen coordinates.
+                let at = ev.locationInWindow();
+                let p = match ev.window(mtm) {
+                    Some(w) if w.windowNumber() == number => at,
+                    Some(w) => window.convertPointFromScreen(w.convertPointToScreen(at)),
+                    None => window.convertPointFromScreen(at),
+                };
+                dispatch_to(Some(number), Event::TabDrag { id, x: p.x, y: p.y, done });
+            }
+        }
+        event.as_ptr()
+    });
+    std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp, &follow) });
     APP.with(|a| *a.borrow_mut() = Some(app_state));
     control::serve();
 }
@@ -2159,7 +2207,9 @@ impl App {
     fn click(&mut self, role: Role, arg: u32) {
         match role {
             Role::Tab => {
-                if let Some(i) = self.index_of(arg) {
+                // Only a tab of the space on show: a press that lands on a
+                // tab just moved elsewhere must not pull its page back.
+                if let Some(i) = self.index_of(arg).filter(|&i| self.w.tabs[i].space == self.w.space) {
                     self.activate(i);
                 }
             }
@@ -4134,7 +4184,8 @@ impl App {
         if done {
             self.w.drag_origin = None;
             if let Some(ghost) = self.w.drag_ghost.take() {
-                ghost.removeFromSuperview();
+                self.w.window.removeChildWindow(&ghost);
+                ghost.orderOut(None);
             }
             if let Some(i) = self.index_of(id) {
                 self.w.tabs[i].view.pill.setAlphaValue(1.0);
@@ -4175,26 +4226,40 @@ impl App {
                 pill.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
                 let image = NSImage::initWithSize(NSImage::alloc(), bounds.size);
                 image.addRepresentation(&rep);
-                let ghost = NSImageView::new(self.mtm);
-                ghost.setImage(Some(&image));
-                let frame = self.w.root.convertRect_fromView(bounds, Some(pill));
-                ghost.setFrame(frame);
-                set_bg(&ghost, &rgb(0x2A2F3A, 1.0));
-                set_radius(&ghost, 7.0);
+                let view = NSImageView::new(self.mtm);
+                view.setImage(Some(&image));
+                set_bg(&view, &rgb(0x2A2F3A, 1.0));
+                set_radius(&view, 7.0);
+                // The picture rides in a small window of its own, so it can
+                // follow the pointer past the edges of this one.
+                let frame = self.w.window.convertRectToScreen(pill.convertRect_toView(bounds, None));
+                let ghost = unsafe { NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(self.mtm), frame, NSWindowStyleMask::Borderless, NSBackingStoreType::Buffered, false) };
+                unsafe { ghost.setReleasedWhenClosed(false) };
+                ghost.setOpaque(false);
+                ghost.setBackgroundColor(Some(&NSColor::clearColor()));
+                ghost.setHasShadow(false);
+                ghost.setIgnoresMouseEvents(true);
+                // See-through, so what it is held over stays readable.
+                ghost.setAlphaValue(0.55);
+                ghost.setContentView(Some(&view));
                 // Hold it where it was grabbed (the mouse-down point).
-                let down = self.w.root.convertPoint_fromView(NSPoint::new(ox, oy), None);
+                let down = self.w.window.convertPointToScreen(NSPoint::new(ox, oy));
                 self.w.drag_grab = (down.x - frame.origin.x, down.y - frame.origin.y);
-                self.w.root.addSubview(&ghost);
+                unsafe { self.w.window.addChildWindow_ordered(&ghost, NSWindowOrderingMode::Above) };
                 self.w.drag_ghost = Some(ghost);
             }
             self.w.tabs[i].view.pill.setAlphaValue(0.3);
         }
         if let Some(ghost) = &self.w.drag_ghost {
-            ghost.setFrameOrigin(NSPoint::new(at.x - self.w.drag_grab.0, at.y - self.w.drag_grab.1));
+            let p = self.w.window.convertPointToScreen(NSPoint::new(x, y));
+            ghost.setFrameOrigin(NSPoint::new(p.x - self.w.drag_grab.0, p.y - self.w.drag_grab.1));
         }
         // Held over the top bar, the space under the pointer lights up as
         // the place the tab will go; the tab strip is left alone meanwhile.
-        let over_bar = at.y < self.w.title_h;
+        // Past the window's edge nothing is a target.
+        let size = self.w.root.bounds().size;
+        let outside = at.x < 0.0 || at.y < 0.0 || at.x > size.width || at.y > size.height;
+        let over_bar = !outside && at.y < self.w.title_h;
         let target = if over_bar {
             let p = self.w.spacebar.convertPoint_fromView(NSPoint::new(x, y), None);
             // Generous sideways, so a space is easy to hit.
@@ -4212,7 +4277,7 @@ impl App {
                 self.tap(NSHapticFeedbackPattern::Alignment);
             }
         }
-        if over_bar {
+        if over_bar || outside {
             return;
         }
         let vertical = self.config.vertical_tabs;
