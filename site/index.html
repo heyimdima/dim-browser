@@ -3,145 +3,507 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dim — a fast, minimal browser for the Mac</title>
-<meta name="description" content="Dim is a fast, minimal browser for the Mac: a native shell written in Rust, with spaces, folders and a command palette.">
-<meta property="og:title" content="Dim — a fast, minimal browser for the Mac">
-<meta property="og:description" content="A fast, minimal Mac browser written in Rust, with spaces, folders and a command palette.">
+<title>Dim, a small and quiet browser for the Mac</title>
+<meta name="description" content="Dim is a small, fast browser for the Mac with spaces, folders and a command palette. It leaves the rest of the window to the page.">
+<meta property="og:title" content="Dim, a small and quiet browser for the Mac">
+<meta property="og:description" content="Spaces, folders and one command palette. The rest of the window belongs to the page.">
 <meta property="og:image" content="https://dimbrowser.com/dim.png">
 <meta property="og:image:width" content="2560">
-<meta property="og:image:height" content="1640">
+<meta property="og:image:height" content="1600">
 <meta property="og:url" content="https://dimbrowser.com/">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#12182F">
 <link rel="canonical" href="https://dimbrowser.com/">
 <link rel="icon" type="image/png" href="/favicon.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/hedvig-serif.woff2" as="font" type="font/woff2" crossorigin>
 <style>
+  @font-face { font-family: "Hedvig Serif"; src: url(/fonts/hedvig-serif.woff2) format("woff2"); font-display: swap; }
+  @font-face { font-family: "Hedvig Sans"; src: url(/fonts/hedvig-sans.woff2) format("woff2"); font-display: swap; }
   :root {
     color-scheme: dark;
-    --bg: #0D0F12; --surface: #121418; --elevated: #1A1D23; --border: #22262E;
-    --text: #D7DCE3; --muted: #8A93A3; --faint: #555D6B; --accent: #74A7FF;
-    --mono: Menlo, ui-monospace, "SF Mono", Consolas, monospace;
-    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    --ground: #12182F; --raised: #1B2340; --line: #2C3558;
+    --text: #EEF0FA; --soft: #AEB6D3; --lamp: #FFCC66; --blue: #74A7FF;
+    --chrome: #242427;
+    --serif: "Hedvig Serif", "Iowan Old Style", Georgia, serif;
+    --sans: "Hedvig Sans", -apple-system, system-ui, sans-serif;
+    --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    --d: .55;
   }
   * { box-sizing: border-box; }
-  html { background: var(--bg); }
-  body { margin: 0; color: var(--text); font: 15px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
-  a { color: var(--accent); text-decoration: none; }
-  a:hover { text-decoration: underline; }
-  .wrap { max-width: 980px; margin: 0 auto; padding: 0 24px; }
+  html { background: var(--ground); -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+  body { margin: 0; color: var(--text); font: 18px/1.55 var(--sans); -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+  a { color: inherit; text-underline-offset: .2em; text-decoration-thickness: 1px; }
+  button, input { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--lamp); outline-offset: 3px; border-radius: 6px; }
+  h1, h2, h3, p, figure, dl, dd, ol, ul { margin: 0; padding: 0; }
+  h1, h2, h3 { font-family: var(--serif); font-weight: 400; text-wrap: balance; }
+  .wrap { width: min(1120px, 100% - 48px); margin-inline: auto; }
 
-  header { display: flex; align-items: center; justify-content: space-between; height: 56px; border-bottom: 1px solid var(--border); }
-  .mark { font: 600 20px var(--sans); letter-spacing: -.03em; color: var(--text); }
-  .mark span { color: var(--accent); }
-  header nav { font: 13px var(--mono); display: flex; gap: 22px; }
-  header nav a { color: var(--muted); }
+  /* The scene: one landscape whose light is set by --d (0 golden hour, 1 night). */
+  .scene {
+    --n: calc(var(--d) * 100%); --mid: 540px; --low: 760px;
+    position: relative; isolation: isolate; overflow: hidden;
+    background: linear-gradient(#141B45, #3B3569 420px, #B46A62 760px, var(--ground) 1100px);
+    background: linear-gradient(
+      color-mix(in oklab, #35558F, #080D28 var(--n)),
+      color-mix(in oklab, #665487, #161B48 var(--n)) var(--mid),
+      color-mix(in oklab, #F6A55C, #453A78 var(--n)) var(--low));
+  }
+  .stars { position: absolute; inset: 0 0 auto; width: 100%; height: 620px; z-index: -3; opacity: clamp(0, (var(--d) - .3) * 1.6, 1); }
+  .sun {
+    position: absolute; z-index: -3; left: 57%; top: -215px; width: 150px; height: 150px; border-radius: 50%;
+    background: #FFE3A3; box-shadow: 0 0 90px 40px #FFC26B99;
+    transform: translateY(calc(var(--d) * 260px)); opacity: calc(1.15 - var(--d));
+  }
 
-  .hero { padding: 84px 0 44px; text-align: center; }
-  h1 { margin: 0; font: 600 clamp(34px, 6vw, 56px)/1.05 var(--sans); letter-spacing: -.035em; max-width: 14em; margin-inline: auto; text-wrap: balance; }
-  .lede { margin: 20px auto 0; max-width: 38em; text-wrap: pretty; color: var(--muted); font-size: 17px; }
-  .cta { margin-top: 34px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
-  .button { display: inline-block; background: var(--accent); color: #0D0F12; font: 600 15px var(--sans); padding: 11px 20px; border-radius: 4px; }
-  .button:hover { text-decoration: none; filter: brightness(1.08); }
-  .meta { font: 12px var(--mono); color: var(--faint); }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 26px 0; }
+  .mark { font: 30px/1 var(--serif); text-decoration: none; }
+  header nav { display: flex; gap: 28px; font-size: 16px; }
+  header nav a { text-decoration: none; }
+  header nav a:hover { text-decoration: underline; }
 
-  .shot { margin: 28px 0 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); }
-  .shot img { display: block; width: 100%; height: auto; }
+  .hero { padding: 84px 0 170px; display: grid; grid-template-columns: 1fr 264px; gap: 40px; align-items: end; }
+  h1 { grid-column: 1 / -1; font-size: clamp(54px, 9.4vw, 126px); line-height: .96; letter-spacing: -.035em; margin-left: -.04em; }
+  .lede { max-width: 31em; font-size: 20px; line-height: 1.5; text-wrap: pretty; }
+  .get { margin-top: 28px; display: flex; flex-wrap: wrap; align-items: center; gap: 14px 22px; }
+  .button { display: inline-block; background: var(--lamp); color: #221A05; text-decoration: none; font-size: 18px; line-height: 1; padding: 17px 24px; border-radius: 12px; }
+  .button:hover { background: #FFD98C; }
+  .button:active { transform: translateY(1px); }
+  .needs { font-size: 16px; max-width: 18em; line-height: 1.4; }
 
-  section { padding: 64px 0 0; }
-  h2 { margin: 0 0 22px; font: 400 12px var(--mono); color: var(--faint); text-transform: uppercase; letter-spacing: .12em; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 1px; background: var(--border); border: 1px solid var(--border); }
-  .cell { background: var(--bg); padding: 22px; }
-  .cell h3 { margin: 0 0 6px; font: 600 15px var(--sans); }
-  .cell p { margin: 0; color: var(--muted); font-size: 14px; }
+  .dimmer { background: #0F1533D9; border-radius: 16px; padding: 16px 18px 14px; }
+  .dimmer label { display: flex; justify-content: space-between; font-size: 16px; }
+  .dimmer output { color: var(--lamp); }
+  .dimmer input { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 32px; margin: 6px 0 0; background: none; cursor: grab; }
+  .dimmer input:active { cursor: grabbing; }
+  .dimmer input::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, #FFD98C, #E98663 40%, #5A4C93 75%, #1C2350); }
+  .dimmer input::-moz-range-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, #FFD98C, #E98663 40%, #5A4C93 75%, #1C2350); }
+  .dimmer input::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; margin-top: -10px; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px #0008; }
+  .dimmer input::-moz-range-thumb { width: 26px; height: 26px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px #0008; }
 
-  table { width: 100%; border-collapse: collapse; font: 13px var(--mono); }
-  td { padding: 8px 0; border-bottom: 1px solid var(--border); color: var(--muted); }
-  td:first-child { width: 11em; color: var(--text); font-family: var(--sans); white-space: nowrap; }
+  .stage { position: relative; padding-bottom: 56px; }
+  .land { position: absolute; z-index: -2; left: 50%; top: -190px; width: max(100vw, 1440px); height: calc(100% + 191px); transform: translateX(-50%); display: block; }
+  .h1 { fill: color-mix(in oklab, #C9776B, #2E2C66 var(--n)); }
+  .h2 { fill: color-mix(in oklab, #84516F, #232656 var(--n)); }
+  .h3 { fill: color-mix(in oklab, #46406B, #1A2047 var(--n)); }
+  .h4 { fill: var(--ground); }
+  .house { fill: color-mix(in oklab, #2B2C50, #0E1330 var(--n)); }
+  .lit { fill: color-mix(in oklab, #6E5A72, #FFCC66 clamp(0%, (var(--d) - .25) * 220%, 100%)); }
+  .glow { opacity: clamp(0, (var(--d) - .35) * 1.4, .8); }
 
-  .install { background: var(--surface); border: 1px solid var(--border); padding: 22px; font-size: 14px; color: var(--muted); }
-  .install ol { margin: 0; padding-left: 1.3em; }
-  .install li + li { margin-top: 6px; }
-  .install strong { color: var(--text); font-weight: 600; }
+  .window { position: relative; border-radius: 12px; box-shadow: 0 40px 90px #050817B3; aspect-ratio: 1280 / 800; }
+  .window img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; transition: opacity .22s ease-out; }
+  .window img.on { opacity: 1; }
+  .views { position: relative; display: flex; width: fit-content; max-width: 100%; margin: 28px auto 0; padding: 4px; background: #0A0F2A; border-radius: 14px; overflow-x: auto; }
+  .views button { flex: none; border: 0; background: none; padding: 9px 16px; border-radius: 10px; font-size: 16px; color: var(--soft); cursor: pointer; }
+  .views button:hover { color: var(--text); }
+  .views button[aria-pressed=true] { background: var(--text); color: var(--ground); }
+  .caption { text-align: center; margin: 16px auto 0; color: var(--soft); max-width: 36em; min-height: 3.1em; font-size: 17px; text-wrap: balance; }
 
-  footer { margin-top: 72px; border-top: 1px solid var(--border); padding: 22px 0 48px; font: 12px var(--mono); color: var(--faint); display: flex; flex-wrap: wrap; gap: 8px 22px; justify-content: space-between; }
-  footer a { color: var(--muted); }
+  section { padding-top: 120px; }
+  h2 { font-size: clamp(36px, 5.2vw, 60px); line-height: 1.04; letter-spacing: -.02em; }
+  h3 { font-size: 28px; line-height: 1.15; }
+  .body { color: var(--soft); text-wrap: pretty; }
+  kbd { font: 15px var(--ui); color: var(--text); white-space: nowrap; }
+
+  /* Working pieces of Dim, drawn the way the app draws them. */
+  .piece { font: 14px/1.3 var(--ui); background: var(--chrome); border-radius: 14px; color: #E3E7ED; }
+  .piece button { border: 0; background: none; padding: 0; cursor: pointer; text-align: left; }
+  .palette-row { display: grid; grid-template-columns: 5fr 7fr; gap: 64px; align-items: center; }
+  .palette-row .body { margin-top: 18px; }
+  .palette { background: #1C1D26; border: 1px solid #3A3C4A; box-shadow: 0 24px 60px #05081780; overflow: hidden; }
+  .palette input { width: 100%; border: 0; border-bottom: 1px solid #33353F; background: none; padding: 17px 20px; font-size: 18px; outline: 0; }
+  .palette:focus-within { border-color: #74A7FF; }
+  .palette input::placeholder { color: #8F98A8; }
+  .palette ul { list-style: none; padding: 6px; height: 294px; overflow: hidden; }
+  .palette li { display: flex; justify-content: space-between; gap: 16px; padding: 11px 14px; border-radius: 8px; cursor: pointer; }
+  .palette li span:last-child { color: #8F98A8; white-space: nowrap; }
+  .palette li[aria-selected=true] { background: #3A3C47; }
+  .palette p { padding: 11px 20px; border-top: 1px solid #33353F; color: #A4ACBB; }
+
+  .pair { display: grid; grid-template-columns: 7fr 5fr; gap: 64px 48px; margin-top: 104px; align-items: start; }
+  .pair h3 { margin-top: 26px; }
+  .pair .body { margin-top: 8px; }
+  .mini { height: 316px; padding: 12px; display: flex; flex-direction: column; overflow: hidden; }
+  .chips { display: flex; justify-content: center; gap: 4px; padding-bottom: 12px; }
+  .chips button { display: flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 99px; color: #A4ACBB; }
+  .chips i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+  .chips button[aria-pressed=true] { background: #45464C; color: #fff; }
+  .split { flex: 1; display: grid; grid-template-columns: 42% 1fr; gap: 8px; min-height: 0; }
+  .rows > * { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 10px; border-radius: 8px; color: #A4ACBB; }
+  .rows .now { background: #3B3C41; color: #fff; }
+  .rows b { flex: none; width: 14px; height: 14px; border-radius: 4px; background: var(--c); }
+  .rows span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .page { border-radius: 10px; background: color-mix(in oklab, var(--c), #fff 82%); padding: 24px; color: #20263D; }
+  .page strong { font: 26px/1.1 var(--serif); display: block; }
+  .page em { display: block; height: 7px; border-radius: 4px; margin-top: 14px; background: color-mix(in oklab, var(--c), #fff 45%); }
+  .page em:nth-of-type(1) { width: 88%; margin-top: 22px; } .page em:nth-of-type(2) { width: 94%; } .page em:nth-of-type(3) { width: 61%; }
+  .slide { animation: slide .16s ease-out; }
+  @keyframes slide { from { transform: translateX(var(--from, 28px)); opacity: 0; } }
+
+  .folder .rows > div { padding-right: 4px; }
+  .folder .rows .t { flex: 1; min-width: 0; height: 34px; display: flex; align-items: center; gap: 10px; }
+  .folder .rows .x { width: 28px; height: 28px; text-align: center; border-radius: 6px; font-size: 17px; line-height: 26px; color: #C6CCD8; }
+  .folder .rows .x:hover { background: #55565C; color: #fff; }
+  .folder .head { color: #E3E7ED; } .folder .head svg { flex: none; color: #A4ACBB; }
+  .folder .kept { margin-left: 18px; }
+  .folder .kept.asleep .t { opacity: .55; }
+  .folder .note { margin-top: auto; padding: 12px 10px 4px; color: #A4ACBB; min-height: 52px; }
+  .folder .note button { text-decoration: underline; text-underline-offset: 3px; color: #E3E7ED; }
+
+  .rest { display: grid; grid-template-columns: 4fr 8fr; gap: 48px; }
+  .rest dl { columns: 2; column-gap: 48px; }
+  .rest dl div { break-inside: avoid; padding-bottom: 30px; }
+  dt { font-size: 19px; }
+  .rest dd { color: var(--soft); font-size: 17px; line-height: 1.5; margin-top: 4px; }
+
+  .keys { width: 100%; border-collapse: collapse; }
+  .keys th, .keys td { text-align: left; font-weight: 400; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .keys td { color: var(--soft); }
+  .keys th { width: 46%; padding-right: 20px; }
+  .keys th kbd { font-size: 17px; }
+
+  .install { margin-top: 128px; background: var(--lamp); color: #221A05; }
+  .install .wrap { padding: 88px 0; display: grid; grid-template-columns: 7fr 5fr; gap: 48px; align-items: end; }
+  .install h2 { font-size: clamp(44px, 8vw, 100px); letter-spacing: -.03em; line-height: .96; }
+  .install .button { margin-top: 34px; background: #171D38; color: #fff; }
+  .install .button:hover { background: #2A335C; }
+  .install ol { padding-left: 1.2em; }
+  .install li + li { margin-top: 10px; }
+  .install :focus-visible { outline-color: #171D38; }
+
+  footer { padding: 32px 0 48px; color: var(--soft); font-size: 16px; }
+  footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 28px; }
+  footer nav { display: flex; gap: 24px; }
+
+  @media (max-width: 860px) {
+    .hero { grid-template-columns: 1fr; padding: 40px 0 130px; gap: 28px; }
+    .scene { --mid: 620px; --low: 860px; }
+    .dimmer { max-width: 340px; }
+    .palette-row, .pair, .rest, .install .wrap { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+    .pair { margin-top: 72px; }
+    section { padding-top: 88px; }
+    .install { margin-top: 96px; }
+    .install .wrap { padding: 64px 0; }
+    .views { margin-top: 20px; }
+  }
+  @media (max-width: 560px) {
+    body { font-size: 17px; }
+    .wrap { width: calc(100% - 36px); }
+    header nav { gap: 18px; }
+    .lede { font-size: 18px; }
+    .rest dl { columns: 1; }
+    .window { border-radius: 6px; }
+    .sun { width: 92px; height: 92px; top: -118px; left: 64%; }
+    .caption { color: var(--text); }
+    .views button { padding: 9px 12px; font-size: 15px; }
+    .mini { height: 300px; }
+    .page { padding: 16px; } .page strong { font-size: 21px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .window img { transition: none; }
+    .slide { animation: none; }
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <a class="mark" href="/">dim<span>.</span></a>
+<div class="scene" id="scene">
+  <svg class="stars" id="stars" aria-hidden="true"></svg>
+
+  <header class="wrap">
+    <a class="mark" href="/">dim</a>
     <nav>
-      <a href="#keys">keys</a>
-      <a href="#install">install</a>
-      <a href="https://github.com/heyimdima/dim-browser">github</a>
+      <a href="#try">Try it</a>
+      <a href="#keys">Shortcuts</a>
+      <a href="https://github.com/heyimdima/dim-browser">GitHub</a>
     </nav>
   </header>
 
   <main>
-    <div class="hero">
-      <h1>The browser that stays out of your way.</h1>
-      <p class="lede">Dim is a fast, minimal browser for the Mac. A native shell written in Rust on the system web engine: one command palette for tabs, history, commands and addresses, spaces and folders for your tabs, a terminal-style status line, and nothing else on screen.</p>
-      <div class="cta">
-        <a class="button" href="https://github.com/heyimdima/dim-browser/releases/latest/download/Dim.dmg">Download for macOS</a>
-        <span class="meta">Apple silicon or Intel · macOS 15.4 or later · 4 MB · <a href="https://github.com/heyimdima/dim-browser/releases/latest">release notes</a></span>
+    <div class="hero wrap">
+      <h1>Turn the web down.</h1>
+      <div>
+        <p class="lede">Dim is a small, fast browser for the Mac. Your tabs, spaces and commands stay one key away, and the rest of the window belongs to the page.</p>
+        <div class="get">
+          <a class="button" href="https://github.com/heyimdima/dim-browser/releases/latest/download/Dim.dmg">Download for Mac</a>
+          <span class="needs">Free and open source. About 4 MB, for macOS 15.4 or later.</span>
+        </div>
+      </div>
+      <div class="dimmer">
+        <label for="light"><span>Dim the lights</span><output id="hour" for="light">Dusk</output></label>
+        <input id="light" type="range" min="0" max="100" value="55" aria-valuetext="Dusk">
       </div>
     </div>
 
-    <figure class="shot">
-      <img src="dim.png" width="2560" height="1640" alt="Dim with its command palette open over a page: spaces named Personal and Work in the top bar, and a sidebar with a folder and three tabs.">
-    </figure>
-
-    <section>
-      <h2>What it does</h2>
-      <div class="grid">
-        <div class="cell"><h3>One palette for everything</h3><p>⌘K finds open tabs, commands and history with fuzzy matching. ⌘L and ⌘T use the same palette as the address bar.</p></div>
-        <div class="cell"><h3>Small and quick</h3><p>The download is under 4 MB. Pages are rendered by WebKit, the engine built into macOS, so video and sites behave as they do in Safari.</p></div>
-        <div class="cell"><h3>Spaces</h3><p>Keep Work, Personal and anything else apart. Each space has its own tabs; hold ⌘ and swipe or scroll the mouse wheel, or click one in the top bar, to switch.</p></div>
-        <div class="cell"><h3>Folders instead of bookmarks</h3><p>Drag a tab into a folder to keep it. Closing it puts it to sleep at its saved address, ready for next time; closing it again removes it.</p></div>
-        <div class="cell"><h3>Ads and trackers blocked</h3><p>EasyList and EasyPrivacy are compiled into the engine's own blocker, so blocked requests are never made.</p></div>
-        <div class="cell"><h3>Extensions</h3><p>Runs web extensions, including ones you already have installed for Safari, after asking what each may access.</p></div>
-        <div class="cell"><h3>Downloads at a glance</h3><p>A panel at the bottom right shows each download's progress and speed, with cancel, restart and show in Finder.</p></div>
-        <div class="cell"><h3>Tabs where you want them</h3><p>A slim tab bar on top, or a sidebar on the left that hides with ⇧⌘S and floats back when you touch the edge.</p></div>
-        <div class="cell"><h3>Built for local work</h3><p>Type <code>:3000</code> to open localhost. Self-signed certificates ask instead of failing. ⌥⌘I opens the Web Inspector.</p></div>
-        <div class="cell"><h3>Updates itself</h3><p>New versions are offered inside the app and installed in place, after their signature is checked.</p></div>
-        <div class="cell"><h3>No telemetry</h3><p>Dim sends nothing about you. Its automatic requests are a daily update check and a filter-list refresh, and both can be switched off.</p></div>
-        <div class="cell"><h3>Open source</h3><p>MIT-licensed, with the whole shell on GitHub. Build it yourself with Cargo.</p></div>
+    <div class="stage">
+      <div class="sun" aria-hidden="true"></div>
+      <svg class="land" viewBox="0 0 1440 1000" preserveAspectRatio="xMidYMin slice" aria-hidden="true">
+        <defs><radialGradient id="g"><stop offset="0" stop-color="#FFCC66" stop-opacity=".75"/><stop offset="1" stop-color="#FFCC66" stop-opacity="0"/></radialGradient></defs>
+        <path class="h1" d="M0 150C120 96 210 60 330 88s170 70 290 34S860 18 980 52s190 82 290 58 120-44 170-50V1000H0Z"/>
+        <path class="h2" d="M0 214c110-62 220-70 340-34s210 54 340 8 230-66 360-24 260 62 400-6V1000H0Z"/>
+        <path class="h3" d="M0 262c90-22 170-64 290-52s190 66 330 58 250-86 400-78 270 60 420 26V1000H0Z"/>
+        <g class="house">
+          <path d="M1246 164l30-24 30 24v44h-60z"/><path d="M1290 142h8v18h-8z"/>
+          <path d="M1196 214l17-62 17 62zM1322 220l21-76 21 76zM1358 222l15-52 15 52zM96 238l19-70 19 70zM128 234l14-50 14 50zM52 252l16-56 16 56z"/>
+        </g>
+        <circle class="glow" cx="1276" cy="184" r="78" fill="url(#g)"/>
+        <path class="lit" d="M1258 174h12v14h-12zM1282 174h12v14h-12z"/>
+        <path class="h4" d="M0 620c220-70 420-40 700-14s520-20 740-52V1000H0Z"/>
+      </svg>
+      <div class="wrap">
+        <div class="window" id="window">
+          <img class="on" data-view="sidebar" src="shot-sidebar.webp?v=2" width="2560" height="1600" alt="Dim showing a Wikipedia article about the blue hour, with a sidebar holding a Reading folder and three more tabs.">
+          <img data-view="palette" data-src="shot-palette.webp?v=2" width="2560" height="1600" alt="The command palette open over the page. Typing “re” lists commands, open tabs and a web search.">
+          <img data-view="spaces" data-src="shot-spaces.webp?v=2" width="2560" height="1600" alt="The Work space, with its own two tabs, open on the Rust documentation.">
+          <img data-view="top" data-src="shot-tabs.webp?v=2" width="2560" height="1600" alt="The same tabs in a slim bar along the top, with no sidebar.">
+        </div>
+        <div class="views" id="views" role="group" aria-label="Views of Dim">
+          <button aria-pressed="true" data-view="sidebar">Sidebar</button>
+          <button aria-pressed="false" data-view="palette">Palette</button>
+          <button aria-pressed="false" data-view="spaces">Spaces</button>
+          <button aria-pressed="false" data-view="top">Tabs on top</button>
+        </div>
+        <p class="caption" id="caption" aria-live="polite">Tabs live in a sidebar. Hide it with ⇧⌘S and it floats back when you touch the left edge.</p>
       </div>
-    </section>
-
-    <section id="keys">
-      <h2>Keys</h2>
-      <table>
-        <tr><td>⌘K</td><td>command palette</td></tr>
-        <tr><td>⌘N · ⇧⌘N</td><td>new window · new private window</td></tr>
-        <tr><td>⌘L · ⌘T</td><td>go to address · open in a new tab</td></tr>
-        <tr><td>⌘F</td><td>find in page</td></tr>
-        <tr><td>⌘1–9 · ⌃⇥</td><td>switch tabs</td></tr>
-        <tr><td>⌘ + two-finger swipe or mouse wheel</td><td>previous · next space</td></tr>
-        <tr><td>⇧⌘S</td><td>show or hide the sidebar</td></tr>
-        <tr><td>⌥⌘I</td><td>developer tools</td></tr>
-        <tr><td>⌘,</td><td>settings</td></tr>
-      </table>
-    </section>
-
-    <section id="install">
-      <h2>Install</h2>
-      <div class="install">
-        <ol>
-          <li>Download <strong>Dim.dmg</strong> and open it.</li>
-          <li>Drag <strong>Dim</strong> into your Applications folder.</li>
-          <li>Open Dim. It is signed and notarized, so macOS opens it without a warning, and it keeps itself up to date from then on.</li>
-        </ol>
-      </div>
-    </section>
+    </div>
   </main>
-
-  <footer>
-    <span>dim — built with Rust, AppKit and WebKit</span>
-    <span><a href="https://github.com/heyimdima/dim-browser">source</a> · <a href="https://github.com/heyimdima/dim-browser/issues">report a problem</a></span>
-  </footer>
 </div>
+
+<section class="wrap" id="try">
+  <div class="palette-row">
+    <div>
+      <h2>One box for everything</h2>
+      <p class="body">Press <kbd>⌘K</kbd> and type a few letters. Open tabs, commands, history and addresses all come from the same list, so there is only one thing to remember. This one works, so try it.</p>
+    </div>
+    <div class="piece palette">
+      <input id="ask" type="text" placeholder="Type a command" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="found" aria-label="Try the command palette">
+      <ul id="found" role="listbox" aria-label="Commands"></ul>
+      <p id="did" aria-live="polite">Use the arrow keys and Return, or click one.</p>
+    </div>
+  </div>
+
+  <div class="pair">
+    <div>
+      <div class="piece mini" id="spaces">
+        <div class="chips" role="group" aria-label="Spaces"></div>
+        <div class="split"><div class="rows"></div><div class="page"><strong></strong><em></em><em></em><em></em></div></div>
+      </div>
+      <h3>Spaces keep things apart</h3>
+      <p class="body">Give work, home and that one big project their own tabs. Hold <kbd>⌘</kbd> and swipe, or scroll a mouse wheel, to move between them.</p>
+    </div>
+    <div>
+      <div class="piece mini folder" id="folder">
+        <div class="rows"></div>
+        <p class="note" aria-live="polite"></p>
+      </div>
+      <h3>Folders instead of bookmarks</h3>
+      <p class="body">Drag a tab into a folder to keep it. Close it once and it goes to sleep. Close it again and it’s gone.</p>
+    </div>
+  </div>
+</section>
+
+<section class="wrap rest">
+  <h2>Quietly handled</h2>
+  <dl>
+    <div><dt>Ads and trackers</dt><dd>Blocked by the engine itself using EasyList and EasyPrivacy, so those requests are never made.</dd></div>
+    <div><dt>Extensions</dt><dd>Dim runs web extensions, including ones you already have for Safari, and asks before giving them access.</dd></div>
+    <div><dt>Your privacy</dt><dd>No telemetry. Dim checks for updates and refreshes its block lists each day, and you can switch both off.</dd></div>
+    <div><dt>Private windows</dt><dd><kbd>⇧⌘N</kbd> opens a window that keeps no history and forgets its site data.</dd></div>
+    <div><dt>Downloads</dt><dd>See speed and progress in one small panel. Pause a download and pick it up later.</dd></div>
+    <div><dt>Local work</dt><dd>Type <kbd>:3000</kbd> to open localhost. <kbd>⌥⌘I</kbd> opens the Web Inspector.</dd></div>
+    <div><dt>Speed</dt><dd>The app is written in Rust and pages are drawn by WebKit, the engine built into macOS.</dd></div>
+    <div><dt>Open source</dt><dd>MIT licensed. <a href="https://github.com/heyimdima/dim-browser">Read the code</a> or build it yourself with Cargo.</dd></div>
+  </dl>
+</section>
+
+<section class="wrap rest" id="keys">
+  <h2>Shortcuts</h2>
+  <table class="keys">
+    <tr><th scope="row"><kbd>⌘K</kbd></th><td>Open the command palette</td></tr>
+    <tr><th scope="row"><kbd>⌘T</kbd></th><td>Open a page in a new tab</td></tr>
+    <tr><th scope="row"><kbd>⌘L</kbd></th><td>Go to an address</td></tr>
+    <tr><th scope="row"><kbd>⌘F</kbd></th><td>Find in the page</td></tr>
+    <tr><th scope="row"><kbd>⌘1</kbd> to <kbd>⌘9</kbd></th><td>Switch tabs</td></tr>
+    <tr><th scope="row"><kbd>⌘</kbd> and swipe or scroll</th><td>Switch spaces</td></tr>
+    <tr><th scope="row"><kbd>⇧⌘S</kbd></th><td>Show or hide the sidebar</td></tr>
+    <tr><th scope="row"><kbd>⇧⌘T</kbd></th><td>Reopen the last closed tab</td></tr>
+    <tr><th scope="row"><kbd>⌘Y</kbd></th><td>See your history</td></tr>
+  </table>
+</section>
+
+<div class="install" id="install">
+  <div class="wrap">
+    <div>
+      <h2>Leave a light on.</h2>
+      <a class="button" href="https://github.com/heyimdima/dim-browser/releases/latest/download/Dim.dmg">Download for Mac</a>
+    </div>
+    <ol>
+      <li>Open Dim.dmg.</li>
+      <li>Drag Dim into your Applications folder.</li>
+      <li>Open it. Dim is notarized by Apple and keeps itself up to date.</li>
+    </ol>
+  </div>
+</div>
+
+<footer>
+  <div class="wrap">
+    <span>For Apple silicon and Intel Macs, macOS 15.4 or later.</span>
+    <nav>
+      <a href="https://github.com/heyimdima/dim-browser/releases/latest">Release notes</a>
+      <a href="https://github.com/heyimdima/dim-browser/issues">Report a problem</a>
+    </nav>
+  </div>
+</footer>
+
+<script>
+const $ = s => document.querySelector(s);
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+
+// Stars, always in the same places.
+{
+  let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  let out = '';
+  for (let i = 0; i < 130; i++) out += `<circle cx="${(rnd() * 100).toFixed(2)}%" cy="${(rnd() ** 1.4 * 100).toFixed(2)}%" r="${(.5 + rnd() * .9).toFixed(2)}" fill="#fff" opacity="${(.3 + rnd() * .7).toFixed(2)}"/>`;
+  $('#stars').innerHTML = out;
+}
+
+// The dimmer. The lights go down once on arrival, then it is yours.
+{
+  const light = $('#light'), scene = $('#scene'), hour = $('#hour');
+  const set = v => {
+    scene.style.setProperty('--d', v / 100);
+    const name = v < 25 ? 'Golden hour' : v < 50 ? 'Sunset' : v < 72 ? 'Dusk' : v < 90 ? 'Blue hour' : 'Night';
+    if (hour.value !== name) { hour.value = name; light.setAttribute('aria-valuetext', name); }
+  };
+  let mine = false;
+  light.addEventListener('input', () => { mine = true; set(+light.value); });
+  if (calm) { light.value = 55; set(55); } else {
+    const t0 = performance.now(), from = 5, to = 55, ms = 2200;
+    const frame = t => {
+      if (mine) return;
+      const p = Math.min(1, Math.max(0, (t - t0) / ms)), v = from + (to - from) * (1 - (1 - p) ** 3);
+      light.value = v; set(v);
+      if (p < 1) requestAnimationFrame(frame);
+    };
+    light.value = from; set(from); requestAnimationFrame(frame);
+  }
+}
+
+// Views of the window.
+{
+  const says = {
+    sidebar: 'Tabs live in a sidebar. Hide it with ⇧⌘S and it floats back when you touch the left edge.',
+    palette: '⌘K finds commands, open tabs and history, or searches the web.',
+    spaces: 'Each space has its own color and its own tabs.',
+    top: 'Prefer tabs on top? Move them there in Settings.',
+  };
+  const imgs = [...document.querySelectorAll('#window img')], load = i => { if (i.dataset.src) { i.src = i.dataset.src; delete i.dataset.src; } };
+  $('#views').addEventListener('click', async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const v = b.dataset.view, img = imgs.find(i => i.dataset.view === v);
+    for (const o of e.currentTarget.children) o.setAttribute('aria-pressed', o === b);
+    $('#caption').textContent = says[v];
+    load(img); await img.decode().catch(() => {});
+    if (b.getAttribute('aria-pressed') !== 'true') return;
+    for (const i of imgs) { i.classList.toggle('on', i === img); i.toggleAttribute('aria-hidden', i !== img); }
+  });
+  for (const i of imgs.slice(1)) i.setAttribute('aria-hidden', '');
+  addEventListener('load', () => setTimeout(() => imgs.forEach(load), 1200));
+}
+
+// The palette.
+{
+  const all = [['New Tab', '⌘T'], ['New Window', '⌘N'], ['New Private Window', '⇧⌘N'], ['Reopen Closed Tab', '⇧⌘T'], ['Reload', '⌘R'], ['Find in Page', '⌘F'],
+    ['Next Space', '⌃⌘]'], ['Previous Space', '⌃⌘['], ['Close Tab', '⌘W'], ['Close Other Tabs', ''], ['Sleep Other Tabs (free memory)', ''], ['History', '⌘Y'], ['Web Inspector', '⌥⌘I'], ['Settings', '⌘,'], ['Welcome Tour', '']];
+  const ask = $('#ask'), found = $('#found'); let hits = [], at = 0;
+  // Letters in order, best when they sit together or start a word.
+  const score = (name, q) => {
+    let s = 0, i = -1; const n = name.toLowerCase();
+    for (const c of q) { const j = n.indexOf(c, i + 1); if (j < 0) return -1; s += j === i + 1 ? 3 : 0; s += j === 0 || n[j - 1] === ' ' ? 2 : 0; i = j; }
+    return s;
+  };
+  const paint = () => {
+    found.replaceChildren(...hits.map(([name, key], i) => {
+      const li = el('li', { id: 'hit' + i, onclick: () => run(i) }, el('span', { textContent: name }), el('span', { textContent: key }));
+      li.setAttribute('role', 'option'); li.setAttribute('aria-selected', i === at); return li;
+    }));
+    ask.setAttribute('aria-activedescendant', hits.length ? 'hit' + at : '');
+  };
+  const search = () => {
+    const q = ask.value.toLowerCase().replaceAll(' ', '');
+    hits = q ? all.map(c => [c, score(c[0], q)]).filter(x => x[1] >= 0).sort((a, b) => b[1] - a[1]).map(x => x[0]) : all;
+    hits = hits.slice(0, 7);
+    if (ask.value.trim() && hits.length < 7) hits = [...hits, [`Search Google for “${ask.value.trim().slice(0, 40)}”`, '']];
+    at = 0; paint();
+  };
+  const run = i => {
+    at = i; paint(); const [name, key] = hits[i];
+    $('#did').textContent = name.startsWith('Search ') ? 'In Dim, that opens your search in the page.' : key ? `In Dim, ${key} does this from anywhere.` : `In Dim, find “${name}” with ⌘K.`;
+  };
+  ask.addEventListener('input', search);
+  ask.addEventListener('keydown', e => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step && hits.length) { e.preventDefault(); at = (at + step + hits.length) % hits.length; paint(); }
+    if (e.key === 'Enter' && hits.length) run(at);
+  });
+  search();
+}
+
+// Spaces.
+{
+  const spaces = [
+    ['Personal', '#74A7FF', ['Trip to Lisbon', 'Sourdough, day two', 'Film club']],
+    ['Work', '#F99157', ['Spring launch plan', 'Design review', 'Team calendar', 'Invoices']],
+    ['Garden', '#99CC99', ['When to plant garlic', 'Seed order']],
+  ];
+  const box = $('#spaces'), chips = box.querySelector('.chips'), rows = box.querySelector('.rows'), page = box.querySelector('.page'); let now = 0, last = 0;
+  const show = (i, slide) => {
+    if (i < 0 || i >= spaces.length || (slide && i === now)) return;
+    const from = i > now ? '28px' : '-28px'; now = i;
+    const [, color, tabs] = spaces[i]; box.style.setProperty('--c', color);
+    [...chips.children].forEach((c, n) => c.setAttribute('aria-pressed', n === i));
+    rows.replaceChildren(...tabs.map((t, n) => el('div', { className: n ? '' : 'now' }, el('b'), el('span', { textContent: t }))));
+    page.querySelector('strong').textContent = tabs[0];
+    if (slide) for (const v of [rows, page]) { v.style.setProperty('--from', from); v.classList.remove('slide'); void v.offsetWidth; v.classList.add('slide'); }
+  };
+  chips.append(...spaces.map(([name, color], i) => { const b = el('button', { type: 'button', onclick: () => show(i, true) }, el('i'), name); b.style.setProperty('--c', color); return b; }));
+  box.addEventListener('wheel', e => {
+    if (!e.metaKey) return; e.preventDefault();
+    const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    if (!d || e.timeStamp - last < 350) return; last = e.timeStamp; show(now + Math.sign(d), true);
+  }, { passive: false });
+  show(0);
+}
+
+// The folder: close once to sleep, twice to remove.
+{
+  const names = ['Blue hour', 'Night trains of Europe', 'A field guide to moths'], colors = ['#74A7FF', '#CC99CC', '#FFCC66'];
+  const rows = $('#folder .rows'), note = $('#folder .note'); let tabs;
+  const paint = text => {
+    const head = el('div', { className: 'head' });
+    head.innerHTML = '<svg width="16" height="13" viewBox="0 0 16 13" aria-hidden="true"><path fill="currentColor" d="M0 2.4C0 1.1.9.2 2.2.2h3c.6 0 1.100.2 1.500.6l.9.9h6.200C15.100 1.700 16 2.600 16 3.900v6.700c0 1.300-.9 2.200-2.200 2.200H2.200C.9 12.800 0 11.900 0 10.600Z"/></svg><span>Reading</span>';
+    rows.replaceChildren(head, ...tabs.map(t => {
+      const b = el('b'); b.style.setProperty('--c', t.color);
+      const open = el('button', { type: 'button', className: 't', onclick: () => { t.asleep = false; paint(`${t.name} is awake.`); } }, b, el('span', { textContent: t.name }));
+      const x = el('button', { type: 'button', className: 'x', textContent: '×', onclick: () => {
+        const i = tabs.indexOf(t);
+        if (t.asleep) tabs.splice(i, 1); else t.asleep = true;
+        paint(t.asleep && tabs.includes(t) ? `${t.name} is asleep. Close it again to remove it.` : `${t.name} is gone.`);
+        (rows.querySelectorAll('.x')[Math.min(i, tabs.length - 1)] || note.querySelector('button'))?.focus({ preventScroll: true });
+      } });
+      x.setAttribute('aria-label', `Close ${t.name}`);
+      return el('div', { className: 'kept' + (t.asleep ? ' asleep' : '') }, open, x);
+    }));
+    note.replaceChildren(text + ' ');
+    if (tabs.length < names.length) note.append(el('button', { type: 'button', textContent: 'Put them back', onclick: reset }));
+  };
+  const reset = () => { tabs = names.map((name, i) => ({ name, color: colors[i], asleep: false })); paint('Try closing a tab.'); };
+  reset();
+}
+</script>
 </body>
 </html>
