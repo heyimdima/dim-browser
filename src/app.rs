@@ -2,7 +2,7 @@
 //! callbacks become `Event`s that are handled one at a time.
 
 use crate::commands::{Command, PaletteMode};
-use crate::handler::Handler;
+use crate::handler::{Handler, leaves_extension};
 use crate::palette::{self, Item, Sources, TabInfo};
 use crate::store::{self, Config, History, Session};
 use crate::views::*;
@@ -536,6 +536,8 @@ pub struct App {
     /// Runs web extensions (same format Safari uses) in every tab.
     ext_controller: Retained<WKWebExtensionController>,
     extensions: Vec<(String, Retained<WKWebExtensionContext>)>,
+    /// The extension popup shown last.
+    ext_popup: Option<Retained<WKWebExtensionAction>>,
     /// Path of each running extension, same order.
     ext_paths: Vec<String>,
     /// Every extension the user added (running or switched off).
@@ -1000,6 +1002,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         rules: None,
         ext_controller: unsafe { WKWebExtensionController::new(mtm) },
         extensions: Vec::new(),
+        ext_popup: None,
         ext_paths: Vec::new(),
         ext_items: Vec::new(),
         safari_found: Vec::new(),
@@ -1465,6 +1468,10 @@ impl App {
     fn load(&mut self, i: usize, url: &str) {
         if url == "dim://history" {
             return self.show_history(i);
+        }
+        if self.w.tabs.get(i).map(|t| leaves_extension(&t.web, url)).unwrap_or(false) {
+            self.add_tab(Some(url), None, false);
+            return self.layout();
         }
         let Some(tab) = self.w.tabs.get_mut(i) else { return };
         tab.pending = None;
@@ -2171,6 +2178,7 @@ impl App {
                         }
                     }
                     popover.showRelativeToRect_ofView_preferredEdge(button.bounds(), button, NSRectEdge::MinY);
+                    self.ext_popup = Some(action);
                 }
             }
             Event::ExtClose(id) => {
@@ -2716,6 +2724,14 @@ impl App {
 
     /// Stop a running extension and take its button away.
     fn unload_extension(&mut self, path: &str) {
+        // A popup still fading out when its extension goes away crashes
+        // WebKit: shut it first, without the animation.
+        if let Some(action) = self.ext_popup.take() {
+            if let Some(popover) = unsafe { action.popupPopover() } {
+                popover.setAnimates(false);
+                popover.close();
+            }
+        }
         let Some(i) = self.ext_paths.iter().position(|p| p == path) else { return };
         let (_, ctx) = self.extensions.remove(i);
         self.ext_paths.remove(i);
@@ -4903,6 +4919,23 @@ impl App {
                     "add-safari" => self.parse_extension(arg, true, true),
                     "toggle" => self.ext_menu_action(((arg.parse::<isize>().unwrap_or(0)) << 8) | 1),
                     "remove" => self.ext_menu_action(((arg.parse::<isize>().unwrap_or(0)) << 8) | 2),
+                    // Run a script in the popup on show, as a click there would.
+                    "popup-eval" => {
+                        let Some(web) = self.ext_popup.as_ref().and_then(|p| unsafe { p.popupWebView() }) else {
+                            let _ = reply.send(r#"{"ok":false,"error":"no popup"}"#.into());
+                            return;
+                        };
+                        let block = RcBlock::new(move |value: *mut AnyObject, err: *mut NSError| {
+                            let text = match unsafe { (value.as_ref(), err.as_ref()) } {
+                                (_, Some(e)) => format!("error: {}", e.localizedDescription()),
+                                (Some(v), _) => v.downcast_ref::<NSString>().map(|s| s.to_string()).unwrap_or_else(|| format!("{v:?}")),
+                                _ => String::new(),
+                            };
+                            let _ = reply.send(format!(r#"{{"ok":true,"value":{}}}"#, json(&text)));
+                        });
+                        unsafe { web.evaluateJavaScript_completionHandler(&ns(arg), Some(&block)) };
+                        return;
+                    }
                     _ => {}
                 }
                 ok

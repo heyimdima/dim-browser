@@ -15,6 +15,14 @@ use objc2::class;
 use std::ffi::c_void;
 
 /// "https://example.com" (with the port when it is not the default).
+/// Whether `web` shows an extension's own page and `target` is a website. A
+/// web view set up for an extension can only ever show that extension's
+/// pages, so the site needs an ordinary tab.
+pub fn leaves_extension(web: &WKWebView, target: &str) -> bool {
+    let own = unsafe { web.URL() }.and_then(|u| u.scheme()).map(|s| s.to_string() == "webkit-extension").unwrap_or(false);
+    own && (target.starts_with("https://") || target.starts_with("http://"))
+}
+
 fn origin_text(origin: &WKSecurityOrigin) -> String {
     unsafe {
         let port = origin.port();
@@ -267,6 +275,13 @@ define_class!(
                 dispatch(Event::Internal(ptr(_web), target.clone()));
             }
             let mut opened = proceed;
+            // An extension's own page is going to a website (1Password's
+            // Sign in): WebKit would drop that without a word.
+            let main = unsafe { action.targetFrame() }.map(|f| unsafe { f.isMainFrame() }).unwrap_or(false);
+            if main && !wants_tab && leaves_extension(_web, &target) {
+                dispatch(Event::Open { url: target.clone(), background: false });
+                opened = true;
+            }
             if wants_tab {
                 if let Some(url) = unsafe { action.request().URL() }.and_then(|u| u.absoluteString()) {
                     dispatch(Event::Open { url: url.to_string(), background: !flags.contains(NSEventModifierFlags::Shift) });
@@ -464,8 +479,14 @@ define_class!(
     unsafe impl WKUIDelegate for Handler {
         // target=_blank and window.open become tabs.
         #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
-        fn create_web_view(&self, web: &WKWebView, config: &WKWebViewConfiguration, _action: &WKNavigationAction, _features: &WKWindowFeatures) -> Option<Retained<WKWebView>> {
-            app::popup_tab(ptr(web), config)
+        fn create_web_view(&self, web: &WKWebView, config: &WKWebViewConfiguration, action: &WKNavigationAction, _features: &WKWindowFeatures) -> Option<Retained<WKWebView>> {
+            let target = unsafe { action.request().URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
+            if leaves_extension(web, &target) {
+                dispatch(Event::Open { url: target, background: false });
+                None
+            } else {
+                app::popup_tab(ptr(web), config)
+            }
         }
 
         #[unsafe(method(webViewDidClose:))]

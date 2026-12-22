@@ -470,6 +470,18 @@ until_ev "(document.documentElement.dataset.dimBg||'').includes('background')" t
 check "background script answers and sees tabs" true "$(ev "JSON.parse(document.documentElement.dataset.dimBg).tabCount >= 2")"
 q click ext 0; sleep 0.5
 check "popup click does not crash" True "$(j "len(T)>0")"
+# An extension's own page opens in a tab; websites it leads to need another.
+extpage() { q ext popup-eval 'chrome.tabs.create({url:chrome.runtime.getURL("page.html")}),1'; until_is "a['title']" "extension page" 5; }
+extpage
+ev "location.href='$W/two',1" >/dev/null; until_is "a['title']" two 5
+check "an extension's page can send you to a website" "two True" "$(j "a['title']+' '+str(any(t['title']=='extension page' for t in T))")"
+q cmd close-tab; q click tab "$(j "next(i for i,t in enumerate(T) if t['title']=='extension page')")"
+ev "window.open('$W/two'),1" >/dev/null; until_is "a['title']" two 5
+check "or open one in a new window" two "$(j "a['title']")"
+q cmd close-tab; q click tab "$(j "next(i for i,t in enumerate(T) if t['title']=='extension page')")"
+q cmd open-location; q settext "$W/two"; q key enter; until_is "a['title']" two 5
+check "an address typed on its page loads" "two True" "$(j "a['title']+' '+str(any(t['title']=='extension page' for t in T))")"
+q cmd close-tab; q click tab "$(j "next(i for i,t in enumerate(T) if t['title']=='extension page')")"; q cmd close-tab
 q settings open; q settings pane 3; sleep 0.3
 check "the Extensions pane lists it" True "$(j "'Dim Test Extension' in s['settings']['extensions']")"
 q settings ext-toggle 0
