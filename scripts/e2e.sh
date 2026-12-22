@@ -147,6 +147,19 @@ check "error page keeps the address" "http://127.0.0.1:1/nothing" "$(j "a['url']
 q cmd close-tab
 fi
 
+if section wheel; then
+echo "mouse wheel"
+q open "$W/two"; loaded
+ev 'document.body.style.height="9000px",window.at=[],window.wheels=[],addEventListener("scroll",()=>at.push(scrollY)),addEventListener("wheel",e=>wheels.push([e.clientX/innerWidth,e.clientY/innerHeight]),{passive:true}),1' >/dev/null
+q wheel -3; sleep 1
+check "a wheel notch scrolls its full distance" 120 "$(ev 'scrollY')"
+check "in many small steps, not one jump" true "$(ev 'at.length > 5 && at.every((y,i)=>y-(at[i-1]||0) < 60)')"
+check "at the pointer" true "$(ev 'wheels.every(([x,y])=>Math.abs(x-.5)<.02 && Math.abs(y-.5)<.02)')"
+q wheel 3; sleep 1
+check "and back" 0 "$(ev 'scrollY')"
+q cmd close-tab
+fi
+
 if section dialogs; then
 echo "dialogs, uploads, sign-in, certificates"
 q open "$W/prompt.html"; until_is "a['title']" "prompt:hello"
@@ -318,9 +331,9 @@ q drag-sidebar 40
 check "width is clamped" 160 "$(j "int(s['layout']['content_x'])")"
 q drag-sidebar 280
 q cmd toggle-sidebar
-check "hidden sidebar gives the page full width" "False 0" "$(j "str(s['layout']['sidebar'])+' '+str(int(s['layout']['content_x']))")"
+check "hidden sidebar gives the page the window, less its margin" "False 8" "$(j "str(s['layout']['sidebar'])+' '+str(int(s['layout']['content_x']))")"
 q peek
-check "edge hover floats it over the page" "True 0" "$(j "str(s['layout']['floating'])+' '+str(int(s['layout']['content_x']))")"
+check "edge hover floats it over the page" "True 8" "$(j "str(s['layout']['floating'])+' '+str(int(s['layout']['content_x']))")"
 q unpeek
 check "leaving hides it" False "$(j "s['layout']['floating']")"
 q cmd toggle-vertical-tabs
@@ -339,7 +352,7 @@ check "an empty extensions pane says so and offers to add one" True "$(j "'Add a
 q settings set tabs sidebar
 check "choosing Sidebar moves the tabs" "True 280" "$(j "str(s['layout']['vertical'])+' '+str(int(s['layout']['content_x']))")"
 q settings set sidebar off
-check "unticking keeps the sidebar closed" 0 "$(j "int(s['layout']['content_x'])")"
+check "unticking keeps the sidebar closed" 8 "$(j "int(s['layout']['content_x'])")"
 q settings set sidebar on; q settings set tabs top
 check "back to the top bar" False "$(j "s['layout']['vertical']")"
 q settings set motion off
@@ -381,6 +394,10 @@ q space swipe 80
 check "swipe right goes to the previous space" 0 "$(j "s['spaces']['active']")"
 q space swipe -80
 check "swipe left goes to the next space" 1 "$(j "s['spaces']['active']")"
+sleep 0.3; q space wheel 0.1
+check "one wheel notch up goes to the previous space" 0 "$(j "s['spaces']['active']")"
+sleep 0.3; q space wheel -0.1
+check "one wheel notch down goes to the next space" 1 "$(j "s['spaces']['active']")"
 check "space remembers its tab" two "$(j "a['title']")"
 q space rename 1 Office
 check "rename" Office "$(j "s['spaces']['list'][1]['name']")"
@@ -420,6 +437,16 @@ check "folder shows in the sidebar too" True "$(j "next(t['shown'] for t in T if
 q cmd toggle-vertical-tabs
 q folder rename "$FID" Tools
 check "rename folder" Tools "$(j "s['folders'][0]['name']")"
+KEPT=$(j "sum(1 for t in T if t['folder'])")
+q open "$W/two"; loaded
+q drag-tab "$(j "next(i for i,t in enumerate(T) if t['active'])")" 60 45
+two() { j "next((i for i,t in enumerate(T) if t['folder'] and t['title']=='two'),-1)"; }
+q click close "$(two)"; sleep 0.3
+check "closing a folder tab once only puts it to sleep" True "$(j "T[$(two)]['folder']==$FID and T[$(two)]['sleeping']")"
+ACTIVE=$(j "a['id']")
+q click close "$(two)"; sleep 0.3
+check "closing it again takes it out of the folder" "-1 $KEPT" "$(two) $(j "sum(1 for t in T if t['folder'])")"
+check "without leaving the page on show" "$ACTIVE" "$(j "a['id']")"
 fi
 
 if section blocker; then

@@ -8,7 +8,7 @@ use crate::store::{self, Config, History, Session};
 use crate::views::*;
 use crate::ext::{ExtTab, ExtWindow};
 use crate::settings::{self, SettingsUi};
-use crate::{blocker, control, ext, menu, omnibox, pages, perms, updater};
+use crate::{blocker, control, ext, glide, menu, omnibox, pages, perms, updater};
 use block2::RcBlock;
 use objc2_quartz_core::CAMediaTiming;
 use objc2::rc::Retained;
@@ -32,6 +32,9 @@ const ACCENT: u32 = 0x74A7FF;
 const TAB_H: f64 = 34.0;
 const STATUS_H: f64 = 28.0;
 const PILL_H: f64 = 26.0;
+/// The page is a rounded card with this much window showing around it.
+const PAGE_GAP: f64 = 8.0;
+const PAGE_RADIUS: f64 = 10.0;
 const SIDE_ROW_H: f64 = 30.0;
 const SIDEBAR_W: i32 = 280;
 /// How long every animation in Dim takes, in seconds. Short on purpose:
@@ -640,6 +643,41 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     out
 }
 
+/// Smooth out a plain mouse wheel over a page. False if the event is anything
+/// else (a trackpad, a smooth wheel, our own lists, ⌃ + wheel) or animations
+/// are off, and should go on as it is.
+fn glide_wheel(ev: &NSEvent) -> bool {
+    let plain = ev.phase().is_empty() && ev.momentumPhase().is_empty() && !ev.hasPreciseScrollingDeltas();
+    let (dx, dy) = (ev.scrollingDeltaX(), ev.scrollingDeltaY());
+    if !plain || (dx == 0.0 && dy == 0.0) || ev.modifierFlags().contains(NSEventModifierFlags::Control) {
+        return false;
+    }
+    let at = ev.locationInWindow();
+    let top = ev.window(MainThreadMarker::new().unwrap()).and_then(|w| w.contentView()).and_then(|c| unsafe { c.superview() });
+    let mut view = top.and_then(|t| t.hitTest(at));
+    while let Some(v) = view {
+        match v.downcast::<WKWebView>() {
+            Ok(web) => {
+                if !with_app(|app| app.motion()).unwrap_or(false) {
+                    return false;
+                }
+                glide::wheel(&web, dx, dy, at, ev.modifierFlags());
+                return true;
+            }
+            Err(v) => view = unsafe { v.superview() },
+        }
+    }
+    false
+}
+
+/// How far a mouse wheel moved, along whichever axis it moved most. A slow
+/// notch on a plain wheel reports as little as 0.1 lines but is still a whole
+/// step; smooth wheels report points, where that little is just jitter.
+fn wheel_step(dx: f64, dy: f64, precise: bool) -> f64 {
+    let d = if dx.abs() > dy.abs() { dx } else { dy };
+    if precise || d == 0.0 { d } else { d.signum() * d.abs().max(1.0) }
+}
+
 /// Lay out one tab pill and its parts.
 fn place_pill(v: &TabView, x: f64, y: f64, w: f64, h: f64, hint: &str) {
     v.pill.setHidden(false);
@@ -776,6 +814,12 @@ fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, bounds: Opt
 
     let content = NSView::new(mtm);
     set_bg(&content, &rgb(BG, 1.0));
+    set_radius(&content, PAGE_RADIUS);
+    // Clips the page to the corners; the hairline draws on top of it.
+    if let Some(layer) = content.layer() {
+        layer.setMasksToBounds(true);
+    }
+    set_border(&content, &white(0.08), 1.0);
     root.addSubview(&content);
     let progress = NSView::new(mtm);
     set_bg(&progress, &rgb(ACCENT, 1.0));
@@ -1053,9 +1097,21 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     let swipe = RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
         let ev = unsafe { event.as_ref() };
         if !ev.modifierFlags().contains(NSEventModifierFlags::Command) {
-            return event.as_ptr();
+            return if glide_wheel(ev) { std::ptr::null_mut() } else { event.as_ptr() };
         }
         let (dx, dy) = (ev.scrollingDeltaX(), ev.scrollingDeltaY());
+        // A mouse wheel has no gesture phases, and usually only turns up and
+        // down: ⌘ + wheel steps through the spaces. Windows with nowhere to
+        // go keep their event.
+        if ev.phase().is_empty() && ev.momentumPhase().is_empty() {
+            let window = ev.windowNumber();
+            if !with_app(|app| app.has_spaces(window)).unwrap_or(false) {
+                return event.as_ptr();
+            }
+            let dx = wheel_step(dx, dy, ev.hasPreciseScrollingDeltas());
+            dispatch_to(Some(window), Event::Scroll { dx, began: false, gesture: false, momentum: false });
+            return std::ptr::null_mut();
+        }
         let began = ev.phase().contains(NSEventPhase::Began);
         if !began && dx.abs() < dy.abs() {
             return event.as_ptr();
@@ -1448,9 +1504,12 @@ impl App {
         self.refresh();
     }
 
-    /// Close a tab. One kept in a folder goes to sleep instead and stays.
+    /// Close a tab. One kept in a folder goes to sleep first and stays;
+    /// closing it again while it sleeps (or when it has no page to come back
+    /// to) takes it out for good.
     fn close_tab(&mut self, i: usize) {
-        if self.w.tabs.get(i).map(|t| t.folder.is_some()).unwrap_or(false) {
+        let sleeps = |t: &Tab| t.folder.is_some() && t.pending.is_none() && !t.url.is_empty() && t.internal.is_none();
+        if self.w.tabs.get(i).map(sleeps).unwrap_or(false) {
             self.sleep_tab(i);
         } else {
             self.remove_tab(i);
@@ -3826,7 +3885,11 @@ impl App {
         self.w.tabbar.setFrame(rect(0.0, top, w, TAB_H));
         let content_y = top + tab_h;
         let content_h = h - content_y - STATUS_H;
-        self.w.content.setFrame(rect(side_w, content_y, w - side_w, content_h));
+        // The page sits inside the window as a card. The bars and a docked
+        // sidebar bring some of the margin with them; the status bar all of it.
+        let page_x = if docked { side_w } else { PAGE_GAP };
+        let page_top = if content_y > 0.0 { PAGE_GAP / 2.0 } else { PAGE_GAP };
+        self.w.content.setFrame(rect(page_x, content_y + page_top, w - page_x - PAGE_GAP, content_h - page_top));
         // The sidebar slides in from the left edge and back out. Sliding
         // out, it stays on screen until the motion ends, then a follow-up
         // layout hides it.
@@ -3842,7 +3905,8 @@ impl App {
         self.w.side_shown = shown;
         self.w.sidebar.setHidden(!shown && !sliding_out);
         self.w.sidebar.setFrame(rect(side_x, content_y, panel_w, content_h));
-        self.w.side_rule.setHidden(!shown && !sliding_out);
+        // Docked, the page's own edge is line enough.
+        self.w.side_rule.setHidden(docked || (!shown && !sliding_out));
         self.w.side_rule.setFrame(rect(side_x + panel_w - 1.0, content_y, 1.0, content_h));
         self.w.side_peek.setHidden(!floating && !(sliding_out && !self.w.side_peek.isHidden()));
         self.w.side_peek.setFrame(rect(side_x, content_y, panel_w, content_h));
@@ -4143,13 +4207,12 @@ impl App {
         }
         set_text(&self.w.info, &parts.join("  ·  "));
 
-        // Progress hairline under the tab bar.
-        let w = self.w.root.bounds().size.width;
+        // Progress hairline along the top of the page, between its corners.
         let show = tab.loading && tab.progress < 1.0;
         self.w.progress.setHidden(!show);
         if show {
             let f = self.w.content.frame();
-            self.w.progress.setFrame(rect(0.0, f.origin.y, (w * tab.progress.max(0.08)).round(), 2.0));
+            self.w.progress.setFrame(rect(f.origin.x + PAGE_RADIUS, f.origin.y, ((f.size.width - 2.0 * PAGE_RADIUS) * tab.progress.max(0.08)).round(), 2.0));
         }
     }
 
@@ -4719,6 +4782,11 @@ impl App {
         }
     }
 
+    /// Whether this is a browser window with more than one space.
+    fn has_spaces(&self, window: isize) -> bool {
+        std::iter::once(&self.w).chain(&self.others).any(|w| w.window.windowNumber() == window && w.spaces.len() > 1)
+    }
+
     /// One switch per swipe: accumulate until it is clearly horizontal.
     fn space_scroll(&mut self, dx: f64, began: bool, gesture: bool, momentum: bool) {
         if momentum || self.w.spaces.len() < 2 {
@@ -4743,7 +4811,8 @@ impl App {
             self.w.swipe = dx;
         }
         let n = self.w.spaces.len();
-        // Fingers moving left (negative) bring in the next space.
+        // Fingers moving left, or a wheel scrolling down (both negative),
+        // bring in the next space.
         let next = if self.w.swipe < 0.0 { (self.w.space + 1).min(n - 1) } else { self.w.space.saturating_sub(1) };
         self.switch_space(next);
     }
@@ -4899,7 +4968,17 @@ impl App {
                         self.space_scroll(dx / 2.0, true, true, false);
                         self.space_scroll(dx / 2.0, false, true, false);
                     }
+                    "wheel" => self.space_scroll(wheel_step(0.0, a1.parse().unwrap_or(0.0), false), false, false, false),
                     _ => {}
+                }
+                ok
+            }
+            "wheel" => {
+                // Turn a plain mouse wheel by this many lines over the page.
+                if let Some(tab) = self.w.tabs.get(self.w.active) {
+                    let b = tab.web.bounds();
+                    let at = tab.web.convertPoint_toView(NSPoint::new(b.size.width / 2.0, b.size.height / 2.0), None);
+                    glide::wheel(&tab.web, 0.0, rest.parse().unwrap_or(0.0), at, NSEventModifierFlags::empty());
                 }
                 ok
             }

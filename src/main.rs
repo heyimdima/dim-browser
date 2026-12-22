@@ -8,6 +8,7 @@ mod commands;
 mod control;
 mod ext;
 mod fuzzy;
+mod glide;
 mod handler;
 mod menu;
 mod omnibox;

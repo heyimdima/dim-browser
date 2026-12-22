@@ -5,7 +5,7 @@ with AppKit; pages are rendered by WebKit, the engine built into macOS.
 
 - **Command palette** (`⌘K`) for tabs, commands, history and addresses.
 - **Spaces** in the top bar, each with its own tabs.
-- **Folders** that keep tabs like bookmarks: closing a kept tab puts it to sleep at its saved address.
+- **Folders** that keep tabs like bookmarks: closing a kept tab puts it to sleep at its saved address; closing it again removes it.
 - **Tabs on top or in a sidebar** that docks, resizes, hides, and floats back at the left edge.
 - **Ad and tracker blocking** from EasyList and EasyPrivacy, compiled into WebKit's own blocker.
 - **Web extensions**, including ones installed for Safari, with a consent prompt.
@@ -13,7 +13,7 @@ with AppKit; pages are rendered by WebKit, the engine built into macOS.
 - **Start page** with a search box and your most-visited sites, and a short first-run tour you can skip (reopen it from the palette: "Welcome Tour").
 - **History page** (`⌘Y`) with search and per-entry removal; site data can be cleared for one site or all.
 - **Site permissions**: camera, microphone and location are asked per site and listed in Settings.
-- **Subtle motion** when switching spaces, moving tabs and opening the sidebar, with a light trackpad tap for spaces and tabs (one short duration throughout; off in Settings, and off when the system's Reduce Motion is on).
+- **Subtle motion** when switching spaces, moving tabs, opening the sidebar and scrolling pages with a mouse wheel, with a light trackpad tap for spaces and tabs (one short duration throughout; off in Settings, and off when the system's Reduce Motion is on).
 - **Terminal-style status line**: address, load time, blocked count, download progress.
 - **Downloads panel** from the button at the bottom right: speed, pause and resume, show in Finder.
 
@@ -44,8 +44,8 @@ open target/Dim.app
 | `⌘,` | settings |
 
 Spaces are listed by name in the top bar: click one to switch, `+` to add
-one, swipe horizontally on the bar (or hold `⌘` and swipe anywhere in the
-window), and right-click a space to rename, recolor or delete it.
+one, swipe horizontally on the bar (or hold `⌘` and swipe, or turn a
+mouse wheel, anywhere in the window), and right-click a space to rename, recolor or delete it.
 
 Move a tab to another space or window by dragging it onto a space in the top
 bar or onto another window, or from Move To in its right-click menu.

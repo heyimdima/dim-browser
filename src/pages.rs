@@ -164,8 +164,8 @@ button.plain{align-self:flex-start;color:#e3e7ed;background:#16181d}
     <li><kbd>⌘K</kbd><span>Do anything: open pages, switch tabs, run commands.</span></li>
     <li><kbd>⌘L</kbd><span>Go to an address or search.</span></li>
     <li><kbd>⌘T</kbd><span>Open a new tab.</span></li>
-    <li><kbd>⌃⌘]</kbd><span>Next space. Spaces sit in the top bar and keep sets of tabs apart; hold ⌘ and swipe with two fingers to move between them.</span></li>
-    <li><kbd>Folders</kbd><span>Drag a tab into a folder to keep it. It stays there, asleep, until you open it again.</span></li>
+    <li><kbd>⌃⌘]</kbd><span>Next space. Spaces sit in the top bar and keep sets of tabs apart; hold ⌘ and swipe with two fingers, or scroll a mouse wheel, to move between them.</span></li>
+    <li><kbd>Folders</kbd><span>Drag a tab into a folder to keep it. Closing it puts it to sleep there; closing it again removes it.</span></li>
   </ul>
 </section>
 <section>
