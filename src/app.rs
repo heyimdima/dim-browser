@@ -99,6 +99,9 @@ struct FolderDef {
     open: bool,
 }
 
+/// The field naming folder `id` has this tag plus `id`.
+pub const NAMING: isize = 1 << 40;
+
 struct FolderView {
     row: Retained<DimView>,
     icon: Retained<NSImageView>,
@@ -442,6 +445,8 @@ pub enum Event {
     /// "Proceed anyway" was clicked on a certificate error page.
     CertProceed(usize),
     MakeDefault,
+    /// Dim came to the front.
+    Active,
     Click(Role, u32),
     Middle(Role, u32),
     Hover(Role, u32, bool),
@@ -453,6 +458,10 @@ pub enum Event {
     Closed(usize),
     Layout,
     PaletteText,
+    /// A folder's name is being typed in its row, or that is over (its id,
+    /// and whether to keep what was typed).
+    NameText,
+    NameDone(u32, bool),
     PaletteKey(Key),
     Cmd(Command),
     Open { url: String, background: bool },
@@ -499,6 +508,8 @@ struct Tab {
     /// Showing one of Dim's own pages ("history"), whose `dim://` links
     /// are honoured.
     internal: Option<&'static str>,
+    /// Its page is see-through.
+    clear: bool,
     zoom: f64,
     /// Requests the blocker stopped on the current page.
     blocked: u32,
@@ -554,6 +565,8 @@ pub struct Win {
     /// This window as extensions see it.
     ext_win: Retained<ExtWindow>,
     window: Retained<NSWindow>,
+    /// The page area shows the window behind it (the tour's page is up).
+    clear: bool,
     root: Retained<DimView>,
     title: Retained<NSTextField>,
     tabbar: Retained<DimView>,
@@ -571,6 +584,8 @@ pub struct Win {
     peek_line: Retained<objc2_quartz_core::CAShapeLayer>,
     folders: Vec<FolderDef>,
     folder_views: Vec<FolderView>,
+    /// The folder being named in place, and the field over its name.
+    naming: Option<(u32, Retained<NSTextField>)>,
     folder_add: Retained<DimView>,
     folder_add_icon: Retained<NSImageView>,
     folder_add_text: Retained<NSTextField>,
@@ -1077,12 +1092,14 @@ fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, bounds: Opt
         title_h,
         folders: Vec::new(),
         folder_views: Vec::new(),
+        naming: None,
         rows: Vec::new(),
         drag_origin: None,
         dragging: false,
         drag_ghost: None,
         drag_grab: (0.0, 0.0),
         ink,
+        clear: false,
         spaces: Vec::new(),
         space: 0,
         space_last: HashMap::new(),
@@ -1245,6 +1262,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     // our view; watch for a double-click there ourselves.
     let monitor = RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
         let ev = unsafe { event.as_ref() };
+        crate::handler::press(ev);
         if ev.clickCount() == 2 {
             let hit = ev.window(MainThreadMarker::new().unwrap()).and_then(|w| w.contentView()).and_then(|c| unsafe { c.superview() }).and_then(|top| top.hitTest(ev.locationInWindow()));
             if hit.as_ref().and_then(|v| v.downcast_ref::<DimView>()).map(|d| d.role() == Role::SpaceBar).unwrap_or(false) {
@@ -1656,6 +1674,7 @@ impl App {
             failed: None,
             cert_host: None,
             internal: None,
+            clear: false,
             zoom: 1.0,
             blocked: 0,
             space: self.w.space,
@@ -1989,9 +2008,25 @@ impl App {
         ranked.into_iter().take(max).map(|(host, (_, url))| (host.trim_start_matches("www.").to_string(), url)).collect()
     }
 
-    /// The first-run tour, in tab `i`.
-    fn show_welcome(&mut self, i: usize) {
-        let html = pages::welcome(self.config.vertical_tabs, self.config.block_trackers);
+    /// The first-run tour, in tab `i`. `fresh` is the very first launch.
+    fn show_welcome(&mut self, i: usize, fresh: bool) {
+        let state = pages::Welcome {
+            fresh: fresh && self.w.spaces[self.w.space].ink.is_none(),
+            vertical: self.config.vertical_tabs,
+            open: self.config.sidebar_visible,
+            block: self.config.block_trackers,
+            engine: settings::ENGINES.iter().position(|e| e.1 == self.config.search_url).map_or(-1, |i| i as i32),
+            engines: settings::ENGINES.iter().map(|e| e.0).collect(),
+            inks: ink_ui::MOODS.iter().map(|(name, back, dyes)| {
+                let mut colors: Vec<String> = dyes[..3].iter().map(|d| format!("#{:06x}", crate::ink::DYES[*d])).collect();
+                colors.push(format!("#{back:06x}"));
+                (*name, colors)
+            }).collect(),
+            ink: if self.w.spaces[self.w.space].ink.is_some() { -2 } else if fresh { 0 } else { -1 },
+            tone: self.tone_name(),
+            is_default: settings::is_default_browser(),
+        };
+        let html = pages::welcome(&state);
         let Some(tab) = self.w.tabs.get_mut(i) else { return };
         tab.internal = Some("welcome");
         tab.pending = None;
@@ -2000,6 +2035,44 @@ impl App {
         tab.title = "Welcome to Dim".to_string();
         unsafe { tab.web.loadHTMLString_baseURL(&ns(&html), None) };
         self.refresh();
+    }
+
+    /// The tour's page is clear, for the ink behind it; every other page
+    /// has Dim's dark background.
+    fn sync_clear(&mut self) {
+        let Some(tab) = self.w.tabs.get_mut(self.w.active) else { return };
+        let clear = tab.internal == Some("welcome");
+        if tab.clear != clear {
+            tab.clear = clear;
+            let solid = NSNumber::new_bool(!clear);
+            let _: () = unsafe { msg_send![&*tab.web, setValue: &*solid, forKey: ns_string!("drawsBackground")] };
+        }
+        if self.w.clear != clear {
+            self.w.clear = clear;
+            self.ink_layout();
+            set_bg(&self.w.content, &rgb(BG, if clear { 0.0 } else { 1.0 }));
+            set_border(&self.w.content, &white(if clear { 0.0 } else { 0.08 }), 1.0);
+        }
+    }
+
+    /// Tell a tour on screen whether the ink behind it is dark or bright.
+    fn tell_tour(&self) {
+        self.tour_js(&format!("tone('{}')", self.tone_name()));
+    }
+
+    fn tour_js(&self, js: &str) {
+        if let Some(tab) = self.w.tabs.get(self.w.active).filter(|t| t.internal == Some("welcome")) {
+            unsafe { tab.web.evaluateJavaScript_completionHandler(&ns(js), None) };
+        }
+    }
+
+    /// The default browser may have changed: macOS asks first, so this looks
+    /// again once Dim is back in front.
+    fn sync_default(&self) {
+        self.tour_js(&format!("isDefault({})", settings::is_default_browser()));
+        if let Some(ui) = &self.settings {
+            ui.sync_default();
+        }
     }
 
     /// A `dim://` link from the start page or the tour.
@@ -2016,14 +2089,47 @@ impl App {
                 self.config.sidebar_visible = true;
                 self.config_changed();
             }
+            (Some("welcome"), "dim://welcome-set?sidebar=open") | (Some("welcome"), "dim://welcome-set?sidebar=hidden") => {
+                self.config.sidebar_visible = link.ends_with("open");
+                self.config_changed();
+            }
             (Some("welcome"), "dim://welcome-set?block=on") | (Some("welcome"), "dim://welcome-set?block=off") => {
                 self.config.block_trackers = link.ends_with("on");
                 self.apply_rules();
                 self.config_changed();
             }
             (Some("welcome"), "dim://welcome-default") => self.handle(Event::MakeDefault),
-            (Some("welcome"), "dim://welcome-done") => {
+            (Some("welcome"), "dim://welcome-hello") => {
+                if self.w.active == i && self.w.spaces[self.w.space].ink.is_none() && self.ink.is_none() {
+                    self.tour_ink(0);
+                }
+            }
+            (Some("welcome"), l) if l.starts_with("dim://welcome-ink?") && self.w.active == i => {
+                match l["dim://welcome-ink?".len()..].parse::<usize>() {
+                    Ok(mood) => self.tour_ink(mood),
+                    Err(_) => self.remove_ink(self.w.space),
+                }
+            }
+            (Some("welcome"), l) if l.starts_with("dim://welcome-drop?") && self.w.active == i => {
+                let at: Vec<f64> = l["dim://welcome-drop?".len()..].split(',').filter_map(|n| n.parse().ok()).collect();
+                if let [x, y] = at[..] {
+                    let page = self.w.content.frame().origin;
+                    self.tour_drop(page.x + x, page.y + y);
+                }
+            }
+            (Some("welcome"), l) if l.starts_with("dim://welcome-set?search=") => {
+                let engine = l["dim://welcome-set?search=".len()..].parse::<usize>().ok().and_then(|k| settings::ENGINES.get(k));
+                if let Some(engine) = engine {
+                    self.config.search_url = engine.1.to_string();
+                    omnibox::set_search_url(engine.1);
+                    self.config_changed();
+                }
+            }
+            (Some("welcome"), "dim://welcome-done") | (Some("welcome"), "dim://welcome-done?plain") => {
                 if self.w.active == i {
+                    if link.ends_with("plain") {
+                        self.remove_ink(self.w.space);
+                    }
                     self.w.tabs[i].title = "New Tab".to_string();
                     self.show_start_page();
                     self.refresh();
@@ -2098,7 +2204,9 @@ impl App {
         }
     }
 
-    /// A light tap on the trackpad (felt only while a finger is on it).
+    /// A light tap on the trackpad (felt only while a finger is on it), for
+    /// swipes and drags. Not for clicks: the trackpad clicks by itself then,
+    /// and the two clash.
     fn tap(&self, pattern: NSHapticFeedbackPattern) {
         if self.motion() {
             NSHapticFeedbackManager::defaultPerformer().performFeedbackPattern_performanceTime(pattern, NSHapticFeedbackPerformanceTime::Now);
@@ -2149,7 +2257,7 @@ impl App {
             }
             if fresh && !self.w.private {
                 let i = self.w.active;
-                self.show_welcome(i);
+                self.show_welcome(i, true);
             } else {
                 self.show_start_page();
             }
@@ -2445,6 +2553,7 @@ impl App {
                     }
                 }
             }
+            Event::Active => self.sync_default(),
             Event::MakeDefault => {
                 let app = NSBundle::mainBundle().bundleURL();
                 let ws = NSWorkspace::sharedWorkspace();
@@ -2578,6 +2687,22 @@ impl App {
             }
             Event::Layout => self.layout(),
             Event::PaletteText => self.palette_changed(),
+            Event::NameText => {
+                if let Some((id, field)) = &self.w.naming {
+                    if let Some(fi) = self.w.folders.iter().position(|f| f.id == *id) {
+                        // The hidden name keeps up: a chip on top is as wide as it.
+                        set_text(&self.w.folder_views[fi].name, &field.stringValue().to_string());
+                    }
+                    if !self.config.vertical_tabs {
+                        self.layout();
+                    }
+                }
+            }
+            Event::NameDone(id, keep) => {
+                if self.w.naming.as_ref().is_some_and(|n| n.0 == id) {
+                    self.finish_naming(keep);
+                }
+            }
             Event::PaletteKey(key) => self.palette_key(key),
             Event::Cmd(cmd) => self.run(cmd),
             Event::Open { url, background } => {
@@ -2671,9 +2796,7 @@ impl App {
             }
             Role::FolderAdd => {
                 let id = self.new_folder("");
-                if let Some(name) = (!self.test).then(|| self.prompt("New Folder", "New Folder")).flatten() {
-                    self.rename_folder(id, &name);
-                }
+                self.name_folder(id);
             }
             Role::ExtAction => {
                 if let Some((_, ctx)) = self.extensions.get(arg as usize) {
@@ -2734,7 +2857,7 @@ impl App {
                 self.w.peeking = true;
                 self.animated(|a| a.layout());
             }
-            Role::SidePeek if !inside && self.w.peeking && !self.w.resizing => {
+            Role::SidePeek if !inside && self.w.peeking && !self.w.resizing && self.w.naming.is_none() => {
                 self.w.peeking = false;
                 self.animated(|a| a.layout());
             }
@@ -3579,7 +3702,7 @@ impl App {
                     omnibox::set_search_url(&self.config.search_url);
                 } else {
                     // "Custom…" chosen but nothing typed yet: show the field.
-                    ui.custom.setHidden(false);
+                    ui.show_custom(true);
                     ui.window.makeFirstResponder(Some(&ui.custom));
                     return;
                 }
@@ -3594,6 +3717,7 @@ impl App {
                     updater.set_automatic(self.config.check_for_updates);
                 }
             }
+            t if (settings::PANE..settings::PANE + settings::PANES.len() as isize).contains(&t) => return ui.show_pane((t - settings::PANE) as usize),
             settings::DEFAULT_BROWSER => return self.handle(Event::MakeDefault),
             settings::CHECK_NOW => return self.run(Command::CheckForUpdates),
             settings::SHOW_HISTORY => return self.run(Command::ShowHistory),
@@ -4123,6 +4247,7 @@ impl App {
                 if let Some(ui) = &self.settings {
                     ui.sync(&self.config);
                     ui.sync_permissions();
+                    ui.sync_default();
                     ui.window.makeKeyAndOrderFront(None);
                 }
                 self.sync_settings_extensions();
@@ -4160,7 +4285,7 @@ impl App {
             Command::ShowWelcome => {
                 let i = self.insert_tab(None);
                 self.activate(i);
-                self.show_welcome(i);
+                self.show_welcome(i, false);
                 self.layout();
             }
             Command::ShowHistory => {
@@ -4488,6 +4613,9 @@ impl App {
             }
             parent.addSubview(&self.w.folder_rule);
             parent.addSubview(&self.w.folder_add);
+            if let Some((_, field)) = &self.w.naming {
+                parent.addSubview(field);
+            }
         }
         if let Some(tab) = self.w.tabs.get(self.w.active) {
             tab.web.setFrame(self.w.content.bounds());
@@ -4602,6 +4730,17 @@ impl App {
             }
         }
         self.w.plus.setFrame(rect(x, y, 28.0, PILL_H));
+        // A folder being named: the field lies over its name.
+        if let Some((id, field)) = &self.w.naming {
+            if let Some(fi) = self.w.folders.iter().position(|f| f.id == *id) {
+                let fv = &self.w.folder_views[fi];
+                let (row, name) = (fv.row.frame(), fv.name.frame());
+                fv.name.setHidden(true);
+                set_border(&fv.row, &rgb(ACCENT, 1.0), 1.5);
+                // (An editable field sets its text 2 points in, like a label.)
+                field.setFrame(rect(row.origin.x + name.origin.x, row.origin.y + name.origin.y, name.size.width + 4.0, name.size.height));
+            }
+        }
 
         // Status line.
         let by = ((STATUS_H - 22.0) / 2.0).floor();
@@ -4750,6 +4889,7 @@ impl App {
     }
 
     fn refresh(&mut self) {
+        self.sync_clear();
         self.paint_tabs();
         self.refresh_status();
     }
@@ -5055,6 +5195,61 @@ impl App {
         self.tap(NSHapticFeedbackPattern::Alignment);
     }
 
+    /// Name a folder where it stands: its name becomes a field, with all of
+    /// it selected. Return, or a click elsewhere, keeps what was typed.
+    fn name_folder(&mut self, id: u32) {
+        self.finish_naming(true);
+        let Some(f) = self.w.folders.iter().find(|f| f.id == id) else { return };
+        let field = NSTextField::new(self.mtm);
+        field.setBezeled(false);
+        field.setBordered(false);
+        field.setDrawsBackground(false);
+        field.setFocusRingType(NSFocusRingType::None);
+        field.setFont(Some(&font(12.0, false, true)));
+        field.setTextColor(Some(&self.tone(TEXT)));
+        field.setUsesSingleLineMode(true);
+        if let Some(cell) = field.cell() {
+            cell.setScrollable(true);
+        }
+        set_text(&field, &f.name);
+        field.setTag(NAMING + id as isize);
+        unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*self.handler))) };
+        let parent: &NSView = if self.config.vertical_tabs { &self.w.strip } else { &self.w.tabbar };
+        parent.addSubview(&field);
+        // A hidden sidebar comes out for it.
+        if self.config.vertical_tabs && !self.config.sidebar_visible {
+            self.w.peeking = true;
+        }
+        self.w.naming = Some((id, field.clone()));
+        self.layout();
+        field.scrollRectToVisible(field.bounds());
+        self.w.window.makeFirstResponder(Some(&field));
+        if let Some(editor) = field.currentEditor() {
+            unsafe { editor.selectAll(None) };
+        }
+    }
+
+    fn finish_naming(&mut self, keep: bool) {
+        let Some((id, field)) = self.w.naming.take() else { return };
+        let typed = field.stringValue().to_string();
+        // Back to the page, unless something else already has the keyboard.
+        let focused = field.currentEditor().is_some();
+        field.removeFromSuperview();
+        if let (true, Some(tab)) = (focused, self.w.tabs.get(self.w.active)) {
+            self.w.window.makeFirstResponder(Some(&tab.web));
+        }
+        let Some(fi) = self.w.folders.iter().position(|f| f.id == id) else { return };
+        if keep && !typed.trim().is_empty() {
+            self.w.folders[fi].name = typed.trim().to_string();
+        }
+        let fv = &self.w.folder_views[fi];
+        set_text(&fv.name, &self.w.folders[fi].name);
+        fv.name.setHidden(false);
+        set_border(&fv.row, &rgb(0, 0.0), 0.0);
+        self.layout();
+        self.save_session();
+    }
+
     fn rename_folder(&mut self, id: u32, name: &str) {
         if name.trim().is_empty() {
             return;
@@ -5090,7 +5285,7 @@ impl App {
             menu.addItem(&it);
         };
         let view: Retained<NSView> = if role == Role::Folder {
-            add("Rename Folder…", 30);
+            add("Rename Folder", 30);
             add("Delete Folder", 31);
             let Some(fi) = self.w.folders.iter().position(|f| f.id == id) else { return };
             Retained::into_super(self.w.folder_views[fi].row.clone())
@@ -5189,6 +5384,7 @@ impl App {
             return;
         }
         self.close_ink();
+        self.finish_naming(true);
         let forward = i > self.w.space;
         self.w.space = i;
         let last = self.w.space_last.get(&i).and_then(|id| self.index_of(*id)).filter(|&t| self.w.tabs[t].space == i);
@@ -5201,9 +5397,11 @@ impl App {
                 self.show_start_page();
             }
         }
-        // The dots animate to their new sizes; the incoming page and tabs
-        // slide in a short way from the side they came from, fading up.
-        self.animated(|a| a.layout());
+        // The spaces' colors fade over; the incoming page and tabs slide in a
+        // short way from the side they came from, fading up. The tabs are in
+        // place before that: a new one would grow out of the corner.
+        self.animated(|a| a.layout_spaces());
+        self.layout();
         if self.motion() {
             let shift = if forward { 28.0 } else { -28.0 };
             if let Some(tab) = self.w.tabs.get(self.w.active) {
@@ -5212,7 +5410,6 @@ impl App {
             let strip: &NSView = if self.config.vertical_tabs { &self.w.strip } else { &self.w.tabbar };
             Self::glide(strip, shift / 2.0, true);
         }
-        self.tap(NSHapticFeedbackPattern::LevelChange);
         self.save_session();
     }
 
@@ -5220,7 +5417,22 @@ impl App {
         let color = SPACE_COLORS[self.w.spaces.len() % SPACE_COLORS.len()].1;
         let name = if name.trim().is_empty() { format!("Space {}", self.w.spaces.len() + 1) } else { name.trim().to_string() };
         self.w.spaces.push(SpaceDef { name, color, ink: None });
+        let was: Vec<f64> = self.w.space_chips.iter().map(|c| c.chip.frame().origin.x).collect();
+        let add = self.w.space_add.frame().origin.x;
         self.rebuild_space_chips();
+        // The chips are new views: put them in place before anything is
+        // animated, or they would all fly in from the bar's left end.
+        self.layout_spaces();
+        if self.motion() {
+            // The others make room, and the new one fades in where it stays.
+            for (i, c) in self.w.space_chips.iter().enumerate() {
+                match was.get(i) {
+                    Some(x) => Self::glide(&c.chip, x - c.chip.frame().origin.x, false),
+                    None => Self::glide(&c.chip, 0.0, true),
+                }
+            }
+            Self::glide(&self.w.space_add, add - self.w.space_add.frame().origin.x, false);
+        }
         self.switch_space(self.w.spaces.len() - 1);
     }
 
@@ -5347,21 +5559,16 @@ impl App {
                     self.layout();
                     self.save_session();
                 }
+                self.name_folder(f);
             }
             // Folder menu.
             30 => {
-                let Some(current) = self.w.folders.iter().find(|f| f.id == id).map(|f| f.name.clone()) else { return };
-                if let Some(name) = self.prompt("Rename Folder", &current) {
-                    self.rename_folder(id, &name);
-                }
+                self.name_folder(id);
             }
             31 => self.delete_folder(id),
             23 => {
                 let f = self.new_folder("");
-                if let Some(name) = (!self.test).then(|| self.prompt("New Folder", "New Folder")).flatten() {
-                    self.rename_folder(f, &name);
-                    self.layout();
-                }
+                self.name_folder(f);
             }
             1 => self.delete_space(i),
             2 => self.new_space(""),
@@ -5415,7 +5622,11 @@ impl App {
         // Fingers moving left, or a wheel scrolling down (both negative),
         // bring in the next space.
         let next = if self.w.swipe < 0.0 { (self.w.space + 1).min(n - 1) } else { self.w.space.saturating_sub(1) };
+        let was = self.w.space;
         self.switch_space(next);
+        if gesture && self.w.space != was {
+            self.tap(NSHapticFeedbackPattern::LevelChange);
+        }
     }
 
     // ---- control socket -------------------------------------------------
@@ -5545,6 +5756,15 @@ impl App {
                     }
                     "toggle" => self.click(Role::Folder, id),
                     "rename" => self.rename_folder(id, a2),
+                    // Naming in place: folder name <id>, type <text>, end, cancel.
+                    "name" => self.name_folder(id),
+                    "type" => {
+                        if let Some((_, field)) = &self.w.naming {
+                            set_text(field, format!("{a1} {a2}").trim());
+                        }
+                        self.handle(Event::NameText);
+                    }
+                    "end" | "cancel" => self.finish_naming(what == "end"),
                     "delete" => self.delete_folder(id),
                     // folder put <tab index> <folder id | none>
                     "put" => {
@@ -5843,7 +6063,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"drop":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"ext_panel":{{"open":{},"rows":{}}},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"naming":{},"folders":{},"spaces":{{"active":{},"drop":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"ext_panel":{{"open":{},"rows":{}}},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.w.palette.open,
             json(&self.w.palette.count.stringValue().to_string()),
@@ -5861,6 +6081,7 @@ impl App {
             self.full.len(),
             self.full_building,
             self.w.drag_ghost.is_some(),
+            self.w.naming.as_ref().map_or("null".into(), |n| format!(r#"{{"id":{},"text":{},"focused":{}}}"#, n.0, json(&n.1.stringValue().to_string()), n.1.currentEditor().is_some())),
             serde_json::to_string(&self.w.folders).unwrap_or_else(|_| "[]".into()),
             self.w.space,
             self.w.drop_space.map(|d| d as i64).unwrap_or(-1),

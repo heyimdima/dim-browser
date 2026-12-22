@@ -1,7 +1,7 @@
 //! One Objective-C object that receives every callback (window, web views,
 //! palette input, menu, KVO) and turns it into an `Event`.
 
-use crate::app::{self, Download, Event, Key, dispatch, dispatch_to};
+use crate::app::{self, NAMING, Download, Event, Key, dispatch, dispatch_to};
 use objc2::runtime::ProtocolObject;
 use crate::menu;
 use block2::DynBlock;
@@ -73,6 +73,33 @@ fn window_of(n: &NSNotification) -> Option<isize> {
 
 fn ptr(web: &WKWebView) -> usize {
     web as *const WKWebView as usize
+}
+
+/// The window and folder of the field a notification is about, if that is
+/// one naming a folder.
+fn named(object: Option<Retained<AnyObject>>) -> Option<(Option<isize>, u32)> {
+    let field = object?.downcast::<NSTextField>().ok()?;
+    (field.tag() >= NAMING).then(|| (field.window().map(|w| w.windowNumber()), (field.tag() - NAMING) as u32))
+}
+
+/// A press outside the field naming a folder ends that. (Most of Dim's views
+/// never take the keyboard, so the field would not notice by itself.)
+pub fn press(ev: &NSEvent) {
+    let Some(window) = MainThreadMarker::new().and_then(|m| ev.window(m)) else { return };
+    let Some(editor) = window.firstResponder().and_then(|r| r.downcast::<NSTextView>().ok()) else { return };
+    let mut over: Option<Retained<NSView>> = Some(Retained::into_super(Retained::into_super(editor)));
+    while let Some(v) = over {
+        if let Some(field) = v.downcast_ref::<NSTextField>() {
+            let p = field.convertPoint_fromView(ev.locationInWindow(), None);
+            let b = field.bounds();
+            let inside = p.x >= 0.0 && p.y >= 0.0 && p.x <= b.size.width && p.y <= b.size.height;
+            if field.tag() >= NAMING && !inside {
+                dispatch_to(Some(window.windowNumber()), Event::NameDone((field.tag() - NAMING) as u32, true));
+            }
+            return;
+        }
+        over = unsafe { v.superview() };
+    }
 }
 
 define_class!(
@@ -149,6 +176,12 @@ define_class!(
     unsafe impl NSObjectProtocol for Handler {}
 
     unsafe impl NSApplicationDelegate for Handler {
+        // macOS has perhaps just asked about the default browser.
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn did_become_active(&self, _n: &NSNotification) {
+            dispatch(Event::Active);
+        }
+
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
         fn terminate_after_last_window(&self, _app: &NSApplication) -> bool {
             true
@@ -200,12 +233,30 @@ define_class!(
     unsafe impl NSControlTextEditingDelegate for Handler {
         #[unsafe(method(controlTextDidChange:))]
         fn text_changed(&self, n: &NSNotification) {
+            if named(n.object()).is_some() {
+                return dispatch_to(named(n.object()).and_then(|n| n.0), Event::NameText);
+            }
             let window = n.object().and_then(|o| o.downcast::<NSView>().ok()).and_then(|v| v.window()).map(|w| w.windowNumber());
             dispatch_to(window, Event::PaletteText);
         }
 
+        // The keyboard went elsewhere: keep the name as typed.
+        #[unsafe(method(controlTextDidEndEditing:))]
+        fn text_ended(&self, n: &NSNotification) {
+            if let Some((window, id)) = named(n.object()) {
+                dispatch_to(window, Event::NameDone(id, true));
+            }
+        }
+
         #[unsafe(method(control:textView:doCommandBySelector:))]
         fn do_command(&self, control: &NSControl, _view: &NSTextView, selector: Sel) -> bool {
+            if control.tag() >= NAMING {
+                let (enter, escape) = (selector == sel!(insertNewline:), selector == sel!(cancelOperation:));
+                if enter || escape {
+                    dispatch_to(control.window().map(|w| w.windowNumber()), Event::NameDone((control.tag() - NAMING) as u32, enter));
+                }
+                return (enter || escape).into();
+            }
             let shift = NSApplication::sharedApplication(self.mtm())
                 .currentEvent()
                 .map(|e| e.modifierFlags().contains(NSEventModifierFlags::Shift))

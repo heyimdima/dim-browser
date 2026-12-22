@@ -1,6 +1,7 @@
 //! Pages Dim draws itself and shows in a tab.
 
 use crate::store::Visit;
+use objc2_foundation::{NSData, NSDataBase64EncodingOptions};
 
 /// The history page: every visit, newest first, grouped by day, with a
 /// search box. Rows link to the page; × and "Clear all" are `dim://` links
@@ -105,105 +106,36 @@ document.getElementById("q").addEventListener("keydown", e => {
 });
 </script>"##;
 
-/// The first-run tour: four short steps, each skippable. Choices are sent
-/// as `dim://welcome-…` links, which the app applies straight away.
-pub fn welcome(vertical: bool, block: bool) -> String {
-    WELCOME.replace("__VERTICAL__", if vertical { "true" } else { "false" }).replace("__BLOCK__", if block { "true" } else { "false" })
+/// What the tour starts from.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Welcome {
+    /// The very first launch: greet with ink.
+    pub fresh: bool,
+    pub vertical: bool,
+    /// Whether the sidebar stays open rather than hiding.
+    pub open: bool,
+    pub block: bool,
+    /// Which search engine is chosen, or -1 for one of the user's own.
+    pub engine: i32,
+    pub engines: Vec<&'static str>,
+    /// The inks on offer: name and colors.
+    pub inks: Vec<(&'static str, Vec<String>)>,
+    /// The chosen one: -1 for none, -2 for one of the user's own.
+    pub ink: i32,
+    pub tone: &'static str,
+    pub is_default: bool,
 }
 
-const WELCOME: &str = r##"<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="dark"><title>Welcome to Dim</title>
-<style>
-html,body{height:100%;margin:0;background:#0d0f12;color:#8f98a8;font:14px/1.5 -apple-system,sans-serif}
-body{display:flex;align-items:center;justify-content:center}
-main{width:min(520px,86vw);min-height:380px;display:flex;flex-direction:column}
-section{display:none;flex:1;flex-direction:column;gap:14px}
-section.on{display:flex}
-h1{font:600 28px -apple-system;color:#e3e7ed;letter-spacing:-.5px;margin:0}
-p{margin:0}
-kbd{font:12px ui-monospace,Menlo;color:#e3e7ed;background:#16181d;border:1px solid #262b35;border-radius:5px;padding:2px 6px}
-.cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:6px}
-.card{background:#16181d;border:1px solid #262b35;border-radius:12px;padding:14px;cursor:pointer;color:#e3e7ed;font:inherit;text-align:left}
-.card:hover{border-color:#3a4150}
-.card.sel{border-color:#74a7ff;box-shadow:0 0 0 1px #74a7ff}
-.card small{display:block;color:#8f98a8;margin-top:2px}
-.pic{height:74px;border-radius:7px;background:#0d0f12;border:1px solid #262b35;margin-bottom:12px;position:relative;overflow:hidden}
-.pic.top::before{content:"";position:absolute;left:0;right:0;top:0;height:16px;background:#262b35}
-.pic.side::before{content:"";position:absolute;left:0;top:0;bottom:0;width:34%;background:#262b35}
-ul{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:10px}
-li{display:flex;gap:12px;align-items:baseline}
-li kbd{flex:none;min-width:74px;text-align:center;box-sizing:border-box}
-label.row{display:flex;gap:12px;align-items:flex-start;background:#16181d;border:1px solid #262b35;border-radius:12px;padding:14px;cursor:pointer;color:#e3e7ed}
-label.row small{display:block;color:#8f98a8}
-input[type=checkbox]{accent-color:#74a7ff;margin-top:4px}
-footer{display:flex;align-items:center;gap:10px;margin-top:26px}
-.dots{display:flex;gap:6px;flex:1}
-.dots i{width:6px;height:6px;border-radius:3px;background:#262b35}
-.dots i.on{background:#74a7ff}
-button{font:inherit;border-radius:8px;padding:7px 14px;border:1px solid #262b35;background:transparent;color:#8f98a8;cursor:pointer}
-button:hover{color:#e3e7ed}
-button.go{background:#74a7ff;border-color:#74a7ff;color:#0d0f12;font-weight:600}
-button.go:hover{background:#8fb8ff;color:#0d0f12}
-button.plain{align-self:flex-start;color:#e3e7ed;background:#16181d}
-</style>
-<main>
-<section>
-  <h1>Welcome to Dim</h1>
-  <p>A fast, quiet browser. Four short steps set it up the way you like, or skip and start browsing: everything here is also in Settings.</p>
-</section>
-<section>
-  <h1>Where should tabs live?</h1>
-  <p>You can change this any time in Settings.</p>
-  <div class="cards">
-    <button class="card" id="top"><div class="pic top"></div>Along the top<small>A classic tab bar</small></button>
-    <button class="card" id="side"><div class="pic side"></div>In a sidebar<small>Hide it; it slides back from the left edge</small></button>
-  </div>
-</section>
-<section>
-  <h1>Getting around</h1>
-  <ul>
-    <li><kbd>⌘K</kbd><span>Do anything: open pages, switch tabs, run commands.</span></li>
-    <li><kbd>⌘L</kbd><span>Go to an address or search.</span></li>
-    <li><kbd>⌘T</kbd><span>Open a new tab.</span></li>
-    <li><kbd>⌃⌘]</kbd><span>Next space. Spaces sit in the top bar and keep sets of tabs apart; hold ⌘ and swipe with two fingers, or scroll a mouse wheel, to move between them.</span></li>
-    <li><kbd>Folders</kbd><span>Drag a tab into a folder to keep it. Closing it puts it to sleep there; closing it again removes it.</span></li>
-  </ul>
-</section>
-<section>
-  <h1>Privacy</h1>
-  <label class="row"><input type="checkbox" id="block"><span>Block ads and trackers<small>Built in, using the EasyList and EasyPrivacy lists.</small></span></label>
-  <button class="plain" id="default">Make Dim the default browser…</button>
-</section>
-<footer>
-  <div class="dots"><i></i><i></i><i></i><i></i></div>
-  <button id="skip">Skip</button>
-  <button id="back">Back</button>
-  <button class="go" id="next">Get started</button>
-</footer>
-</main>
-<script>
-let step = 0, vertical = __VERTICAL__;
-const steps = [...document.querySelectorAll("section")], dots = [...document.querySelectorAll(".dots i")];
-const $ = id => document.getElementById(id);
-const send = link => { location.href = "dim://welcome-" + link; };
-function show() {
-  steps.forEach((s, i) => s.classList.toggle("on", i === step));
-  dots.forEach((d, i) => d.classList.toggle("on", i === step));
-  $("back").style.display = step ? "" : "none";
-  $("skip").style.display = step === steps.length - 1 ? "none" : "";
-  $("next").textContent = step === 0 ? "Get started" : step === steps.length - 1 ? "Start browsing" : "Next";
-  $("top").classList.toggle("sel", !vertical);
-  $("side").classList.toggle("sel", vertical);
+/// The first-run tour. The page is clear, so the window's own ink shows
+/// through it. Choices are sent as `dim://welcome-…` links, which the app
+/// applies straight away.
+pub fn welcome(state: &Welcome) -> String {
+    let font = NSData::with_bytes(include_bytes!("../resources/fonts/hedvig-serif.woff2"));
+    let font = font.base64EncodedStringWithOptions(NSDataBase64EncodingOptions(0)).to_string();
+    let json = serde_json::to_string(state).unwrap_or_default().replace("</", "<\\/");
+    include_str!("welcome.html").replacen("__FONT__", &font, 1).replacen("__STATE__", &json, 1)
 }
-$("block").checked = __BLOCK__;
-$("top").onclick = () => { vertical = false; send("set?tabs=top"); show(); };
-$("side").onclick = () => { vertical = true; send("set?tabs=sidebar"); show(); };
-$("block").onchange = e => send("set?block=" + (e.target.checked ? "on" : "off"));
-$("default").onclick = () => send("default");
-$("skip").onclick = () => send("done");
-$("back").onclick = () => { step = Math.max(0, step - 1); show(); };
-$("next").onclick = () => { if (step === steps.length - 1) send("done"); else { step++; show(); } };
-show();
-</script>"##;
 
 /// A page's source, shown as text.
 pub fn source(url: &str, html: &str) -> String {

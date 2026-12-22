@@ -1,0 +1,168 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Welcome to Dim</title>
+<style>
+@font-face{font-family:Hedvig;src:url(data:font/woff2;base64,__FONT__) format("woff2")}
+/* On ink the page is clear and the window's own ink shows. The app says
+   whether that ink is dark (night) or bright (day), or absent (plain). */
+:root{color-scheme:dark;--text:#fff;--soft:#ffffffe0;--panel:#0b0d1a66;--line:#ffffff2e;--pick:#fff;--on:#16182c}
+:root.day{color-scheme:light;--text:#17182b;--soft:#17182be6;--panel:#ffffff8c;--line:#17182b2e;--pick:#17182b;--on:#fff}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden;background:transparent}
+/* Calms the ink behind the text; the app does the same in its bars. */
+html.night{background:#0003}html.day{background:#fff3}
+.plain{background:#0d0f12}
+.plain{--soft:#b4bcc9;--panel:#16181d;--line:#2b303b}
+body{color:var(--text);font:15px/1.5 -apple-system,system-ui,sans-serif;-webkit-user-select:none;cursor:default;display:flex;flex-direction:column;padding:0 clamp(28px,8vw,112px)}
+main{margin:0 -14px;padding:0 14px;flex:1;min-height:0;display:flex;overflow-y:auto;scrollbar-width:none}
+section{display:none;margin:auto 0;width:100%;max-width:760px;padding:24px 0}
+section.on{display:block;animation:in .35s cubic-bezier(.2,.7,.2,1)}
+@keyframes in{from{opacity:0;transform:translateY(8px)}}
+h1{font:400 clamp(34px,5vw,56px)/1.05 Hedvig,ui-serif,Georgia,serif;letter-spacing:-.02em;margin:0;outline:none}
+section:first-child{max-width:none}
+section:first-child h1{font-size:clamp(52px,10vw,128px);letter-spacing:-.035em;margin-left:-.04em}
+p{margin:14px 0 0;max-width:54ch;color:var(--soft);font-size:16px}
+section:first-child p{font-size:19px;margin-top:20px}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+h1:focus-visible{outline:none}
+.inks{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:12px;margin-top:30px;max-width:680px}
+.inks button{padding:0;font-size:13.5px;color:var(--soft)}
+.inks i{display:block;aspect-ratio:1;border-radius:50%;margin-bottom:9px;box-shadow:inset 0 0 0 1px #ffffff40,0 6px 18px #0004;transition:transform .2s}
+.inks button:hover i{transform:scale(1.05)}
+.inks [aria-pressed=true]{color:var(--text);font-weight:600}
+.inks [aria-pressed=true] i{box-shadow:0 0 0 3px var(--back,transparent),0 0 0 5px var(--text),0 6px 18px #0004}
+.inks button:focus-visible{outline-offset:6px;border-radius:12px}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:28px;max-width:620px}
+.card{display:flex;flex-direction:column;padding:12px 12px 14px;border-radius:18px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line);text-align:left;font-weight:600}
+.card small{display:block;font-size:13.5px;font-weight:400;color:var(--soft)}
+.card svg{display:block;width:100%;height:auto;margin-bottom:12px;border-radius:9px}
+.card[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--text)}
+.rows{margin-top:26px;max-width:620px;border-radius:18px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line)}
+.cards+.rows{margin-top:16px;transition:opacity .2s}.rows.off{opacity:.45}
+.rows>div{display:flex;align-items:center;gap:20px;padding:14px 18px;min-height:64px}
+.rows>div+div{border-top:1px solid var(--line)}
+.rows span{flex:1}.rows b{display:block;font-weight:600}.rows small{display:block;font-size:13.5px;color:var(--soft)}
+.rows .stack{flex-wrap:wrap;gap:6px 16px}.stack span{flex:1 0 auto}
+.engines{display:flex;gap:2px;margin-right:-4px}
+.engines button{white-space:nowrap;padding:5px 10px;border-radius:9px}
+.engines button:hover{background:var(--line)}
+.engines [aria-pressed=true]{background:var(--pick)!important;color:var(--on);font-weight:600}
+.switch{flex:none;width:44px;height:26px;border-radius:13px;background:var(--line);position:relative;transition:background .15s}
+.switch::after{content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform .15s}
+.switch[aria-checked=true]{background:var(--pick)}
+.switch[aria-checked=true]::after{transform:translateX(18px);background:var(--on)}
+.quiet{padding:7px 14px;border-radius:10px;box-shadow:inset 0 0 0 1px var(--line);font-weight:600}
+.quiet:hover{background:var(--line)}
+.quiet:disabled{box-shadow:none;background:none;color:var(--soft);cursor:default;padding-right:0}
+.rows kbd{flex:none;min-width:82px;text-align:center;font:600 14px -apple-system,system-ui;padding:5px 10px;border-radius:9px;background:var(--pick);color:var(--on)}
+footer{flex:none;display:flex;align-items:center;gap:10px;padding:0 0 34px}
+.dots{display:flex;gap:7px;flex:1}
+.dots i{width:7px;height:7px;border-radius:4px;background:var(--text);opacity:.32;transition:width .25s,opacity .25s}
+.dots i.on{width:22px;opacity:1}
+footer button{padding:10px 18px;border-radius:12px;font-weight:600}
+#skip,#back{color:var(--soft)}#skip:hover,#back:hover{color:var(--text)}
+#next{background:var(--pick);color:var(--on)}#next:hover{opacity:.9}
+@media(max-width:700px){.inks{grid-template-columns:repeat(4,minmax(0,1fr));max-width:380px}.engines{margin-left:-10px}}
+@media(max-width:560px){.engines{margin-left:-7px}.engines button{font-size:14px;padding:5px 7px}}
+@media(max-height:600px){section:first-child h1{font-size:72px}.cards{max-width:400px}.cards+.rows{margin-top:12px}p{margin-top:8px}.inks,.cards,.rows{margin-top:18px}.rows>div{padding:9px 16px;min-height:52px}footer{padding-bottom:20px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<main>
+<section>
+  <h1 tabindex="-1">Welcome to Dim</h1>
+  <p>A small, fast browser for the Mac. Take a minute to make it yours.</p>
+</section>
+<section>
+  <h1 tabindex="-1">Pick your ink</h1>
+  <p>It runs behind your tabs, then dries. Click anywhere to add a drop.</p>
+  <div class="inks" id="inks"></div>
+  <p>To paint your own later, right-click a space and choose Ink Theme.</p>
+</section>
+<section>
+  <h1 tabindex="-1">Where should tabs live?</h1>
+  <p>Try both. This window changes as you choose.</p>
+  <div class="cards">
+    <button class="card" id="top"><svg viewBox="0 0 280 150" aria-hidden="true"><rect width="280" height="150" fill="var(--line)"/><rect x="10" y="9" width="62" height="14" rx="5" fill="var(--pick)"/><rect x="78" y="9" width="62" height="14" rx="5" fill="var(--line)"/><rect x="146" y="9" width="62" height="14" rx="5" fill="var(--line)"/><rect x="8" y="31" width="264" height="111" rx="6" fill="#fff"/><path d="M28 52h96M28 68h200M28 82h180M28 96h192" stroke="#c9cad6" stroke-width="6" stroke-linecap="round"/></svg>Along the top<small>The page gets the full width</small></button>
+    <button class="card" id="side"><svg viewBox="0 0 280 150" aria-hidden="true"><rect width="280" height="150" fill="var(--line)"/><rect x="9" y="14" width="66" height="15" rx="5" fill="var(--pick)"/><rect x="9" y="35" width="66" height="15" rx="5" fill="var(--line)"/><rect x="9" y="56" width="66" height="15" rx="5" fill="var(--line)"/><rect x="83" y="8" width="189" height="134" rx="6" fill="#fff"/><path d="M102 30h72M102 48h144M102 62h126M102 76h138M102 90h112" stroke="#c9cad6" stroke-width="6" stroke-linecap="round"/></svg>In a sidebar<small>Long names fit, and it can hide</small></button>
+  </div>
+  <div class="rows" id="openrow">
+    <div><span><b id="openname">Keep the sidebar open</b><small>When it's hidden, point at the window's left edge to see it.</small></span><button class="switch" id="open" role="switch" aria-labelledby="openname"></button></div>
+  </div>
+</section>
+<section>
+  <h1 tabindex="-1">A few good defaults</h1>
+  <div class="rows">
+    <div class="stack"><span><b>Search with</b></span><div class="engines" id="engines" role="group" aria-label="Search with"></div></div>
+    <div><span><b id="blockname">Block ads and trackers</b><small>Pages load with less in the way.</small></span><button class="switch" id="block" role="switch" aria-labelledby="blockname"></button></div>
+    <div><span><b>Default browser</b><small>Links from other apps open in Dim.</small></span><button class="quiet" id="default">Make Default</button></div>
+  </div>
+  <p>All of this is in Settings too.</p>
+</section>
+<section>
+  <h1 tabindex="-1">Four things to know</h1>
+  <div class="rows">
+    <div><kbd>⌘K</kbd><span><b>Do anything</b><small>Find a tab, open a page, run a command.</small></span></div>
+    <div><kbd>⌘T</kbd><span><b>Open a new tab</b><small>Then type an address or a search.</small></span></div>
+    <div><kbd>⌘ swipe</kbd><span><b>Move between spaces</b><small>Hold ⌘ and swipe with two fingers, or turn the mouse wheel. Each space has its own tabs and ink.</small></span></div>
+    <div><kbd>Drag</kbd><span><b>Keep a tab in a folder</b><small>Close it once and it sleeps there. Close it again to remove it.</small></span></div>
+  </div>
+</section>
+</main>
+<footer>
+  <div class="dots" aria-hidden="true"></div>
+  <button id="skip">Skip</button>
+  <button id="back">Back</button>
+  <button id="next">Get Started</button>
+</footer>
+<script>
+const now = __STATE__, $ = id => document.getElementById(id);
+const steps = [...document.querySelectorAll("section")];
+let step = 0, ink = now.ink;
+document.querySelector(".dots").innerHTML = steps.map(() => "<i></i>").join("");
+const dots = [...document.querySelectorAll(".dots i")];
+const send = link => { location.href = "dim://welcome-" + link; };
+// Called by the app whenever the ink behind the page changes.
+function tone(t) { document.documentElement.className = t; }
+tone(now.tone);
+const drop = c => `radial-gradient(circle at 30% 24%,#ffffff80,#fff0 34%),conic-gradient(from 210deg at 46% 54%,${c.join(",")},${c[0]})`;
+$("inks").innerHTML = now.inks.map(([name, colors], i) => `<button data-i="${i}"><i style="background:${drop(colors)}"></i>${name}</button>`).join("")
+  + `<button data-i="-1"><i style="background:linear-gradient(135deg,#3a3e48,#1b1d23)"></i>None</button>`;
+$("engines").innerHTML = now.engines.map((e, i) => `<button data-i="${i}">${e}</button>`).join("");
+const press = (box, on) => box.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", +b.dataset.i === on));
+function show(moved) {
+  steps.forEach((s, i) => s.classList.toggle("on", i === step));
+  dots.forEach((d, i) => d.classList.toggle("on", i === step));
+  const last = step === steps.length - 1;
+  $("back").hidden = !step; $("skip").hidden = last;
+  $("next").textContent = !step ? "Get Started" : last ? "Start Browsing" : "Next";
+  $("top").setAttribute("aria-pressed", !now.vertical);
+  $("side").setAttribute("aria-pressed", now.vertical);
+  $("openrow").classList.toggle("off", !now.vertical); $("open").disabled = !now.vertical;
+  $("open").setAttribute("aria-checked", now.open);
+  $("block").setAttribute("aria-checked", now.block);
+  $("default").disabled = now.isDefault;
+  $("default").textContent = now.isDefault ? "Dim is your default" : "Make Default";
+  press($("inks"), ink); press($("engines"), now.engine);
+  if (moved) steps[step].querySelector("h1").focus();
+}
+$("inks").onclick = e => { const b = e.target.closest("button"); if (b) { ink = +b.dataset.i; send("ink?" + ink); show(); } };
+$("engines").onclick = e => { const b = e.target.closest("button"); if (b) { now.engine = +b.dataset.i; send("set?search=" + now.engine); show(); } };
+$("top").onclick = () => { now.vertical = false; send("set?tabs=top"); show(); };
+$("side").onclick = () => { if (now.vertical) return; now.vertical = now.open = true; send("set?tabs=sidebar"); show(); };
+$("open").onclick = () => { now.open = !now.open; send("set?sidebar=" + (now.open ? "open" : "hidden")); show(); };
+$("block").onclick = () => { now.block = !now.block; send("set?block=" + (now.block ? "on" : "off")); show(); };
+$("default").onclick = () => send("default");
+function isDefault(yes) { now.isDefault = yes; show(); }
+// Leaving before the ink page takes the greeting's ink away again.
+let seen = false;
+$("skip").onclick = () => send(now.fresh && !seen ? "done?plain" : "done");
+$("back").onclick = () => { step = Math.max(0, step - 1); show(true); };
+$("next").onclick = () => { if (step === steps.length - 1) return send("done"); step++; seen ||= step > 1; show(true); };
+addEventListener("keydown", e => { if (e.key === "Enter" && !e.target.closest("button")) $("next").click(); });
+// A drop where the page is clicked, while choosing ink.
+addEventListener("click", e => {
+  if (step !== 1 || ink < 0 || e.target.closest("button,footer")) return;
+  send("drop?" + Math.round(e.clientX) + "," + Math.round(e.clientY));
+});
+show();
+if (now.fresh) setTimeout(() => send("hello"), 350);
+</script></html>

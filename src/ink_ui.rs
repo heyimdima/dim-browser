@@ -531,7 +531,32 @@ struct Press {
     stirring: bool,
 }
 
-/// Painting: exists only while the panel is open.
+/// How much of a new ink shows in the bars and the sidebar: little, so they
+/// stand apart from the page.
+const FAINT_INK: f64 = 0.2;
+
+/// Inks the first-run tour offers: a name, the sheet's color and its dyes.
+pub const MOODS: [(&str, u32, [usize; 4]); 6] = [
+    ("Dusk", 0x1A1D3F, [7, 8, 2, 7]),
+    ("Ember", 0x2C1526, [1, 2, 3, 1]),
+    ("Tide", 0x10242A, [6, 5, 9, 6]),
+    ("Meadow", 0x10242A, [4, 5, 3, 4]),
+    ("Bloom", 0x2C1526, [8, 1, 7, 8]),
+    ("Paper", 0xF2ECE2, [0, 3, 8, 0]),
+];
+
+/// How a painting session starts.
+#[derive(Clone, Copy, PartialEq)]
+enum Start {
+    /// The panel, with the whole window as the sheet.
+    Panel,
+    /// The tour pours one of `MOODS` behind its page.
+    Mood(usize),
+    /// The tour lets one drop fall at a point of the window.
+    Drop(f64, f64),
+}
+
+/// Painting: exists while the panel is open, or while the tour's ink is wet.
 pub struct InkSession {
     win: isize,
     space: usize,
@@ -552,6 +577,8 @@ pub struct InkSession {
     back: [f32; 3],
     /// The ink itself changed since the panel opened.
     touched: bool,
+    /// Poured by the tour: no panel, and it is kept once dry.
+    tour: bool,
 }
 
 thread_local! {
@@ -696,6 +723,7 @@ impl App {
     /// Recolor the parts of the chrome that keep one color.
     fn retint(&mut self) {
         self.veil();
+        self.tell_tour();
         let (muted, faint) = (self.tone(MUTED), self.tone(FAINT));
         let w = &self.w;
         for t in [&w.side_new_text, &w.folder_add_text, &w.address_text, &w.hint_text] {
@@ -733,6 +761,31 @@ impl App {
         self.w.spaces.get(self.w.space).and_then(|s| s.ink.clone())
     }
 
+    fn tour_pouring(&self) -> bool {
+        self.ink.as_ref().is_some_and(|s| s.tour)
+    }
+
+    /// The tour's page chose an ink (its place in `MOODS`).
+    pub(super) fn tour_ink(&mut self, mood: usize) {
+        if mood < MOODS.len() {
+            self.paint(Start::Mood(mood));
+        }
+    }
+
+    /// The tour's page was clicked, at a point of the window.
+    pub(super) fn tour_drop(&mut self, x: f64, y: f64) {
+        self.paint(Start::Drop(x, y));
+    }
+
+    /// What Dim's clear page needs to know to be readable.
+    pub(super) fn tone_name(&self) -> &'static str {
+        match self.w.ink.tone {
+            None => "plain",
+            Some(true) => "day",
+            Some(false) => "night",
+        }
+    }
+
     fn painting_here(&self) -> bool {
         self.ink.as_ref().is_some_and(|s| s.win == self.w.id)
     }
@@ -763,7 +816,7 @@ impl App {
                 CGMutablePath::add_rounded_rect(Some(&around), std::ptr::null(), hole, PAGE_RADIUS, PAGE_RADIUS);
             }
         }
-        ui.veil.setPath(Some(if self.painting_here() { &around } else { &whole }));
+        ui.veil.setPath(Some(if self.w.clear || (self.painting_here() && !self.tour_pouring()) { &around } else { &whole }));
         ui.peek_veil.setPath(Some(&whole));
         for c in &ui.cards {
             c.veil.setPath(Some(&whole));
@@ -856,11 +909,51 @@ impl App {
 
     /// Open the ink panel for the space on screen.
     pub(super) fn open_ink(&mut self) {
-        if self.painting_here() {
+        if self.painting_here() && !self.tour_pouring() {
             return self.close_ink();
         }
-        self.close_ink();
         self.close_palette();
+        self.paint(Start::Panel);
+    }
+
+    fn paint(&mut self, start: Start) {
+        let motion = self.motion();
+        let mood = match start { Start::Mood(m) => Some(MOODS[m]), _ => None };
+        // More ink on a sheet the tour has wet already.
+        let wet = self.painting_here() && self.tour_pouring() && start != Start::Panel;
+        if !wet {
+            self.close_ink();
+            if !self.open_sheet(start == Start::Panel, mood.map(|m| ink::lab(m.1))) {
+                return;
+            }
+        }
+        if start == Start::Panel {
+            return;
+        }
+        if let (Start::Drop(x, y), Some(s)) = (start, &mut self.ink) {
+            // Each drop is another color.
+            s.studio.set.dye = 1 + s.studio.set.dye % 8;
+            self.ink_event(Ink::Down(x, y));
+            self.ink_event(Ink::Up);
+        }
+        if let (Some((_, back, inks)), Some(s)) = (mood, &mut self.ink) {
+            s.touched = true;
+            s.back = ink::lab(back);
+            let back = s.back;
+            s.studio.clear(back);
+            // Twice over, so little of the bare sheet is left.
+            s.studio.pour(&inks);
+            s.studio.pour(&[inks[1], inks[0], 9, inks[2]]);
+            self.ink_changed(240, None);
+        }
+        if !motion {
+            self.close_ink();
+        }
+    }
+
+    /// Wet the current space's ink, with the panel or for the tour. False if
+    /// this Mac cannot.
+    fn open_sheet(&mut self, panel: bool, sheet: Option<[f32; 3]>) -> bool {
         let space = self.w.space;
         let def = self.ink_def();
         finish_writing();
@@ -868,13 +961,15 @@ impl App {
             Some(dir) => decode(&file(dir, d.id, "png")),
             None => self.w.ink.unsaved.get(&d.id).cloned(),
         });
-        let (back, inks) = starting(self.w.spaces[space].color);
+        let (mut back, inks) = starting(self.w.spaces[space].color);
+        back = sheet.unwrap_or(back);
         let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
         let mut studio = match Studio::new(kept.as_deref(), back, def.as_ref().is_some_and(|d| d.day), seed) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("dim: ink: {e}");
-                return self.set_notice("ink needs a graphics chip Dim can use");
+                self.set_notice("ink needs a graphics chip Dim can use");
+                return false;
             }
         };
         studio.set = self.ink_last.clone();
@@ -886,20 +981,27 @@ impl App {
         let mtm = self.mtm;
         let pad = InkView::new(mtm, Kind::Pad, 0);
         let scrim: &NSView = &self.w.palette.scrim;
-        self.w.root.addSubview_positioned_relativeTo(&pad, NSWindowOrderingMode::Below, Some(scrim));
+        if panel {
+            self.w.root.addSubview_positioned_relativeTo(&pad, NSWindowOrderingMode::Below, Some(scrim));
+        } else {
+            // Under everything: the tour's page takes the clicks.
+            self.w.root.addSubview_positioned_relativeTo(&pad, NSWindowOrderingMode::Above, Some(&self.w.ink.host));
+        }
         let link = unsafe { pad.displayLinkWithTarget_selector(&pad, sel!(inkTick:)) };
         // As fast as the display goes.
         let top = self.w.window.screen().map(|s| s.maximumFramesPerSecond()).unwrap_or(60) as f32;
         link.setPreferredFrameRateRange(CAFrameRateRange { minimum: top.min(60.0), maximum: top, preferred: top });
         unsafe { link.addToRunLoop_forMode(&NSRunLoop::currentRunLoop(), NSRunLoopCommonModes) };
         let (grain, texture) = def.as_ref().map(|d| (d.grain, d.texture)).unwrap_or((0.4, 0));
-        let session = self.build_ink_panel(studio, pad, link, space, grain, texture.min(3), back);
+        let mut session = self.build_ink_panel(studio, pad, link, space, grain, texture.min(3), back);
+        session.tour = !panel;
+        session.panel.setHidden(!panel);
         self.w.ink.host.layer().unwrap().insertSublayer_above(&session.studio.layer, Some(&self.w.ink.pic));
         self.ink = Some(session);
         self.show_grain(texture.min(3), grain);
         self.show_glass(false);
         if self.w.ink.tone.is_none() {
-            self.w.ink.opacity = 1.0;
+            self.w.ink.opacity = FAINT_INK;
             self.w.ink.tone = Some(false);
             self.retint();
         }
@@ -907,7 +1009,7 @@ impl App {
         let fresh = kept.is_none();
         let motion = self.motion();
         if let Some(s) = &mut self.ink {
-            if fresh {
+            if fresh && panel {
                 s.touched = true;
                 s.studio.pour(&inks);
                 if !motion {
@@ -915,7 +1017,13 @@ impl App {
                 }
             }
             s.studio.redraw();
-            self.w.window.makeFirstResponder(Some(&s.pad));
+            if panel {
+                self.w.window.makeFirstResponder(Some(&s.pad));
+            }
+        }
+        if !panel {
+            self.sync_ink();
+            return true;
         }
         // The page steps aside: the whole window is the sheet.
         self.animated(|a| a.w.content.setAlphaValue(0.0));
@@ -924,6 +1032,7 @@ impl App {
             s.drop.wobble();
         }
         self.sync_ink();
+        true
     }
 
     /// Dry it, keep it, and give the page back.
@@ -1004,9 +1113,11 @@ impl App {
         s.studio.layer.removeFromSuperlayer();
         s.pad.removeFromSuperview();
         s.panel.removeFromSuperview();
-        self.animated(|a| a.w.content.setAlphaValue(1.0));
-        if let Some(tab) = self.w.tabs.get(self.w.active) {
-            self.w.window.makeFirstResponder(Some(&tab.web));
+        if !s.tour {
+            self.animated(|a| a.w.content.setAlphaValue(1.0));
+            if let Some(tab) = self.w.tabs.get(self.w.active) {
+                self.w.window.makeFirstResponder(Some(&tab.web));
+            }
         }
         self.layout();
     }
@@ -1092,7 +1203,7 @@ impl App {
         button(FRESH, 56.0, 32.0, "drop", "Start again with a clean sheet");
         button(LUCKY, 94.0, 32.0, "shuffle", "Surprise me");
         button(DONE, PANEL_W - 18.0 - 84.0, 84.0, "", "Done");
-        InkSession { win: self.w.id, space, studio, pad, panel, link, drop, flow, light, grit, opacity, dyes, undo, press: None, grain, texture, back, touched: false }
+        InkSession { win: self.w.id, space, studio, pad, panel, link, drop, flow, light, grit, opacity, dyes, undo, press: None, grain, texture, back, touched: false, tour: false }
     }
 
     /// Bring the panel in step with the ink.
@@ -1161,7 +1272,6 @@ impl App {
         }
         let mut grain = None;
         let Some(s) = self.ink.as_mut().filter(|s| s.win == self.w.id) else { return };
-        let mut tapped = false;
         // Without motion each change shows its settled result.
         let mut settle = 0;
         match ev {
@@ -1176,6 +1286,9 @@ impl App {
                 let more = s.studio.tick() || s.press.is_some();
                 if !more {
                     s.link.setPaused(true);
+                    if s.tour {
+                        return self.close_ink();
+                    }
                 }
                 return self.sync_ink();
             }
@@ -1218,7 +1331,6 @@ impl App {
                 s.studio.set.dye = i.min(ink::DYES.len() - 1);
                 if motion {
                     s.drop.wobble();
-                    tapped = true;
                 }
             }
             Ink::Texture => {
@@ -1226,16 +1338,12 @@ impl App {
                 // A click on no grain asks to see some.
                 s.grain = s.grain.max(0.15);
                 grain = Some((s.texture, s.grain));
-                tapped = true;
             }
             Ink::Undo => {
                 s.press = None;
                 s.studio.undo();
             }
             Ink::Close => {}
-        }
-        if tapped {
-            self.tap(NSHapticFeedbackPattern::Alignment);
         }
         self.ink_changed(settle, grain);
     }

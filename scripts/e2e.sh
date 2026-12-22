@@ -370,7 +370,7 @@ check "settings window opens" True "$(j "s['settings']['open']")"
 check "it has five panes, starting on General" "General Search Privacy Extensions Advanced 0" "$(j "' '.join(s['settings']['panes'])+' '+str(s['settings']['pane'])")"
 q settings pane 2
 check "panes switch" 2 "$(j "s['settings']['pane']")"
-check "an empty extensions pane says so and offers to add one" True "$(j "'Add an Unpacked Extension…' in s['settings']['extensions']")"
+check "an empty extensions pane says so and offers to add one" True "$(j "'Add an Unpacked Extension' in s['settings']['extensions']")"
 q settings set tabs sidebar
 check "choosing Sidebar moves the tabs" "True 280" "$(j "str(s['layout']['vertical'])+' '+str(int(s['layout']['content_x']))")"
 q settings set sidebar off
@@ -459,6 +459,16 @@ check "folder shows in the sidebar too" True "$(j "next(t['shown'] for t in T if
 q cmd toggle-vertical-tabs
 q folder rename "$FID" Tools
 check "rename folder" Tools "$(j "s['folders'][0]['name']")"
+q cmd new-folder
+NEW=$(j "s['naming']['id']")
+check "a new folder is named in its row" "New Folder True" "$(j "s['naming']['text']+' '+str(s['naming']['focused'])")"
+q folder type Reading list; q folder end
+check "the typed name is kept" "Reading list None" "$(j "s['folders'][-1]['name']+' '+str(s['naming'])")"
+q folder name "$NEW"; q folder type Nope; q folder cancel
+check "Escape keeps the old name" "Reading list" "$(j "s['folders'][-1]['name']")"
+q folder name "$NEW"; q folder type Later; q cmd palette; sleep 0.3
+check "typing elsewhere keeps it too" "Later None True" "$(j "s['folders'][-1]['name']+' '+str(s['naming'])+' '+str(s['palette']['open'])")"
+q key esc; q folder delete "$NEW"
 KEPT=$(j "sum(1 for t in T if t['folder'])")
 q open "$W/two"; loaded
 q drag-tab "$(j "next(i for i,t in enumerate(T) if t['active'])")" 60 45
@@ -597,9 +607,26 @@ q cmd welcome; until_is "a['title']" "Welcome to Dim" 5
 check "the tour opens in a tab" "Welcome to Dim" "$(j "a['title']")"
 ev 'document.getElementById("side").click(),1' >/dev/null; sleep 0.3
 check "choosing the sidebar applies at once" True "$(j "s['layout']['vertical']")"
+ev 'document.getElementById("open").click(),1' >/dev/null; sleep 0.3
+check "the tour can hide the sidebar" False "$(j "s['layout']['sidebar']")"
+ev 'document.getElementById("open").click(),1' >/dev/null; sleep 0.3
+check "and keep it open again" True "$(j "s['layout']['sidebar']")"
 ev 'document.getElementById("top").click(),1' >/dev/null; sleep 0.3
 check "and so does choosing the top bar" False "$(j "s['layout']['vertical']")"
 [ "$WAS" = True ] && { ev 'document.getElementById("side").click(),1' >/dev/null; sleep 0.3; }
+inkj() { $CTL ink "$@" | python3 -c "import json,sys;s=json.load(sys.stdin);print(s['shown'],s['tone'])"; }
+ev 'document.getElementById("next").click(),1' >/dev/null
+check "a tour opened later pours nothing by itself" "False plain" "$(inkj)"
+ev 'document.querySelector("#inks [data-i=\"5\"]").click(),1' >/dev/null; sleep 0.8
+check "picking an ink dresses the window" "True day" "$(inkj)"
+check "and the page's text follows it" '"day"' "$(ev 'document.documentElement.className')"
+HAD=$(find "$DIM_DATA_DIR" -path '*ink/*.jpg'); ev 'document.querySelector("main").dispatchEvent(new MouseEvent("click",{bubbles:true,clientX:500,clientY:300})),1' >/dev/null; sleep 0.8
+check "a click on the page adds a drop" yes "$([ "$(find "$DIM_DATA_DIR" -path '*ink/*.jpg')" != "$HAD" ] && echo yes || echo no)"
+ev 'document.querySelector("#inks [data-i=\"-1\"]").click(),1' >/dev/null; sleep 0.4
+check "None goes back to plain" "False plain" "$(inkj)"
+ev 'document.querySelector("#engines [data-i=\"1\"]").click(),1' >/dev/null; sleep 0.3
+check "a search engine can be chosen" "https://duckduckgo.com/?q=" "$(python3 -c "import json; print(json.load(open('$DIM_DATA_DIR/config.json'))['search_url'])")"
+ev 'document.querySelector("#engines [data-i=\"0\"]").click(),1' >/dev/null; sleep 0.3
 ev 'document.getElementById("skip").click(),1' >/dev/null; until_is "a['title']" "New Tab" 5
 check "skipping lands on the start page" true "$(ev 'document.getElementById("q") !== null')"
 check "which lists the sites visited most" true "$(ev 'document.querySelectorAll(".site").length > 0')"
@@ -687,6 +714,8 @@ WHAT="s['shown'],s['glass'],s['tone']"
 check "a space starts with plain glass" "False True plain" "$(inkj)"
 WHAT="s['page'],s['glass'],l['undo']"
 check "painting puts the page aside" "0 False False" "$(inkj open)"
+WHAT="s['opacity']"
+check "new ink is faint in the bars" 0.2 "$(inkj)"
 # Animations are off in tests, so each change settles at once.
 WHAT="l['undo'],l['wet']"
 check "a drop dries" "True 0.0" "$(inkj drop 400 300)"
