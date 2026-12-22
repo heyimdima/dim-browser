@@ -13,6 +13,8 @@ use std::process::Command;
 use std::time::Duration;
 
 const SHIM: &str = include_str!("../resources/ext-shim.js");
+/// For every page that people see.
+const STYLES: &str = include_str!("../resources/ext-styles.js");
 /// Runs before the extension's own code, so "started" drops only the
 /// connections of an earlier start. Then says whether that code loaded.
 const START: &str = r#"(() => {
@@ -29,7 +31,7 @@ const START: &str = r#"(() => {
 /// The copy's folder. Its name also names the extension's storage.
 pub const FOLDER: &str = "1password-app";
 /// Raise when adapt() changes, to have the copy made anew.
-const FORM: u32 = 3;
+const FORM: u32 = 4;
 /// Look for a new version this often.
 const EVERY: Duration = Duration::from_secs(12 * 3600);
 
@@ -147,13 +149,21 @@ fn adapt(copy: &Path, id: &str, version: &str) -> Result<(), String> {
     };
     let shim = "<script src=\"/dim-shim.js\"></script>";
     insert(background, &format!("{shim}<script src=\"/dim-start.js\"></script>"))?;
-    insert("popup/index.html", shim)?;
-    insert("app/app.html", shim)?;
+    let styles = "<script src=\"/dim-styles.js\"></script>";
+    insert("popup/index.html", &format!("{shim}{styles}"))?;
+    insert("app/app.html", &format!("{shim}{styles}"))?;
+    // The boxes it shows on web pages: inline/<name>/<name>.html. It works
+    // without this, so a new layout is no reason to refuse an update.
+    for entry in std::fs::read_dir(copy.join("inline")).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let _ = insert(&format!("inline/{name}/{name}.html"), styles);
+    }
     write_scripts(copy).and_then(|_| std::fs::write(copy.join("dim-source"), stamp(version))).map_err(|e| e.to_string())
 }
 
 fn write_scripts(copy: &Path) -> std::io::Result<()> {
     std::fs::write(copy.join("dim-shim.js"), SHIM)?;
+    std::fs::write(copy.join("dim-styles.js"), STYLES)?;
     std::fs::write(copy.join("dim-start.js"), START)
 }
 

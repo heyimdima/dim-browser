@@ -629,6 +629,12 @@ check "a download that fails its checksum is refused" "0 no" "$(j "len(s['extens
 publish 1.0; q ext bridge; until_is "a.get('url','').split('?')[-1]" "1.0+$RAN" 12
 check "it is fetched and runs with what WebKit lacks" "1.0+$RAN" "$(j "a['url'].split('?')[-1]")"
 check "its download is saved" from-extension "$(cat "$DIM_DOWNLOAD_DIR/ext-saved.txt" 2>/dev/null)"
+# late.css is not there at first, as if loading it had failed.
+q eval "(()=>{const f=document.createElement('iframe');f.id='box';f.src='/inline/box/box.html';document.body.append(f);return 1})()" >/dev/null; sleep 0.4
+BOX="getComputedStyle(document.getElementById('box').contentDocument.body).display"
+BEFORE=$(ev "$BOX")
+echo 'body{display:flex}' > "$EXT/1password-app/inline/box/late.css"; sleep 3
+check "a stylesheet that did not load is loaded again" '"block" "flex"' "$BEFORE $(ev "$BOX")"
 publish 1.1; again; wait_for "$EXT/1password-app.next/dim-source"
 check "an update waits for the next launch" "1.0 firefox" "$(cut -d' ' -f1,2 "$EXT/1password-app/dim-source")"
 publish 1.2 broken; again; until_is "any('?1.1+$RAN' in t['url'] for t in T)" True 12

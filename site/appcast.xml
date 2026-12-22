@@ -4,17 +4,17 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.6.3</title>
-      <pubDate>Tue, 22 Dec 2026 07:16:11 +0000</pubDate>
-      <sparkle:version>0.6.3</sparkle:version>
-      <sparkle:shortVersionString>0.6.3</sparkle:shortVersionString>
+      <title>Dim 0.6.4</title>
+      <pubDate>Tue, 22 Dec 2026 10:26:32 +0000</pubDate>
+      <sparkle:version>0.6.4</sparkle:version>
+      <sparkle:shortVersionString>0.6.4</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h3>Dim 0.6.3</h3>
-<ul>
-<li>1Password stays unlocked after you unlock it, so it can fill and save logins. It still locks when you’re idle, when the Mac sleeps and when the screen locks.</li>
-<li>Copying from 1Password now works, and copied passwords are marked private for clipboard managers.</li>
+      <description><![CDATA[<ul>
+<li>1Password can now work with its Mac app: unlock with Touch ID and fill from Dim. Add it in Settings &gt; Extensions, then add Dim in 1Password under Settings &gt; Browser. It needs no other browser.</li>
+<li>Fixed a crash when the ad blocker’s lists were updated.</li>
+<li>Extensions no longer lose their saved data shortly after Dim starts.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.3/Dim.dmg" sparkle:edSignature="v3XNS4Y1C5hTluMIzcFyTCbU79jhHA0URnpj6ARHjq+kaNDZM1MenqSXsvkCMrEYCd+By0lCQ4VLocEE16/5Dg==" length="4049106" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.4/Dim.dmg" sparkle:edSignature="pfDDAgrnLqVsnjyyrsvzpKeCQofdkopCxvMr8NqnblDDO9bJdTVHTeyeS1dIbWf80GGeoIGN8zKiEdR6aYqSBQ==" length="4134350" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
