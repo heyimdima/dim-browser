@@ -473,6 +473,16 @@ check "popup click does not crash" True "$(j "len(T)>0")"
 # An extension's own page opens in a tab; websites it leads to need another.
 extpage() { q ext popup-eval 'chrome.tabs.create({url:chrome.runtime.getURL("page.html")}),1'; until_is "a['title']" "extension page" 5; }
 extpage
+ev "window.r={},['query-active-status','copy-to-clipboard','nonsense'].forEach(n=>chrome.runtime.sendNativeMessage('',{name:n,data:JSON.stringify({maximumIdleTimeInSeconds:1e9,value:'x',concealed:true})}).then(v=>r[n]=String(v),()=>r[n]='refused')),window.p=chrome.runtime.connectNative(''),p.onMessage.addListener(m=>r.lock=m.name),1" >/dev/null
+for i in $(seq 30); do case "$(ev "Object.keys(r).length")" in *3*) break;; esac; sleep 0.1; done
+answers=$(ev "r['query-active-status']+' '+r['copy-to-clipboard']+' '+r.nonsense")
+# On a locked Mac the honest answer is "locked".
+case "$answers" in *"locked true refused"*) answers=${answers/locked/active};; esac
+case "$answers" in *"active true refused"*) answers=yes;; esac
+check "messages to a companion app are answered" yes "$answers"
+q ext lock; for i in $(seq 30); do case "$(ev "String(r.lock)")" in *lockMonitor*) break;; esac; sleep 0.1; done
+case "$(ev "String(r.lock)")" in *lockMonitorNotification*) told=yes;; *) told=no;; esac
+check "extensions are told when to lock" yes "$told"
 ev "location.href='$W/two',1" >/dev/null; until_is "a['title']" two 5
 check "an extension's page can send you to a website" "two True" "$(j "a['title']+' '+str(any(t['title']=='extension page' for t in T))")"
 q cmd close-tab; q click tab "$(j "next(i for i,t in enumerate(T) if t['title']=='extension page')")"

@@ -1047,6 +1047,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         app_state.updater = updater::start(&app_state.handler, automatic);
     }
     app_state.load_extensions();
+    crate::native::watch();
     app_state.load_full_rules();
 
     // Show the window first: creating the first web view is the slowest
@@ -4919,6 +4920,10 @@ impl App {
                     "add-safari" => self.parse_extension(arg, true, true),
                     "toggle" => self.ext_menu_action(((arg.parse::<isize>().unwrap_or(0)) << 8) | 1),
                     "remove" => self.ext_menu_action(((arg.parse::<isize>().unwrap_or(0)) << 8) | 2),
+                    // What extensions hear when the Mac sleeps.
+                    "lock" => {
+                        crate::native::lock("test");
+                    }
                     // Run a script in the popup on show, as a click there would.
                     "popup-eval" => {
                         let Some(web) = self.ext_popup.as_ref().and_then(|p| unsafe { p.popupWebView() }) else {

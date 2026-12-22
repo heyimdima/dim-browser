@@ -11,6 +11,7 @@ mod fuzzy;
 mod glide;
 mod handler;
 mod menu;
+mod native;
 mod omnibox;
 mod pages;
 mod palette;
