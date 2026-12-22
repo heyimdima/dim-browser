@@ -123,6 +123,16 @@
   .palette li[aria-selected=true] { background: #3A3C47; }
   .palette p { padding: 11px 20px; border-top: 1px solid #33353F; color: #A4ACBB; }
 
+  .flip { grid-template-columns: 7fr 5fr; }
+  .flip > :first-child { order: 1; }
+  .frames { overflow: hidden; }
+  .rate { padding: 20px 22px 18px; }
+  .rate span { display: block; color: #A4ACBB; }
+  .rate strong { display: block; margin-top: 6px; font: 34px/1.15 var(--serif); color: #fff; }
+  .rate output { font-variant-numeric: tabular-nums; }
+  .frames canvas { display: block; width: 100%; height: 132px; background: #17181F; }
+  .frames p { padding: 13px 22px 15px; color: #A4ACBB; }
+
   .pair { display: grid; grid-template-columns: 7fr 5fr; gap: 64px 48px; margin-top: 104px; align-items: start; }
   .pair h3 { margin-top: 26px; }
   .pair .body { margin-top: 8px; }
@@ -183,6 +193,7 @@
     .scene { --mid: 620px; --low: 860px; }
     .dimmer { max-width: 340px; }
     .palette-row, .pair, .rest, .install .wrap { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+    .flip > :first-child { order: 0; }
     .pair { margin-top: 72px; }
     section { padding-top: 88px; }
     .install { margin-top: 96px; }
@@ -255,10 +266,10 @@
       </svg>
       <div class="wrap">
         <div class="window" id="window">
-          <img class="on" data-view="sidebar" src="shot-sidebar.webp?v=2" width="2560" height="1600" alt="Dim showing a Wikipedia article about the blue hour, with a sidebar holding a Reading folder and three more tabs.">
-          <img data-view="palette" data-src="shot-palette.webp?v=2" width="2560" height="1600" alt="The command palette open over the page. Typing “re” lists commands, open tabs and a web search.">
-          <img data-view="spaces" data-src="shot-spaces.webp?v=2" width="2560" height="1600" alt="The Work space, with its own two tabs, open on the Rust documentation.">
-          <img data-view="top" data-src="shot-tabs.webp?v=2" width="2560" height="1600" alt="The same tabs in a slim bar along the top, with no sidebar.">
+          <img class="on" data-view="sidebar" src="shot-sidebar.webp?v=3" width="2560" height="1600" alt="Dim showing a Wikipedia article about the blue hour, with a sidebar holding a Reading folder and three more tabs.">
+          <img data-view="palette" data-src="shot-palette.webp?v=3" width="2560" height="1600" alt="The command palette open over the page. Typing “re” lists commands, open tabs and a web search.">
+          <img data-view="spaces" data-src="shot-spaces.webp?v=3" width="2560" height="1600" alt="The Work space, with its own two tabs, open on the Rust documentation.">
+          <img data-view="top" data-src="shot-tabs.webp?v=3" width="2560" height="1600" alt="The same tabs in a slim bar along the top, with no sidebar.">
         </div>
         <div class="views" id="views" role="group" aria-label="Views of Dim">
           <button aria-pressed="true" data-view="sidebar">Sidebar</button>
@@ -305,16 +316,30 @@
   </div>
 </section>
 
+<section class="wrap" id="speed">
+  <div class="palette-row flip">
+    <div>
+      <h2>As smooth as your screen</h2>
+      <p class="body">On a 120 Hz display, Dim draws pages at up to 120 frames a second. WebKit, the engine built into macOS, normally stops near 60. The app around the page is small and written in Rust.</p>
+    </div>
+    <div class="piece frames">
+      <div class="rate"><span>This page, in the browser you’re using now</span><strong><output id="rate">–</output> frames a second</strong></div>
+      <canvas id="strip" aria-hidden="true"></canvas>
+      <p id="pace">Each line is one frame. Closer lines mean smoother motion.</p>
+    </div>
+  </div>
+</section>
+
 <section class="wrap rest">
   <h2>Quietly handled</h2>
   <dl>
     <div><dt>Ads and trackers</dt><dd>Blocked by the engine itself using EasyList and EasyPrivacy, so those requests are never made.</dd></div>
     <div><dt>Extensions</dt><dd>Dim runs web extensions, including ones you already have for Safari, and asks before giving them access.</dd></div>
+    <div><dt>1Password</dt><dd>Works with the 1Password app on your Mac, so Touch ID unlocks your logins. Add it in Dim’s Settings, then add Dim in 1Password’s.</dd></div>
     <div><dt>Your privacy</dt><dd>No telemetry. Dim checks for updates and refreshes its block lists each day, and you can switch both off.</dd></div>
     <div><dt>Private windows</dt><dd><kbd>⇧⌘N</kbd> opens a window that keeps no history and forgets its site data.</dd></div>
     <div><dt>Downloads</dt><dd>See speed and progress in one small panel. Pause a download and pick it up later.</dd></div>
     <div><dt>Local work</dt><dd>Type <kbd>:3000</kbd> to open localhost. <kbd>⌥⌘I</kbd> opens the Web Inspector.</dd></div>
-    <div><dt>Speed</dt><dd>The app is written in Rust and pages are drawn by WebKit, the engine built into macOS.</dd></div>
     <div><dt>Open source</dt><dd>MIT licensed. <a href="https://github.com/heyimdima/dim-browser">Read the code</a> or build it yourself with Cargo.</dd></div>
   </dl>
 </section>
@@ -451,6 +476,48 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
     if (e.key === 'Enter' && hits.length) run(at);
   });
   search();
+}
+
+// Frames: a lamp crosses the strip and leaves a line wherever a frame was drawn.
+{
+  const box = $('.frames'), strip = $('#strip'), rate = $('#rate'), pace = $('#pace'), ink = strip.getContext('2d');
+  const common = [30, 60, 75, 90, 100, 120, 144, 165, 240], speed = 420;
+  let on = false, last = 0, x = 0, gaps = [], shown = 0, W = 0, H = 0, D = 1;
+  const size = () => { D = devicePixelRatio || 1; W = strip.clientWidth; H = strip.clientHeight; strip.width = W * D; strip.height = H * D; ink.scale(D, D); x = 0; };
+  const tell = t => {
+    if (gaps.length < 30 || t - shown < 500) return;
+    shown = t;
+    const fps = 1000 / [...gaps].sort((a, b) => a - b)[gaps.length >> 1];
+    const n = common.find(c => Math.abs(c - fps) / c < .07) || Math.round(fps);
+    if (rate.value === String(n)) return;
+    rate.value = n;
+    pace.textContent = 'Each line is one frame. ' + (n >= 110 && n <= 130 ? 'Dim keeps this pace on a 120 Hz screen.' : 'On a 120 Hz screen, Dim draws them up to 120 times a second.');
+  };
+  const frame = t => {
+    if (!on) return;
+    const gap = t - last; last = t;
+    if (gap > 0 && gap < 100) {
+      gaps.push(gap); if (gaps.length > 90) gaps.shift();
+      if (!calm) {
+        const from = x; x += gap / 1000 * speed;
+        // Fade what is just ahead, then mark this frame.
+        ink.clearRect(from + 1, 0, x - from + 70, H);
+        if (x >= W) { x = 0; ink.clearRect(0, 0, 70, H); }
+        ink.fillStyle = '#FFCC66'; ink.fillRect(x, 26, 1.5, H - 52);
+      }
+      tell(t);
+      if (calm && rate.value !== '–') { still(+rate.value); return; }
+    }
+    requestAnimationFrame(frame);
+  };
+  // With reduced motion: the same lines, already drawn.
+  const still = n => { ink.clearRect(0, 0, W, H); ink.fillStyle = '#FFCC66'; for (let i = 0; i < W; i += speed / n) ink.fillRect(i, 26, 1.5, H - 52); };
+  new IntersectionObserver(([e]) => {
+    if (e.isIntersecting === on) return;
+    on = e.isIntersecting; if (on) { size(); last = 0; gaps = []; requestAnimationFrame(frame); }
+  }).observe(box);
+  let width = innerWidth;
+  addEventListener('resize', () => { if (on && innerWidth !== width) { width = innerWidth; size(); if (calm && rate.value !== '–') still(+rate.value); } });
 }
 
 // Spaces.
