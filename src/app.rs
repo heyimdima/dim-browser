@@ -30,7 +30,9 @@ const MUTED: u32 = 0x8F98A8;
 const FAINT: u32 = 0x5B6474;
 const ACCENT: u32 = 0x74A7FF;
 const TAB_H: f64 = 34.0;
-const STATUS_H: f64 = 28.0;
+/// The page's outline belongs to the gap above the buttons, and the window's
+/// edge eats into the one below: a point more there makes them look equal.
+const STATUS_H: f64 = 29.0;
 const PILL_H: f64 = 26.0;
 /// The page is a rounded card with this much window showing around it.
 const PAGE_GAP: f64 = 8.0;
@@ -546,7 +548,11 @@ pub struct Win {
     side_new: Retained<DimView>,
     side_new_icon: Retained<NSImageView>,
     side_new_text: Retained<NSTextField>,
-    side_rule: Retained<NSView>,
+    /// The floating sidebar's background. It curves outwards into the bars,
+    /// so the page beside it keeps its rounded corners.
+    peek_shape: Retained<DimView>,
+    peek_mask: Retained<objc2_quartz_core::CAShapeLayer>,
+    peek_line: Retained<objc2_quartz_core::CAShapeLayer>,
     folders: Vec<FolderDef>,
     folder_views: Vec<FolderView>,
     folder_add: Retained<DimView>,
@@ -914,8 +920,6 @@ fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, bounds: Opt
     let folder_rule = NSView::new(mtm);
     set_bg(&folder_rule, &white(0.07));
     strip.addSubview(&folder_rule);
-    let side_rule = NSView::new(mtm);
-    set_bg(&side_rule, &white(0.06));
 
     let content = NSView::new(mtm);
     set_bg(&content, &rgb(BG, 1.0));
@@ -943,14 +947,29 @@ fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, bounds: Opt
     peek_fx.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
     peek_fx.setState(NSVisualEffectState::Active);
     peek_fx.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
-    side_peek.addSubview(&peek_fx);
+    // Wider than the sidebar, whose frame still decides what the mouse hits.
+    let peek_shape = DimView::new(mtm, Role::None, 0);
+    peek_shape.setWantsLayer(true);
+    peek_shape.addSubview(&peek_fx);
     let peek_tint = NSView::new(mtm);
     set_bg(&peek_tint, &rgb(BG, CHROME_TINT));
     peek_tint.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
-    side_peek.addSubview(&peek_tint);
+    peek_shape.addSubview(&peek_tint);
+    side_peek.addSubview(&peek_shape);
+    let peek_mask = objc2_quartz_core::CAShapeLayer::new();
+    let peek_line = objc2_quartz_core::CAShapeLayer::new();
+    peek_line.setFillColor(None);
+    peek_line.setStrokeColor(Some(&white(0.08).CGColor()));
+    peek_line.setLineWidth(1.0);
+    if let Some(layer) = peek_shape.layer() {
+        unsafe { layer.setMask(Some(&peek_mask)) };
+    }
+    side_peek.setWantsLayer(true);
+    if let Some(layer) = side_peek.layer() {
+        layer.addSublayer(&peek_line);
+    }
     root.addSubview(&side_peek);
     root.addSubview(&sidebar);
-    root.addSubview(&side_rule);
     let side_resize = DimView::new(mtm, Role::SideResize, 0);
     side_resize.setHidden(true);
     root.addSubview(&side_resize);
@@ -999,7 +1018,9 @@ fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, bounds: Opt
         side_new,
         side_new_icon,
         side_new_text,
-        side_rule,
+        peek_shape,
+        peek_mask,
+        peek_line,
         folder_add,
         folder_add_icon,
         folder_add_text,
@@ -4110,6 +4131,40 @@ impl App {
 
     // ---- layout and painting -------------------------------------------
 
+    /// Outline the floating sidebar: straight down its right edge, with the
+    /// page's corners cut out of a little extra width at both ends.
+    fn shape_peek(&self, w: f64, h: f64, top: f64) {
+        use objc2_core_graphics::CGMutablePath;
+        use objc2_quartz_core::CATransaction;
+        let r = PAGE_RADIUS;
+        // How far a curve's handles reach to draw a quarter circle.
+        let k = r * 0.5523;
+        // The edge from the page's top line round to its bottom one, `o` in.
+        let edge = |path: &CGMutablePath, o: f64| unsafe {
+            CGMutablePath::add_curve_to_point(Some(path), std::ptr::null(), w + r - k, top + o, w + o, top + r - k, w + o, top + r);
+            CGMutablePath::add_line_to_point(Some(path), std::ptr::null(), w + o, h - r);
+            CGMutablePath::add_curve_to_point(Some(path), std::ptr::null(), w + o, h - r + k, w + r - k, h - o, w + r, h - o);
+        };
+        let shape = CGMutablePath::new();
+        let line = CGMutablePath::new();
+        unsafe {
+            CGMutablePath::move_to_point(Some(&shape), std::ptr::null(), 0.0, 0.0);
+            CGMutablePath::add_line_to_point(Some(&shape), std::ptr::null(), w + r, 0.0);
+            CGMutablePath::add_line_to_point(Some(&shape), std::ptr::null(), w + r, top);
+            edge(&shape, 0.0);
+            CGMutablePath::add_line_to_point(Some(&shape), std::ptr::null(), 0.0, h);
+            CGMutablePath::close_subpath(Some(&shape));
+            CGMutablePath::move_to_point(Some(&line), std::ptr::null(), w + r, top + 0.5);
+        }
+        edge(&line, 0.5);
+        self.w.peek_shape.setFrame(rect(0.0, 0.0, w + r, h));
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        self.w.peek_mask.setPath(Some(&shape));
+        self.w.peek_line.setPath(Some(&line));
+        CATransaction::commit();
+    }
+
     fn layout(&mut self) {
         let size = self.w.root.bounds().size;
         let (w, h) = (size.width, size.height);
@@ -4136,12 +4191,15 @@ impl App {
         let tab_h = if vertical { 0.0 } else { TAB_H };
         self.w.tabbar.setHidden(vertical);
         self.w.tabbar.setFrame(rect(0.0, top, w, TAB_H));
-        let content_y = top + tab_h;
+        // Right under the title bar the page starts a point early: its outline
+        // then ends the gap, which is as high as the one above the spaces.
+        let under_title = vertical && !fullscreen;
+        let content_y = if under_title { top - 1.0 } else { top + tab_h };
         let content_h = h - content_y - STATUS_H;
         // The page sits inside the window as a card. The bars and a docked
         // sidebar bring some of the margin with them; the status bar all of it.
         let page_x = if docked { side_w } else { PAGE_GAP };
-        let page_top = if content_y > 0.0 { PAGE_GAP / 2.0 } else { PAGE_GAP };
+        let page_top = if under_title { 0.0 } else if content_y > 0.0 { PAGE_GAP / 2.0 } else { PAGE_GAP };
         self.w.content.setFrame(rect(page_x, content_y + page_top, w - page_x - PAGE_GAP, content_h - page_top));
         // The sidebar slides in from the left edge and back out. Sliding
         // out, it stays on screen until the motion ends, then a follow-up
@@ -4158,13 +4216,11 @@ impl App {
         self.w.side_shown = shown;
         self.w.sidebar.setHidden(!shown && !sliding_out);
         self.w.sidebar.setFrame(rect(side_x, content_y, panel_w, content_h));
-        // Docked, the page's own edge is line enough.
-        self.w.side_rule.setHidden(docked || (!shown && !sliding_out));
-        self.w.side_rule.setFrame(rect(side_x + panel_w - 1.0, content_y, 1.0, content_h));
         self.w.side_peek.setHidden(!floating && !(sliding_out && !self.w.side_peek.isHidden()));
         self.w.side_peek.setFrame(rect(side_x, content_y, panel_w, content_h));
+        self.shape_peek(panel_w, content_h, page_top);
         if sliding_in {
-            for view in [&*self.w.sidebar as &NSView, &self.w.side_rule, &self.w.side_peek] {
+            for view in [&*self.w.sidebar as &NSView, &self.w.side_peek] {
                 Self::glide(view, -panel_w, false);
             }
         }
@@ -4296,8 +4352,8 @@ impl App {
         self.w.plus.setFrame(rect(x, y, 28.0, PILL_H));
 
         // Status line.
-        let cy = STATUS_H / 2.0;
         let by = ((STATUS_H - 22.0) / 2.0).floor();
+        let cy = by + 11.0;
         let mut bx = 8.0;
         for b in [&self.w.back, &self.w.forward, &self.w.reload] {
             b.0.setFrame(rect(bx, by, 26.0, 22.0));
@@ -5419,6 +5475,10 @@ impl App {
                 ok
             }
             "hover" | "unhover" => {
+                if rest == "reload" {
+                    self.hover(Role::Reload, 0, verb == "hover");
+                    return drop(reply.send(ok));
+                }
                 let index: usize = rest.parse().unwrap_or(0);
                 match self.w.tabs.get(index).map(|t| t.id) {
                     Some(id) => {
