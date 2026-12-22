@@ -4,16 +4,17 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.6.1</title>
-      <pubDate>Tue, 22 Dec 2026 06:03:27 +0000</pubDate>
-      <sparkle:version>0.6.1</sparkle:version>
-      <sparkle:shortVersionString>0.6.1</sparkle:shortVersionString>
+      <title>Dim 0.6.2</title>
+      <pubDate>Tue, 22 Dec 2026 06:44:08 +0000</pubDate>
+      <sparkle:version>0.6.2</sparkle:version>
+      <sparkle:shortVersionString>0.6.2</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h3>Dim 0.6.1</h3>
+      <description><![CDATA[<h3>Dim 0.6.2</h3>
 <ul>
-<li>Folders have a folder icon beside their name, in the sidebar and in the top bar. The open and close arrow is now at the right.</li>
+<li>Buttons on an extension’s own page that lead to a website now work, such as Sign in on 1Password’s setup page. The site opens in a new tab.</li>
+<li>Fixed a crash when an extension was switched off while its popup was still closing.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.1/Dim.dmg" sparkle:edSignature="3MPzq3gH5/SMyHJpOT08GIHUgNxoP5Nib/HUedVJk+Qbkncp0wCEEl21PzSLrR+p5cUayt5aokBdHRZCc/z3BA==" length="4018536" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.2/Dim.dmg" sparkle:edSignature="qeKBXxWsD8A5whqU8/SVkIQE2b1O3ZqXL0GFtMH25mWghuZWEzawPMqp+7xJsgoUX3jyG+V5woIi6RWoVVeOBA==" length="4023011" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
