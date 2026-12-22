@@ -4,22 +4,19 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.5.0</title>
-      <pubDate>Sun, 20 Dec 2026 13:43:25 +0000</pubDate>
-      <sparkle:version>0.5.0</sparkle:version>
-      <sparkle:shortVersionString>0.5.0</sparkle:shortVersionString>
+      <title>Dim 0.6.0</title>
+      <pubDate>Tue, 22 Dec 2026 03:09:32 +0000</pubDate>
+      <sparkle:version>0.6.0</sparkle:version>
+      <sparkle:shortVersionString>0.6.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h3>Dim 0.5.0</h3>
+      <description><![CDATA[<h3>Dim 0.6.0</h3>
 <ul>
-<li><b>Start page:</b> new tabs open on a search box and the sites you visit most.</li>
-<li><b>Welcome tour:</b> a short first-run setup that can be skipped. Reopen it from ⌘K with “Welcome Tour”.</li>
-<li><b>History page</b> (⌘Y) with search and per-entry removal. Site data can be cleared for one site or for all.</li>
-<li><b>Moving tabs:</b> right-click a tab for Move To a space or another window, or drag it onto a space in the top bar, which lights up as the target.</li>
-<li>Dragging a tab outside the window no longer leaves it stuck, and the dragged tab is see-through.</li>
-<li>Spaces always show their names. New Folder sits at the top of the tab list.</li>
-<li>The command palette is tidier.</li>
+<li><b>Smooth mouse scrolling:</b> pages glide with a mouse wheel instead of jumping a notch at a time.</li>
+<li><b>Switch spaces with a mouse:</b> hold ⌘ and scroll down for the next space, up for the previous one.</li>
+<li><b>Folder tabs can be closed for good:</b> the first close puts a tab to sleep, closing it again removes it from the folder.</li>
+<li><b>New look for pages:</b> each page sits in the window as a rounded card with a small border around it.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.5.0/Dim.dmg" sparkle:edSignature="xlb591UcHlXbp8AzUFqThz7ZFebzzGaiHpb3cXq9Frt1jpU/2ZYGsrgMOJj+DrY27C7UsssfDRsF2cXnrH1sBg==" length="4006988" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.0/Dim.dmg" sparkle:edSignature="M4ZiflwI20kKTgJRQGT/7VIJqbu3qjyQr+uM839GcYJtc+hYUl6hGudQQo6FhKILaBz+HH/2cIDcJeAGS5jOBQ==" length="4018329" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
