@@ -88,6 +88,8 @@ struct FolderDef {
 
 struct FolderView {
     row: Retained<DimView>,
+    icon: Retained<NSImageView>,
+    /// Open or closed, at the right end.
     chevron: Retained<NSImageView>,
     name: Retained<NSTextField>,
 }
@@ -3940,7 +3942,7 @@ impl App {
         let order = self.display_order(false);
         let n = order.len().max(1) as f64;
         // In the top bar, folder chips take their room before the tabs.
-        let chip_w = |fv: &FolderView| (30.0 + fv.name.fittingSize().width.ceil() + 8.0).min(160.0);
+        let chip_w = |fv: &FolderView| (28.0 + fv.name.fittingSize().width.ceil() + 24.0).min(176.0);
         let chips: f64 = self.w.folders.iter().zip(&self.w.folder_views).filter(|(f, _)| f.space == self.w.space).map(|(_, fv)| chip_w(fv) + 4.0).sum();
         // (The new-folder button and the divider are always there.)
         let avail = w - 16.0 - 32.0 - chips - 30.0 - 9.0;
@@ -3975,8 +3977,9 @@ impl App {
                     fv.row.setHidden(false);
                     fv.row.setFrame(rect(8.0, row_y, pill_w, 28.0));
                     fv.chevron.setImage(symbol_image(if f.open { "chevron.down" } else { "chevron.right" }, 8.5).as_deref());
-                    fv.chevron.setFrame(rect(8.0, 6.0, 16.0, 16.0));
-                    place(&fv.name, 30.0, 14.0, pill_w - 40.0);
+                    fv.icon.setFrame(rect(8.0, 6.0, 16.0, 16.0));
+                    fv.chevron.setFrame(rect(pill_w - 25.0, 6.0, 16.0, 16.0));
+                    place(&fv.name, 30.0, 14.0, pill_w - 60.0);
                 }
                 self.w.rows.push((row_y, 30.0, RowTarget::Folder(f.id)));
                 row_y += 30.0;
@@ -4016,8 +4019,9 @@ impl App {
                     fv.row.setHidden(false);
                     fv.row.setFrame(rect(x, y, fw, PILL_H));
                     fv.chevron.setImage(symbol_image(if f.open { "chevron.down" } else { "chevron.right" }, 8.5).as_deref());
-                    fv.chevron.setFrame(rect(6.0, (PILL_H - 16.0) / 2.0, 16.0, 16.0));
-                    place(&fv.name, 24.0, PILL_H / 2.0, fw - 30.0);
+                    fv.icon.setFrame(rect(7.0, (PILL_H - 16.0) / 2.0, 16.0, 16.0));
+                    fv.chevron.setFrame(rect(fw - 21.0, (PILL_H - 16.0) / 2.0, 16.0, 16.0));
+                    place(&fv.name, 28.0, PILL_H / 2.0, fw - 50.0);
                     self.w.rows.push((x, fw + 4.0, RowTarget::Folder(f.id)));
                     x += fw + 4.0;
                 }
@@ -4271,12 +4275,14 @@ impl App {
         for f in &self.w.folders {
             let row = DimView::new(self.mtm, Role::Folder, f.id);
             set_radius(&row, 7.0);
+            let icon = symbol(self.mtm, "folder.fill", 11.0, &rgb(MUTED, 1.0));
             let chevron = symbol(self.mtm, "chevron.right", 8.5, &rgb(FAINT, 1.0));
             let name = label(self.mtm, &f.name, &font(12.0, false, true), &rgb(MUTED, 1.0));
+            row.addSubview(&icon);
             row.addSubview(&chevron);
             row.addSubview(&name);
             self.w.strip.addSubview(&row);
-            self.w.folder_views.push(FolderView { row, chevron, name });
+            self.w.folder_views.push(FolderView { row, icon, chevron, name });
         }
         // Layout moves the rows to whichever tab strip is showing.
         self.w.pills_vertical = None;
