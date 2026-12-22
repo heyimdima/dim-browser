@@ -23,14 +23,26 @@ export DIM_TEST_PROMPT=hello DIM_TEST_AUTH=dim:secret DIM_TEST_UPLOAD="$TMP/uplo
 export DIM_TEST_PERMISSION=deny
 mkdir -p "$DIM_DATA_DIR" "$DIM_DOWNLOAD_DIR"
 HOSTS="$TMP/hosts"; export DIM_TEST_HOSTS="$HOSTS"
-export DIM_TEST_BROWSERS="$TMP/browsers" DIM_TEST_BRIDGE_ID=anjgddnidppllmjnjobpkdnamhaojfge
-for v in 0.9 1.0; do
-  d="$DIM_TEST_BROWSERS/Arc/User Data/Default/Extensions/$DIM_TEST_BRIDGE_ID/${v}_0"
-  mkdir -p "$d"; cp -R tests/ext/bridge/ "$d/"; sed -i '' "s/\"version\": \"1.0\"/\"version\": \"$v\"/" "$d/manifest.json"
-done
+# Stands in for Mozilla's add-ons site: `publish VERSION [broken|tampered]`.
+export DIM_TEST_ADDONS="file://$TMP/addons"
+publish() { python3 - "$TMP/addons" "$@" <<'P'
+import hashlib,json,os,sys,zipfile
+out,version,how=sys.argv[1],sys.argv[2],(sys.argv[3:] or [""])[0]; os.makedirs(out,exist_ok=True); file=f"{out}/{version}.xpi"
+with zipfile.ZipFile(file,"w") as z:
+    for d,_,names in os.walk("tests/ext/bridge"):
+        for n in names:
+            p=os.path.join(d,n); b=open(p,"rb").read()
+            if n=="manifest.json": b=json.dumps({**json.loads(b),"version":version}).encode()
+            if n=="background.js" and how=="broken": b=b'import "./gone.js";\n'+b
+            z.writestr(os.path.relpath(p,"tests/ext/bridge"),b)
+sha=hashlib.sha256(open(file,"rb").read()).hexdigest()
+if how=="tampered": open(file,"ab").write(b"x")
+json.dump({"guid":"{dim-bridge-test}","current_version":{"version":version,"file":{"url":f"file://{file}","hash":"sha256:"+sha}}},open(f"{out}/info.json","w"))
+P
+}
 mkdir -p "$HOSTS"; cp tests/hosts/echo.py "$HOSTS/"
 for h in echo:anjgddnidppllmjnjobpkdnamhaojfge stranger:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; do
-  printf '{"name":"dim.%s","type":"stdio","path":"%s/echo.py","allowed_origins":["chrome-extension://%s/"]}' "${h%%:*}" "$HOSTS" "${h#*:}" > "$HOSTS/dim.${h%%:*}.json"
+  printf '{"name":"dim.%s","type":"stdio","path":"%s/echo.py","allowed_origins":["chrome-extension://%s/"],"allowed_extensions":["{dim-bridge-test}"]}' "${h%%:*}" "$HOSTS" "${h#*:}" > "$HOSTS/dim.${h%%:*}.json"
 done
 echo "upload" > "$DIM_TEST_UPLOAD"
 
@@ -533,18 +545,6 @@ check "switching it off hangs up too" "1 0" "$before $(echoes)"
 check "disable unloads it" "0 False" "$(j "str(len(s['extensions']))+' '+str(s['ext_items'][0]['enabled'])")"
 q ext toggle 0; until_is "len(s['extensions'])" 1
 check "enable loads it again" 1 "$(j "len(s['extensions'])")"
-# 1Password's Chrome extension, borrowed from another browser (a stand-in here).
-q ext bridge; until_is "'popup/index.html?' in a.get('url','')" True 12
-check "an extension from another browser runs with what WebKit lacks" "socket+idle+download+notify+0+false" "$(j "a['url'].split('?')[-1]")"
-check "its download is saved" from-extension "$(cat "$DIM_DOWNLOAD_DIR/ext-saved.txt" 2>/dev/null)"
-check "from the newest copy, left as it was" "1.0 True False" "$(python3 - "$DIM_TEST_BROWSERS" "$DIM_DATA_DIR" <<'P'
-import glob,json,sys
-src=json.load(open(glob.glob(sys.argv[1]+"/Arc/*/*/Extensions/*/1.0_0/manifest.json")[0])); own=json.load(open(sys.argv[2]+"/extensions/1password-app/manifest.json"))
-print(own["version"], *["service_worker" in m["background"] for m in (src, own)])
-P
-)"
-q cmd close-tab; q ext remove 1; until_is "len(s['extensions'])" 1
-q cmd close-tab
 fi
 
 if section windows; then
@@ -614,6 +614,42 @@ check "finished downloads are remembered" True "$(j "any(d[0]=='attached.txt' fo
 q downloads toggle; sleep 0.3
 check "and so is the paused one, still resumable" True "$(j "any(r[0]=='stopped' and r[1].startswith('slow') and r[2].startswith('Paused at') for r in s['dl']['rows'])")"
 q downloads toggle
+fi
+
+if section addons; then
+echo "1Password's extension"
+EXT="$DIM_DATA_DIR/extensions"
+# Relaunch, as if it were time to look for updates.
+again() { q quit; wait "$APP_PID" 2>/dev/null; APP_PID=; rm -f "$EXT/1password-app.checked"; launch; }
+# Wait for a file the background check leaves behind.
+wait_for() { local n=100; until [ -e "$1" ] || [ $n = 0 ]; do sleep 0.1; n=$((n-1)); done; }
+RAN="socket+idle+download+notify+0+false+program"
+publish 1.0 tampered; q ext bridge; sleep 2
+check "a download that fails its checksum is refused" "0 no" "$(j "len(s['extensions'])") $([ -e "$EXT/1password-app" ] && echo yes || echo no)"
+publish 1.0; q ext bridge; until_is "a.get('url','').split('?')[-1]" "1.0+$RAN" 12
+check "it is fetched and runs with what WebKit lacks" "1.0+$RAN" "$(j "a['url'].split('?')[-1]")"
+check "its download is saved" from-extension "$(cat "$DIM_DOWNLOAD_DIR/ext-saved.txt" 2>/dev/null)"
+publish 1.1; again; wait_for "$EXT/1password-app.next/dim-source"
+check "an update waits for the next launch" "1.0 firefox" "$(cut -d' ' -f1,2 "$EXT/1password-app/dim-source")"
+publish 1.2 broken; again; until_is "any('?1.1+$RAN' in t['url'] for t in T)" True 12
+check "and is then in use" True "$(j "any('?1.1+$RAN' in t['url'] for t in T)")"
+wait_for "$EXT/1password-app.next/dim-source"
+TABS=$(j "len(T)"); again; wait_for "$EXT/1password-app.bad"; until_is "len(T)>$TABS" True 12
+check "an update that does not start is undone" "1.1+$RAN 1.1 firefox" "$(j "a['url'].split('?')[-1]") $(cut -d' ' -f1,2 "$EXT/1password-app/dim-source")"
+again; sleep 2
+check "and not tried again" "no 1" "$([ -e "$EXT/1password-app.next" ] && echo yes || echo no) $(j "len(s['extensions'])")"
+fi
+
+if section lists; then
+echo "filter lists"
+# Lists on disk that are newer than the compiled ones, so the old go.
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+export DIM_DATA_DIR="$TMP/lists"; mkdir -p "$DIM_DATA_DIR/filters"
+for f in easylist easyprivacy; do printf '[Adblock Plus 2.0]\n||ads-%s.example^\n' $f > "$DIM_DATA_DIR/filters/$f.txt"; done
+echo "dim-full-old-0" > "$DIM_DATA_DIR/filters/active.txt"
+DIM_FILTER_LISTS=1 launch; until_is "s['blocker']['full_lists']" 1 10; sleep 1
+check "updated lists replace the old ones" "1 False" "$(j "str(s['blocker']['full_lists'])+' '+str(s['blocker']['building'])")"
+check "and Dim is still running" yes "$(kill -0 "$APP_PID" 2>/dev/null && echo yes || echo no)"
 fi
 
 if section keeper; then

@@ -293,6 +293,18 @@ fn data_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
     }
 }
 
+/// Where compiled block lists are kept; also one per profile.
+fn rule_store(mtm: MainThreadMarker) -> Option<Retained<WKContentRuleListStore>> {
+    match std::env::var_os("DIM_DATA_DIR") {
+        Some(dir) => {
+            let dir = std::path::PathBuf::from(dir).join("rules");
+            let url = NSURL::fileURLWithPath_isDirectory(&ns(&dir.to_string_lossy()), true);
+            unsafe { WKContentRuleListStore::storeWithURL(Some(&url), mtm) }
+        }
+        None => unsafe { WKContentRuleListStore::defaultStore(mtm) },
+    }
+}
+
 fn extension_controller(mtm: MainThreadMarker) -> Retained<WKWebExtensionController> {
     unsafe {
         let config = if std::env::var_os("DIM_EPHEMERAL").is_some() {
@@ -409,7 +421,12 @@ pub enum Event {
     /// Something an extension wants to say.
     Notice(String),
     /// Another browser's 1Password extension, if there is one.
-    BridgeFound(Option<crate::bridge::Source>),
+    /// Can 1Password's extension for its Mac app be offered?
+    BridgeFound(bool),
+    /// It was downloaded, for adding.
+    BridgeFetched(Result<(), String>),
+    /// Its background started, or did not.
+    BridgeRan(bool),
     Control(String, Sender<String>),
 }
 
@@ -597,7 +614,8 @@ pub struct App {
     /// The extension popup shown last.
     ext_popup: Option<Retained<WKWebExtensionAction>>,
     /// 1Password's Chrome extension, as another browser has it.
-    bridge: Option<crate::bridge::Source>,
+    bridge: bool,
+    bridge_busy: bool,
     /// Path of each running extension, same order.
     ext_paths: Vec<String>,
     /// Every extension the user added (running or switched off).
@@ -1063,7 +1081,8 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         ext_controller: extension_controller(mtm),
         extensions: Vec::new(),
         ext_popup: None,
-        bridge: None,
+        bridge: false,
+        bridge_busy: false,
         ext_paths: Vec::new(),
         ext_items: Vec::new(),
         safari_found: Vec::new(),
@@ -2229,6 +2248,20 @@ impl App {
                 self.bridge = found;
                 self.rebuild_ext_menu();
             }
+            Event::BridgeFetched(result) => {
+                self.bridge_busy = false;
+                match result {
+                    Ok(()) => {
+                        let path = crate::bridge::settle(&self.data_dir.join("extensions"));
+                        self.parse_extension(&path.to_string_lossy(), false, true);
+                    }
+                    Err(e) => {
+                        eprintln!("dim: 1Password was not added: {e}");
+                        self.set_notice("1Password could not be downloaded; try again later");
+                    }
+                }
+            }
+            Event::BridgeRan(ready) => self.bridge_ran(ready),
             Event::ExtMenu(tag) => self.ext_menu_action(tag),
             Event::ExtActivate(id) => {
                 if let Some(i) = self.index_of(id) {
@@ -2693,13 +2726,13 @@ impl App {
         for item in self.ext_items.clone() {
             if item.enabled {
                 if is_bridge(&item.path) {
-                    // Follow the other browser's updates. Without it, the
-                    // copy from last time keeps working.
-                    if let Some(source) = crate::bridge::find() {
-                        if let Err(e) = crate::bridge::prepare(&source, &dir) {
+                    crate::bridge::settle(&dir);
+                    let dir = dir.clone();
+                    std::thread::spawn(move || {
+                        if let Err(e) = crate::bridge::fetch(&dir, false) {
                             eprintln!("dim: 1Password was not updated: {e}");
                         }
-                    }
+                    });
                 }
                 self.parse_extension(&item.path, item.safari, false);
             }
@@ -2713,7 +2746,7 @@ impl App {
                 let text = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
                 let found: Vec<String> = text.lines().filter_map(|l| l.find('/').map(|i| l[i..].trim().to_string())).filter(|p| p.ends_with(".appex")).collect();
                 dispatch2::DispatchQueue::main().exec_async(move || dispatch(Event::SafariExtensions(found)));
-                let bridge = crate::bridge::find();
+                let bridge = crate::bridge::available();
                 dispatch2::DispatchQueue::main().exec_async(move || dispatch(Event::BridgeFound(bridge)));
             })
             .ok();
@@ -2825,9 +2858,28 @@ impl App {
         }
     }
 
-    /// The browser to take 1Password's extension from, unless it is added.
-    fn bridge_offer(&self) -> Option<&'static str> {
-        self.bridge.as_ref().filter(|_| !self.ext_items.iter().any(|i| is_bridge(&i.path))).map(|b| b.browser)
+    /// Offer 1Password's extension for its Mac app, unless it is added.
+    fn bridge_offer(&self) -> bool {
+        self.bridge && !self.ext_items.iter().any(|i| is_bridge(&i.path))
+    }
+
+    /// An update of 1Password's extension that does not start is undone.
+    fn bridge_ran(&mut self, ready: bool) {
+        let dir = self.data_dir.join("extensions");
+        if ready {
+            return crate::bridge::started(&dir);
+        }
+        eprintln!("dim: 1Password's extension did not start");
+        let Some(item) = self.ext_items.iter().find(|i| i.enabled && is_bridge(&i.path)).cloned() else { return };
+        if !crate::bridge::can_go_back(&dir) {
+            return;
+        }
+        self.unload_extension(&item.path);
+        if let Err(e) = crate::bridge::go_back(&dir) {
+            eprintln!("dim: could not go back to the earlier 1Password: {e}");
+        }
+        self.parse_extension(&item.path, item.safari, false);
+        self.rebuild_ext_menu();
     }
 
     /// WebKit's tracking prevention clears what sites nobody visits have
@@ -2911,8 +2963,8 @@ impl App {
             let app = path.split('/').find(|c| c.ends_with(".app")).map(|c| c.trim_end_matches(".app").to_string()).unwrap_or_else(|| label_of(path));
             menu.addItem(&make(&format!("Add “{app}” (installed for Safari)…"), ((k as isize) << 8) | 4, false));
         }
-        if let Some(browser) = self.bridge_offer() {
-            menu.addItem(&make(&format!("Add 1Password with Its Mac App (from {browser})…"), 5, false));
+        if self.bridge_offer() {
+            menu.addItem(&make("Add 1Password with Its Mac App…", 5, false));
         }
         menu.addItem(&make("Add Unpacked Extension…", 3, false));
         self.sync_settings_extensions();
@@ -2983,14 +3035,16 @@ impl App {
                 }
             }
             5 => {
-                let Some(source) = self.bridge.clone() else { return };
-                match crate::bridge::prepare(&source, &self.data_dir.join("extensions")) {
-                    Ok(path) => self.parse_extension(&path.to_string_lossy(), false, true),
-                    Err(e) => {
-                        eprintln!("dim: 1Password was not copied: {e}");
-                        self.set_notice("1Password could not be added");
-                    }
+                if self.bridge_busy || !self.bridge_offer() {
+                    return;
                 }
+                self.bridge_busy = true;
+                self.set_notice("getting 1Password from Mozilla’s add-ons site…");
+                let dir = self.data_dir.join("extensions");
+                std::thread::spawn(move || {
+                    let result = crate::bridge::fetch(&dir, true);
+                    dispatch2::DispatchQueue::main().exec_async(move || dispatch(Event::BridgeFetched(result)));
+                });
             }
             _ => {}
         }
@@ -3076,7 +3130,7 @@ impl App {
 
     /// Fetch the compiled rule list, compiling it only when the rules changed.
     fn load_rules(&mut self) {
-        let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(self.mtm) }) else { return };
+        let Some(store) = rule_store(self.mtm) else { return };
         let json = blocker::rules(&blocker::extra_hosts(&self.data_dir));
         let id = ns(&blocker::identifier(&json));
         let (store2, id2) = (store.clone(), id.clone());
@@ -3115,7 +3169,7 @@ impl App {
             return;
         }
         let ids = blocker::active_ids(&self.data_dir);
-        let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(self.mtm) }) else { return };
+        let Some(store) = rule_store(self.mtm) else { return };
         self.full_pending.clear();
         self.full_expected = ids.len();
         for id in &ids {
@@ -3152,7 +3206,7 @@ impl App {
         if !self.full.is_empty() && ids == blocker::active_ids(&self.data_dir) {
             return; // nothing changed upstream
         }
-        let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(self.mtm) }) else { return };
+        let Some(store) = rule_store(self.mtm) else { return };
         self.full_pending.clear();
         self.full_expected = chunks.len();
         for chunk in chunks {
@@ -3189,9 +3243,11 @@ impl App {
         self.apply_rules();
         if fresh {
             blocker::set_active_ids(&self.data_dir, &ids);
-            if let Some(store) = unsafe { WKContentRuleListStore::defaultStore(self.mtm) } {
+            if let Some(store) = rule_store(self.mtm) {
                 for stale in old.iter().filter(|o| !ids.contains(o)) {
-                    unsafe { store.removeContentRuleListForIdentifier_completionHandler(Some(&ns(stale)), None) };
+                    // WebKit calls the handler without checking for one.
+                    let done = RcBlock::new(|_: *mut NSError| {});
+                    unsafe { store.removeContentRuleListForIdentifier_completionHandler(Some(&ns(stale)), Some(&done)) };
                 }
             }
             self.set_notice(&format!("filter lists ready: {total} rules"));

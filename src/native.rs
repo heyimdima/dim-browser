@@ -133,6 +133,14 @@ pub fn message(message: &AnyObject, app: Option<&NSString>, ctx: &WKWebExtension
             crate::host::close_all(ctx);
             return Ok(json!(true));
         }
+        if parsed["name"] == "background-ready" || parsed["name"] == "background-failed" {
+            // Later: this may stop the extension that is asking.
+            if unsafe { ctx.uniqueIdentifier() }.to_string() == format!("dim-{}", crate::bridge::FOLDER) {
+                let ready = parsed["name"] == "background-ready";
+                dispatch2::DispatchQueue::main().exec_async(move || crate::app::dispatch(crate::app::Event::BridgeRan(ready)));
+            }
+            return Ok(json!(true));
+        }
         answer(&parsed).map_err(|e| error(&e))
     });
     match result {

@@ -1,8 +1,7 @@
 {
- "manifest_version": 3,
+ "manifest_version": 2,
  "name": "Dim Bridge Test",
  "version": "1.0",
- "key": "RGltIHRlc3QgZXh0ZW5zaW9uIGtleQ==",
  "permissions": [
   "nativeMessaging",
   "storage",
@@ -12,16 +11,18 @@
   "notifications",
   "webNavigation",
   "privacy",
-  "management"
- ],
- "host_permissions": [
+  "management",
   "<all_urls>"
  ],
- "action": {
+ "background": {
+  "page": "background/background.html"
+ },
+ "browser_action": {
   "default_popup": "popup/index.html"
  },
- "background": {
-  "service_worker": "background/background.js",
-  "type": "module"
+ "applications": {
+  "gecko": {
+   "id": "{dim-bridge-test}"
+  }
  }
 }

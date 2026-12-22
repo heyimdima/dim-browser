@@ -1,5 +1,5 @@
 // Uses what 1Password's extension does and WebKit lacks; e2e.sh reads the page
-// this opens. Making the WebSocket froze it when run as a service worker.
+// this opens. A page as in Firefox: the WebSocket froze it as a service worker.
 const out = [];
 chrome.webNavigation.onCreatedNavigationTarget.addListener(() => {});
 chrome.storage.managed.onChanged.addListener(() => {});
@@ -11,4 +11,10 @@ await chrome.downloads.download({ url: "data:text/plain,from-extension", filenam
 out.push("download");
 await chrome.notifications.create({ title: "Hello", message: "there" });
 out.push("notify", String((await chrome.management.getAll()).length), String((await chrome.privacy.services.passwordSavingEnabled.get({})).value));
-chrome.tabs.create({ url: chrome.runtime.getURL("popup/index.html") + "?" + out.join("+") });
+out.push(await new Promise(done => {
+  const port = chrome.runtime.connectNative("dim.echo");
+  port.onMessage.addListener(() => { done("program"); port.disconnect(); });
+  port.onDisconnect.addListener(() => done("no program"));
+  port.postMessage({ n: 1 });
+}));
+chrome.tabs.create({ url: chrome.runtime.getURL("popup/index.html") + "?" + chrome.runtime.getManifest().version + "+" + out.join("+") });

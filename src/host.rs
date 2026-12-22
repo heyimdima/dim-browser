@@ -36,39 +36,70 @@ unsafe extern "C" {
     fn CC_SHA256(data: *const u8, len: u32, out: *mut u8) -> *mut u8;
 }
 
-/// The extension's Chrome identity, which follows from the public key in its
-/// manifest. Extensions without one have none.
-fn identity(ctx: &WKWebExtensionContext) -> Option<String> {
+/// Who an extension is to a desktop program.
+#[derive(Clone, PartialEq, Debug)]
+enum Identity {
+    /// Follows from the public key in the manifest.
+    Chrome(String),
+    /// Merely stated in the manifest; Firefox relies on Mozilla's signature.
+    Firefox(String),
+}
+
+/// Extensions with neither a key nor a trusted Firefox id have none.
+fn identity(ctx: &WKWebExtensionContext) -> Option<Identity> {
     let manifest = unsafe { ctx.webExtension().manifest() };
-    let key = manifest.objectForKey(ns_string!("key"))?.downcast::<NSString>().ok()?;
-    id_of_key(&key.to_string())
+    if let Some(key) = manifest.objectForKey(ns_string!("key")).and_then(|k| k.downcast::<NSString>().ok()) {
+        return id_of_key(&key.to_string()).map(Identity::Chrome);
+    }
+    // Anyone can state an id, so only the copy Dim itself fetched may.
+    if unsafe { ctx.uniqueIdentifier() }.to_string() != format!("dim-{}", crate::bridge::FOLDER) {
+        return None;
+    }
+    let data = unsafe { NSJSONSerialization::dataWithJSONObject_options_error(&manifest, NSJSONWritingOptions(0)) }.ok()?;
+    let manifest: Value = serde_json::from_slice(&data.to_vec()).ok()?;
+    let id = ["browser_specific_settings", "applications"].iter().find_map(|k| manifest[*k]["gecko"]["id"].as_str())?;
+    Some(Identity::Firefox(id.into()))
 }
 
 /// The Chrome id that a manifest's `key` stands for.
-pub fn id_of_key(key: &str) -> Option<String> {
+fn id_of_key(key: &str) -> Option<String> {
     let bytes = NSData::initWithBase64EncodedString_options(NSData::alloc(), &NSString::from_str(key), NSDataBase64DecodingOptions(0))?.to_vec();
     Some(id_of(&bytes))
 }
 
-pub fn id_of(key: &[u8]) -> String {
+pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut hash = [0u8; 32];
-    unsafe { CC_SHA256(key.as_ptr(), key.len() as u32, hash.as_mut_ptr()) };
-    hash[..16].iter().flat_map(|b| [b >> 4, b & 15]).map(|n| (b'a' + n) as char).collect()
+    unsafe { CC_SHA256(data.as_ptr(), data.len() as u32, hash.as_mut_ptr()) };
+    hash
 }
 
-fn allowed(manifest: &Value, name: &str, origin: &str) -> Option<PathBuf> {
-    let listed = manifest["allowed_origins"].as_array()?.iter().any(|o| o.as_str() == Some(origin));
+pub fn id_of(key: &[u8]) -> String {
+    sha256(key)[..16].iter().flat_map(|b| [b >> 4, b & 15]).map(|n| (b'a' + n) as char).collect()
+}
+
+fn allowed(manifest: &Value, name: &str, who: &Identity) -> Option<PathBuf> {
+    let (list, entry) = match who {
+        Identity::Chrome(id) => ("allowed_origins", format!("chrome-extension://{id}/")),
+        Identity::Firefox(id) => ("allowed_extensions", id.clone()),
+    };
+    let listed = manifest[list].as_array()?.iter().any(|o| o.as_str() == Some(&entry));
     let path = PathBuf::from(manifest["path"].as_str()?);
     (manifest["name"].as_str() == Some(name) && manifest["type"].as_str() == Some("stdio") && listed && path.is_absolute()).then_some(path)
 }
 
-fn find(name: &str, origin: &str) -> Option<PathBuf> {
+/// The program, and the arguments its browser would start it with.
+fn find(name: &str, who: &Identity) -> Option<(PathBuf, Vec<String>)> {
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_') {
         return None;
     }
     let home = PathBuf::from(std::env::var_os("HOME")?);
     let dirs = if std::env::var_os("DIM_TEST").is_some() {
         vec![PathBuf::from(std::env::var_os("DIM_TEST_HOSTS")?)]
+    } else if matches!(who, Identity::Firefox(_)) {
+        vec![
+            home.join("Library/Application Support/Mozilla/NativeMessagingHosts"),
+            PathBuf::from("/Library/Application Support/Mozilla/NativeMessagingHosts"),
+        ]
     } else {
         vec![
             home.join("Library/Application Support/Google/Chrome/NativeMessagingHosts"),
@@ -78,9 +109,19 @@ fn find(name: &str, origin: &str) -> Option<PathBuf> {
         ]
     };
     dirs.iter().find_map(|d| {
-        let text = std::fs::read(d.join(format!("{name}.json"))).ok()?;
-        allowed(&serde_json::from_slice(&text).ok()?, name, origin)
+        let file = d.join(format!("{name}.json"));
+        let path = allowed(&serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?, name, who)?;
+        let args = match who {
+            Identity::Chrome(id) => vec![format!("chrome-extension://{id}/")],
+            Identity::Firefox(id) => vec![file.to_string_lossy().to_string(), id.clone()],
+        };
+        Some((path, args))
     })
+}
+
+/// Is the program `name` installed, and does it accept this Firefox extension?
+pub fn accepts(name: &str, id: &str) -> bool {
+    find(name, &Identity::Firefox(id.into())).is_some_and(|(program, _)| program.is_file())
 }
 
 fn read_frame(from: &mut impl Read) -> Option<Vec<u8>> {
@@ -104,9 +145,8 @@ fn frame(body: &[u8]) -> Vec<u8> {
 /// Start the program called `name` and join it to `port`. False when there is
 /// no such program or it does not accept this extension.
 pub fn connect(name: &str, port: Retained<WKWebExtensionMessagePort>, ctx: &WKWebExtensionContext) -> bool {
-    let Some(origin) = identity(ctx).map(|id| format!("chrome-extension://{id}/")) else { return false };
-    let Some(path) = find(name, &origin) else { return false };
-    let child = Command::new(&path).arg(&origin).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let Some((path, args)) = identity(ctx).and_then(|who| find(name, &who)) else { return false };
+    let child = Command::new(&path).args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     let Ok(mut child) = child else { return false };
     let id = child.id();
     let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else { return false };
@@ -191,10 +231,15 @@ mod tests {
     #[test]
     fn only_listed_extensions() {
         let m = json!({"name": "com.a.b", "type": "stdio", "path": "/x/y", "allowed_origins": ["chrome-extension://abc/"]});
-        assert_eq!(allowed(&m, "com.a.b", "chrome-extension://abc/"), Some(PathBuf::from("/x/y")));
-        assert_eq!(allowed(&m, "com.a.b", "chrome-extension://abd/"), None);
-        assert_eq!(allowed(&m, "com.a.c", "chrome-extension://abc/"), None);
-        assert_eq!(find("../evil", "chrome-extension://abc/"), None);
+        let chrome = |id: &str| Identity::Chrome(id.into());
+        assert_eq!(allowed(&m, "com.a.b", &chrome("abc")), Some(PathBuf::from("/x/y")));
+        assert_eq!(allowed(&m, "com.a.b", &chrome("abd")), None);
+        assert_eq!(allowed(&m, "com.a.c", &chrome("abc")), None);
+        assert_eq!(allowed(&m, "com.a.b", &Identity::Firefox("abc".into())), None);
+        let m = json!({"name": "com.a.b", "type": "stdio", "path": "/x/y", "allowed_extensions": ["{abc}"]});
+        assert_eq!(allowed(&m, "com.a.b", &Identity::Firefox("{abc}".into())), Some(PathBuf::from("/x/y")));
+        assert_eq!(allowed(&m, "com.a.b", &chrome("{abc}")), None);
+        assert!(find("../evil", &chrome("abc")).is_none());
     }
 
     #[test]
