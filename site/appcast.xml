@@ -4,19 +4,16 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.6.0</title>
-      <pubDate>Tue, 22 Dec 2026 03:09:32 +0000</pubDate>
-      <sparkle:version>0.6.0</sparkle:version>
-      <sparkle:shortVersionString>0.6.0</sparkle:shortVersionString>
+      <title>Dim 0.6.1</title>
+      <pubDate>Tue, 22 Dec 2026 06:03:27 +0000</pubDate>
+      <sparkle:version>0.6.1</sparkle:version>
+      <sparkle:shortVersionString>0.6.1</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h3>Dim 0.6.0</h3>
+      <description><![CDATA[<h3>Dim 0.6.1</h3>
 <ul>
-<li><b>Smooth mouse scrolling:</b> pages glide with a mouse wheel instead of jumping a notch at a time.</li>
-<li><b>Switch spaces with a mouse:</b> hold ⌘ and scroll down for the next space, up for the previous one.</li>
-<li><b>Folder tabs can be closed for good:</b> the first close puts a tab to sleep, closing it again removes it from the folder.</li>
-<li><b>New look for pages:</b> each page sits in the window as a rounded card with a small border around it.</li>
+<li>Folders have a folder icon beside their name, in the sidebar and in the top bar. The open and close arrow is now at the right.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.0/Dim.dmg" sparkle:edSignature="M4ZiflwI20kKTgJRQGT/7VIJqbu3qjyQr+uM839GcYJtc+hYUl6hGudQQo6FhKILaBz+HH/2cIDcJeAGS5jOBQ==" length="4018329" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.1/Dim.dmg" sparkle:edSignature="3MPzq3gH5/SMyHJpOT08GIHUgNxoP5Nib/HUedVJk+Qbkncp0wCEEl21PzSLrR+p5cUayt5aokBdHRZCc/z3BA==" length="4018536" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
