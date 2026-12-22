@@ -23,23 +23,28 @@ use std::ffi::c_void;
 use std::sync::mpsc::Sender;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "ink_ui.rs"]
+mod ink_ui;
+use ink_ui::{Ink, InkDef, InkSession, InkUi};
+
 // Look.
 const BG: u32 = 0x0D0F12;
 const TEXT: u32 = 0xE3E7ED;
 const MUTED: u32 = 0x8F98A8;
 const FAINT: u32 = 0x5B6474;
 const ACCENT: u32 = 0x74A7FF;
-/// The page's outline belongs to the gap above the buttons, and the window's
-/// edge eats into the one below: a point more there makes them look equal.
-const STATUS_H: f64 = 29.0;
+/// The bar at the bottom is as high as the title bar at the top, and both are
+/// four times the margin at the sides.
+const STATUS_H: f64 = 4.0 * PAGE_GAP;
 const PILL_H: f64 = 26.0;
 /// Space above and below each row at the top: spaces, tabs, then the page.
 const BAR_GAP: f64 = 6.0;
-/// The row of tabs with the gap below it, which the page's outline ends.
-const TAB_H: f64 = PILL_H + BAR_GAP - 1.0;
+/// The row of tabs with the gap below it.
+const TAB_H: f64 = PILL_H + BAR_GAP;
 /// The page is a rounded card with this much window showing around it.
 const PAGE_GAP: f64 = 8.0;
-const PAGE_RADIUS: f64 = 10.0;
+/// The window's own corners (about 16) less the margin, so the curves nest.
+const PAGE_RADIUS: f64 = 8.0;
 const SIDE_ROW_H: f64 = 30.0;
 const SIDEBAR_W: i32 = 280;
 /// How long every animation in Dim takes, in seconds. Short on purpose:
@@ -63,6 +68,9 @@ const SPACE_COLORS: &[(&str, u32)] = &[
 struct SpaceDef {
     name: String,
     color: u32,
+    /// Its theme, if one was painted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ink: Option<InkDef>,
 }
 
 /// `spaces.json`: the spaces, plus which space each saved tab is in
@@ -117,6 +125,9 @@ struct ExtItem {
     /// cannot recognise anyone by it.
     #[serde(default = "new_host")]
     host: String,
+    /// What it calls itself, for when it is switched off.
+    #[serde(default)]
+    name: String,
 }
 
 fn new_host() -> String {
@@ -384,6 +395,8 @@ pub enum Event {
     FindCount(String, usize),
     /// Refresh the progress readout while downloads run.
     DownloadTick,
+    /// Painting a space's ink.
+    Ink(Ink),
     /// A tab is being dragged: pointer in window coordinates.
     TabDrag { id: u32, x: f64, y: f64, done: bool },
     /// Sidebar resize: pointer x in the window, and whether the drag ended.
@@ -570,6 +583,8 @@ pub struct Win {
     /// in the tab it was grabbed.
     drag_ghost: Option<Retained<NSWindow>>,
     drag_grab: (f64, f64),
+    /// The picture behind the chrome, when the space has one.
+    ink: InkUi,
     spaces: Vec<SpaceDef>,
     /// The space on screen.
     space: usize,
@@ -596,6 +611,7 @@ pub struct Win {
     ext_buttons: Vec<(Retained<DimView>, Retained<NSImageView>)>,
     /// The extensions button: opens the list of extensions and ways to add one.
     ext_all: (Retained<DimView>, Retained<NSImageView>),
+    ext_panel: ExtPanel,
     dl: DownloadsUi,
     /// Holds the active web view. Not flipped: WebKit docks its inspector
     /// at this view's bottom edge.
@@ -678,6 +694,9 @@ pub struct App {
     test: bool,
     /// Inside `animated`: layout changes are being animated.
     in_motion: bool,
+    /// The ink being painted, and how its knobs were left last time.
+    ink: Option<InkSession>,
+    ink_last: crate::ink::Settings,
 }
 
 thread_local! {
@@ -1000,8 +1019,14 @@ fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, bounds: Opt
     hint.addSubview(&hint_text);
     status.addSubview(&hint);
 
+    let glass: Vec<Retained<NSView>> = vec![Retained::into_super(fx), tint.clone(), Retained::into_super(peek_fx), peek_tint];
+    let ink = InkUi::new(mtm, &root, &tint, &peek_shape, glass);
+
     let palette = build_palette(mtm, &root, &handler);
+    palette.fx.addSubview_positioned_relativeTo(&ink.cards[ink_ui::PALETTE].view, NSWindowOrderingMode::Below, Some(&palette.glass));
     let dl = build_downloads(mtm, &status);
+    dl.panel.addSubview_positioned_relativeTo(&ink.cards[ink_ui::DOWNLOADS].view, NSWindowOrderingMode::Below, None);
+    let ext_panel = ExtPanel::new(mtm, &ink.cards[ink_ui::EXTENSIONS].view);
     let ext_all = icon_button(mtm, Role::Extensions, "puzzlepiece.extension", 12.0, &rgb(MUTED, 1.0));
     ext_all.0.setToolTip(Some(ns_string!("Extensions")));
     status.addSubview(&ext_all.0);
@@ -1035,6 +1060,7 @@ fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, bounds: Opt
         side_peek,
         side_resize,
         ext_all,
+        ext_panel,
         dl,
         content,
         progress,
@@ -1056,6 +1082,7 @@ fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, bounds: Opt
         dragging: false,
         drag_ghost: None,
         drag_grab: (0.0, 0.0),
+        ink,
         spaces: Vec::new(),
         space: 0,
         space_last: HashMap::new(),
@@ -1151,6 +1178,8 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         ephemeral: std::env::var_os("DIM_EPHEMERAL").is_some(),
         test: std::env::var_os("DIM_TEST").is_some(),
         in_motion: false,
+            ink: None,
+            ink_last: Default::default(),
         data_dir,
     };
 
@@ -1286,6 +1315,58 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
     control::serve();
 }
 
+/// A popover holding `panel`, without the arrow, which could not be colored
+/// like the rest.
+fn panel_popover(mtm: MainThreadMarker, panel: &DimView) -> Retained<NSPopover> {
+    let controller = NSViewController::new(mtm);
+    controller.setView(panel);
+    let popover = NSPopover::new(mtm);
+    popover.setContentViewController(Some(&controller));
+    popover.setBehavior(NSPopoverBehavior::Transient);
+    // No animation, like the rest of Dim: it opens and closes at once.
+    popover.setAnimates(false);
+    if popover.respondsToSelector(sel!(setShouldHideAnchor:)) {
+        let _: () = unsafe { msg_send![&*popover, setShouldHideAnchor: true] };
+    }
+    popover.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
+    popover
+}
+
+/// The panel the extensions button opens. Its rows are made anew each time.
+struct ExtPanel {
+    popover: Retained<NSPopover>,
+    title: Retained<NSTextField>,
+    scroll: Retained<NSScrollView>,
+    list: Retained<DimView>,
+    /// What can be clicked, to light it up under the pointer.
+    parts: RefCell<Vec<Retained<DimView>>>,
+    /// The words of each row, for tests.
+    said: RefCell<Vec<String>>,
+}
+
+const EXT_W: f64 = 320.0;
+const EXT_ROW_H: f64 = 44.0;
+const EXT_ADD_H: f64 = 30.0;
+
+impl ExtPanel {
+    fn new(mtm: MainThreadMarker, card: &NSView) -> Self {
+        let panel = DimView::new(mtm, Role::None, 0);
+        set_bg(&panel, &rgb(BG, 0.72));
+        panel.addSubview(card);
+        let title = label(mtm, "Extensions", &font(12.0, false, true), &rgb(TEXT, 1.0));
+        panel.addSubview(&title);
+        let scroll = NSScrollView::new(mtm);
+        scroll.setDrawsBackground(false);
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        scroll.setScrollerStyle(NSScrollerStyle::Overlay);
+        let list = DimView::new(mtm, Role::None, 0);
+        scroll.setDocumentView(Some(&list));
+        panel.addSubview(&scroll);
+        ExtPanel { popover: panel_popover(mtm, &panel), title, scroll, list, parts: RefCell::default(), said: RefCell::default() }
+    }
+}
+
 fn build_downloads(mtm: MainThreadMarker, status: &DimView) -> DownloadsUi {
     let (button, button_icon) = icon_button(mtm, Role::Downloads, "arrow.down.circle", 12.5, &rgb(MUTED, 1.0));
     button.setToolTip(Some(ns_string!("Downloads")));
@@ -1315,14 +1396,7 @@ fn build_downloads(mtm: MainThreadMarker, status: &DimView) -> DownloadsUi {
     scroll.setDocumentView(Some(&list));
     panel.addSubview(&scroll);
     let rows = Vec::new();
-    let controller = NSViewController::new(mtm);
-    controller.setView(&panel);
-    let popover = NSPopover::new(mtm);
-    popover.setContentViewController(Some(&controller));
-    popover.setBehavior(NSPopoverBehavior::Transient);
-    // No animation, like the rest of Dim: it opens and closes at once.
-    popover.setAnimates(false);
-    popover.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
+    let popover = panel_popover(mtm, &panel);
     DownloadsUi { button, button_icon, popover, panel, title, clear, clear_text, empty, scroll, list, rows, shown: Vec::new() }
 }
 
@@ -1375,6 +1449,12 @@ fn build_palette(mtm: MainThreadMarker, root: &DimView, handler: &Handler) -> Pa
         layer.setBorderWidth(1.0);
     }
     panel.addSubview(&fx);
+    // A dark base under the text: over a white page the glass alone is gray.
+    let base = NSView::new(mtm);
+    set_bg(&base, &rgb(0x16181E, 0.86));
+    base.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+    base.setFrame(fx.bounds());
+    fx.addSubview(&base);
 
     let glass = symbol(mtm, "magnifyingglass", 14.0, &rgb(MUTED, 1.0));
     fx.addSubview(&glass);
@@ -1405,7 +1485,7 @@ fn build_palette(mtm: MainThreadMarker, root: &DimView, handler: &Handler) -> Pa
         let icon = label(mtm, "", &font(13.0, false, false), &rgb(MUTED, 1.0));
         icon.setAlignment(NSTextAlignment::Center);
         let title = label(mtm, "", &font(13.5, false, false), &rgb(TEXT, 1.0));
-        let detail = label(mtm, "", &font(11.5, true, false), &rgb(FAINT, 1.0));
+        let detail = label(mtm, "", &font(11.5, true, false), &rgb(MUTED, 1.0));
         detail.setAlignment(NSTextAlignment::Right);
         row.addSubview(&icon);
         row.addSubview(&title);
@@ -1462,8 +1542,10 @@ pub fn extension_tab(url: Option<String>, active: bool, config: Option<Retained<
 
 pub fn shutdown() {
     with_app(|app| {
+        app.close_ink();
         app.each_win(|a| a.save_session());
         app.history.save();
+        ink_ui::finish_writing();
     });
     control::remove_socket();
 }
@@ -1538,13 +1620,13 @@ impl App {
         let icon = NSImageView::new(mtm);
         icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
         icon.setImage(self.globe.as_deref());
-        icon.setContentTintColor(Some(&rgb(FAINT, 1.0)));
-        let title = label(mtm, "New Tab", &font(12.0, false, false), &rgb(MUTED, 1.0));
-        let hint = label(mtm, "", &font(10.5, false, true), &rgb(FAINT, 1.0));
+        icon.setContentTintColor(Some(&self.tone(FAINT)));
+        let title = label(mtm, "New Tab", &font(12.0, false, false), &self.tone(MUTED));
+        let hint = label(mtm, "", &font(10.5, false, true), &self.tone(FAINT));
         hint.setAlignment(NSTextAlignment::Center);
         let close = DimView::new(mtm, Role::TabClose, id);
         set_radius(&close, 5.0);
-        let close_icon = symbol(mtm, "xmark", 8.5, &rgb(MUTED, 1.0));
+        let close_icon = symbol(mtm, "xmark", 8.5, &self.tone(MUTED));
         close_icon.setFrame(rect(0.0, 0.0, 18.0, 18.0));
         close.addSubview(&close_icon);
         close.setHidden(true);
@@ -2033,7 +2115,7 @@ impl App {
         let saved: SpacesFile = dir.as_ref().and_then(|d| std::fs::read(d.join("spaces.json")).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         self.w.spaces = saved.spaces.clone();
         if self.w.spaces.is_empty() {
-            self.w.spaces.push(SpaceDef { name: "Home".into(), color: SPACE_COLORS[0].1 });
+            self.w.spaces.push(SpaceDef { name: "Home".into(), color: SPACE_COLORS[0].1, ink: None });
         }
         self.w.space = saved.active.min(self.w.spaces.len() - 1);
         self.rebuild_space_chips();
@@ -2204,6 +2286,7 @@ impl App {
             // The last window: Dim is quitting, and `shutdown` saves it.
             return;
         }
+        self.abandon_ink();
         while !self.w.tabs.is_empty() {
             let tab = self.w.tabs.remove(0);
             unsafe {
@@ -2386,7 +2469,9 @@ impl App {
                     _ => self.w.window.zoom(None),
                 }
             }
+            Event::Setting(tag) if tag >= ink_ui::FIRST_TAG => self.ink_button(tag),
             Event::Setting(tag) => self.setting_changed(tag),
+            Event::Ink(ev) => self.ink_event(ev),
             Event::PermissionsChanged => {
                 if let Some(ui) = &self.settings {
                     ui.sync_permissions();
@@ -2546,10 +2631,26 @@ impl App {
             Role::SpaceAdd => self.new_space(""),
             Role::SpaceBar | Role::SideResize => {}
             Role::Downloads => self.toggle_downloads(),
-            Role::Extensions => {
-                // The same list as the Extensions menu, opened from the bar.
-                let button = self.w.ext_all.0.clone();
-                self.ext_menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, -6.0), Some(&button));
+            Role::Extensions => self.toggle_ext_panel(),
+            Role::ExtSwitch => self.ext_menu_action(((arg as isize) << 8) | 1),
+            Role::ExtRemove => {
+                let Some(item) = self.ext_items.get(arg as usize) else { return };
+                let name = self.ext_name(&item.path);
+                if self.confirm(&format!("Remove “{name}”?"), "You can add it again later.", "Remove") {
+                    self.ext_menu_action(((arg as isize) << 8) | 2);
+                }
+            }
+            Role::ExtAdd => {
+                self.w.ext_panel.popover.close();
+                self.ext_menu_action(arg as isize);
+            }
+            Role::ExtRow => {
+                // The same as its button in the bar.
+                let running = self.ext_items.get(arg as usize).and_then(|item| self.ext_paths.iter().position(|p| *p == item.path));
+                if let Some(i) = running {
+                    self.w.ext_panel.popover.close();
+                    self.click(Role::ExtAction, i as u32);
+                }
             }
             Role::DownloadAction => self.download_action(arg as usize),
             Role::DownloadsClear => {
@@ -2596,33 +2697,39 @@ impl App {
             }
             Role::TabClose => {
                 if let Some(i) = self.index_of(arg) {
-                    set_bg(&self.w.tabs[i].view.close, &white(if inside { 0.16 } else { 0.0 }));
-                    self.w.tabs[i].view.close_icon.setContentTintColor(Some(&rgb(if inside { TEXT } else { MUTED }, 1.0)));
+                    let active = i == self.w.active;
+                    set_bg(&self.w.tabs[i].view.close, &*if active && self.w.ink.tone.is_some() { rgb(0, if inside { 0.1 } else { 0.0 }) } else { self.wash(if inside { 0.16 } else { 0.0 }) });
+                    self.w.tabs[i].view.close_icon.setContentTintColor(Some(&self.tab_tone(active, if inside { TEXT } else { MUTED })));
                 }
             }
             Role::NewTab => {
-                set_bg(&self.w.plus, &white(if inside { 0.08 } else { 0.0 }));
-                set_bg(&self.w.side_new, &white(if inside { 0.06 } else { 0.0 }));
+                set_bg(&self.w.plus, &self.wash(if inside { 0.08 } else { 0.0 }));
+                set_bg(&self.w.side_new, &self.wash(if inside { 0.06 } else { 0.0 }));
             }
-            Role::Back => set_bg(&self.w.back.0, &white(if inside { 0.08 } else { 0.0 })),
-            Role::Forward => set_bg(&self.w.forward.0, &white(if inside { 0.08 } else { 0.0 })),
-            Role::Reload => set_bg(&self.w.reload.0, &white(if inside { 0.08 } else { 0.0 })),
+            Role::Back => set_bg(&self.w.back.0, &self.wash(if inside { 0.08 } else { 0.0 })),
+            Role::Forward => set_bg(&self.w.forward.0, &self.wash(if inside { 0.08 } else { 0.0 })),
+            Role::Reload => set_bg(&self.w.reload.0, &self.wash(if inside { 0.08 } else { 0.0 })),
             Role::SpaceBar => {}
             Role::Folder => {
                 if let Some(fi) = self.w.folders.iter().position(|f| f.id == arg) {
-                    set_bg(&self.w.folder_views[fi].row, &white(if inside { 0.05 } else { 0.0 }));
+                    set_bg(&self.w.folder_views[fi].row, &self.wash(if inside { 0.05 } else { 0.0 }));
                 }
             }
-            Role::FolderAdd => set_bg(&self.w.folder_add, &white(if inside { 0.12 } else { 0.0 })),
-            Role::Downloads => set_bg(&self.w.dl.button, &white(if inside { 0.10 } else { 0.0 })),
-            Role::Extensions => set_bg(&self.w.ext_all.0, &white(if inside { 0.10 } else { 0.0 })),
-            Role::DownloadsClear => set_bg(&self.w.dl.clear, &white(if inside { 0.10 } else { 0.0 })),
+            Role::FolderAdd => set_bg(&self.w.folder_add, &self.wash(if inside { 0.12 } else { 0.0 })),
+            Role::Downloads => set_bg(&self.w.dl.button, &self.wash(if inside { 0.10 } else { 0.0 })),
+            Role::Extensions => set_bg(&self.w.ext_all.0, &self.wash(if inside { 0.10 } else { 0.0 })),
+            Role::ExtRow | Role::ExtRemove | Role::ExtAdd => {
+                if let Some(v) = self.w.ext_panel.parts.borrow().iter().find(|v| v.role() == role && v.arg() == arg) {
+                    set_bg(v, &self.wash(if !inside { 0.0 } else if role == Role::ExtRemove { 0.12 } else { 0.06 }));
+                }
+            }
+            Role::DownloadsClear => set_bg(&self.w.dl.clear, &self.wash(if inside { 0.10 } else { 0.0 })),
             Role::DownloadAction => {
                 if let Some(v) = self.w.dl.rows.get(arg as usize) {
-                    set_bg(&v.button, &white(if inside { 0.12 } else { 0.0 }));
+                    set_bg(&v.button, &self.wash(if inside { 0.12 } else { 0.0 }));
                 }
             }
-            Role::SpaceAdd => set_bg(&self.w.space_add, &white(if inside { 0.12 } else { 0.0 })),
+            Role::SpaceAdd => set_bg(&self.w.space_add, &self.wash(if inside { 0.12 } else { 0.0 })),
             Role::SideEdge if inside => {
                 self.w.peeking = true;
                 self.animated(|a| a.layout());
@@ -2633,11 +2740,11 @@ impl App {
             }
             Role::ExtAction => {
                 if let Some(b) = self.w.ext_buttons.get(arg as usize) {
-                    set_bg(&b.0, &white(if inside { 0.10 } else { 0.0 }));
+                    set_bg(&b.0, &self.wash(if inside { 0.10 } else { 0.0 }));
                 }
             }
-            Role::Address => set_bg(&self.w.address, &white(if inside { 0.05 } else { 0.0 })),
-            Role::PaletteHint => set_bg(&self.w.hint, &white(if inside { 0.12 } else { 0.06 })),
+            Role::Address => set_bg(&self.w.address, &self.wash(if inside { 0.05 } else { 0.0 })),
+            Role::PaletteHint => set_bg(&self.w.hint, &self.wash(if inside { 0.12 } else { 0.06 })),
             Role::Row => {
                 let moved = NSEvent::mouseLocation() != self.w.palette.pointer;
                 if inside && moved && (arg as usize) < self.w.palette.items.len() && self.w.palette.selected != arg as usize {
@@ -2768,12 +2875,12 @@ impl App {
                 for line in std::fs::read_to_string(dir.join("safari.txt")).unwrap_or_default().lines() {
                     let path = line.trim();
                     if !path.is_empty() && !path.starts_with('#') {
-                        items.push(ExtItem { safari: true, path: path.to_string(), enabled: true, host: new_host() });
+                        items.push(ExtItem { safari: true, path: path.to_string(), enabled: true, host: new_host(), name: String::new() });
                     }
                 }
                 for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
                     if entry.path().join("manifest.json").is_file() {
-                        items.push(ExtItem { safari: false, path: entry.path().to_string_lossy().to_string(), enabled: true, host: new_host() });
+                        items.push(ExtItem { safari: false, path: entry.path().to_string_lossy().to_string(), enabled: true, host: new_host(), name: String::new() });
                     }
                 }
                 items
@@ -2886,7 +2993,7 @@ impl App {
                 return;
             }
             self.only_one_1password(&path);
-            self.ext_items.push(ExtItem { safari, path: path.clone(), enabled: true, host: new_host() });
+            self.ext_items.push(ExtItem { safari, path: path.clone(), enabled: true, host: new_host(), name: String::new() });
             self.save_ext_items();
             if is_bridge(&path) && !self.test {
                 let alert = NSAlert::new(self.mtm);
@@ -2984,6 +3091,138 @@ impl App {
         }
     }
 
+    fn ext_name(&self, path: &str) -> String {
+        let loaded = self.ext_paths.iter().position(|p| p == path).map(|i| self.extensions[i].0.clone());
+        let known = || self.ext_items.iter().find(|i| i.path == path).map(|i| i.name.clone()).filter(|n| !n.is_empty());
+        loaded.or_else(known).unwrap_or_else(|| std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())
+    }
+
+    /// The ways to add an extension: what each is called, and its menu tag.
+    fn ext_offers(&self) -> Vec<(String, isize)> {
+        let mut offers = Vec::new();
+        for (k, path) in self.safari_found.iter().enumerate().filter(|(_, p)| !self.ext_items.iter().any(|i| &i.path == *p)) {
+            // ".../1Password for Safari.app/Contents/PlugIns/1Password.appex"
+            let app = path.split('/').find(|c| c.ends_with(".app")).map(|c| c.trim_end_matches(".app").to_string()).unwrap_or_else(|| self.ext_name(path));
+            offers.push((format!("Add “{app}” (installed for Safari)…"), ((k as isize) << 8) | 4));
+        }
+        if self.bridge_offer() {
+            offers.push(("Add 1Password with Its Mac App…".into(), 5));
+        }
+        offers.push(("Add Unpacked Extension…".into(), 3));
+        offers
+    }
+
+    fn toggle_ext_panel(&mut self) {
+        let popover = self.w.ext_panel.popover.clone();
+        if popover.isShown() {
+            return popover.close();
+        }
+        self.fill_ext_panel();
+        self.open_panel(&popover, &self.w.ext_all.0, EXT_W);
+    }
+
+    fn refresh_ext_panel(&self) {
+        if self.w.ext_panel.popover.isShown() {
+            self.fill_ext_panel();
+        }
+    }
+
+    fn fill_ext_panel(&self) {
+        let (mtm, p) = (self.mtm, &self.w.ext_panel);
+        for v in p.list.subviews().iter() {
+            v.removeFromSuperview();
+        }
+        let (mut parts, mut said) = (Vec::new(), Vec::new());
+        let (head, inner) = (34.0, EXT_W - 12.0);
+        let mut y = 0.0;
+        let part = |role: Role, arg: u32, frame: NSRect, radius: f64, says: &str| {
+            let v = DimView::new(mtm, role, arg);
+            set_radius(&v, radius);
+            v.setFrame(frame);
+            v.setToolTip(Some(&ns(says)));
+            v.setAccessibilityLabel(Some(&ns(says)));
+            v
+        };
+        for (i, item) in self.ext_items.iter().enumerate() {
+            let name = self.ext_name(&item.path);
+            let running = self.ext_paths.iter().position(|p| *p == item.path);
+            let row = part(Role::ExtRow, i as u32, rect(6.0, y, inner, EXT_ROW_H), 8.0, if running.is_some() { "Open" } else { &name });
+            let size = NSSize::new(18.0, 18.0);
+            let own = running.and_then(|r| {
+                let ext = unsafe { self.extensions[r].1.webExtension() };
+                unsafe { ext.actionIconForSize(size).or_else(|| ext.iconForSize(size)) }
+            });
+            let icon = symbol(mtm, "puzzlepiece.extension", 13.0, &self.tone(MUTED));
+            if own.is_some() {
+                icon.setImage(own.as_deref());
+                icon.setContentTintColor(None);
+                icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+            }
+            icon.setFrame(rect(8.0, (EXT_ROW_H - 18.0) / 2.0, 18.0, 18.0));
+            row.addSubview(&icon);
+            let state = if running.is_some() { "On" } else if item.enabled { "Not running" } else { "Off" };
+            let title = label(mtm, &name, &font(12.5, false, false), &self.tone(TEXT));
+            let detail = label(mtm, state, &font(10.5, true, false), &self.tone(MUTED));
+            place(&title, 36.0, 15.0, inner - 36.0 - 78.0);
+            place(&detail, 36.0, 30.0, inner - 36.0 - 78.0);
+            row.addSubview(&title);
+            row.addSubview(&detail);
+            // The switch.
+            let (track, knob) = self.switch_colors(item.enabled);
+            let switch = part(Role::ExtSwitch, i as u32, rect(inner - 70.0, (EXT_ROW_H - 18.0) / 2.0, 32.0, 18.0), 9.0, if item.enabled { "Turn off" } else { "Turn on" });
+            set_bg(&switch, &track);
+            let dot = NSView::new(mtm);
+            set_bg(&dot, &knob);
+            set_radius(&dot, 7.0);
+            dot.setFrame(rect(if item.enabled { 16.0 } else { 2.0 }, 2.0, 14.0, 14.0));
+            switch.addSubview(&dot);
+            row.addSubview(&switch);
+            let (remove, x) = icon_button(mtm, Role::ExtRemove, "xmark", 9.5, &self.tone(MUTED));
+            remove.set_arg(i as u32);
+            remove.setToolTip(Some(ns_string!("Remove")));
+            remove.setFrame(rect(inner - 30.0, (EXT_ROW_H - 24.0) / 2.0, 24.0, 24.0));
+            x.setFrame(rect(0.0, 0.0, 24.0, 24.0));
+            row.addSubview(&remove);
+            p.list.addSubview(&row);
+            parts.extend([row, switch, remove]);
+            said.push(format!("{name}: {state}"));
+            y += EXT_ROW_H;
+        }
+        if self.ext_items.is_empty() {
+            let none = label(mtm, "You don’t have any extensions yet", &font(12.0, false, false), &self.tone(FAINT));
+            none.setAlignment(NSTextAlignment::Center);
+            place(&none, 0.0, 22.0, EXT_W);
+            p.list.addSubview(&none);
+            y += 44.0;
+        }
+        let rule = NSView::new(mtm);
+        set_bg(&rule, &self.wash(0.08));
+        rule.setFrame(rect(14.0, y + 5.0, EXT_W - 28.0, 1.0));
+        p.list.addSubview(&rule);
+        y += 11.0;
+        for (title, tag) in self.ext_offers() {
+            let row = part(Role::ExtAdd, tag as u32, rect(6.0, y, inner, EXT_ADD_H), 8.0, &title);
+            let plus = symbol(mtm, "plus", 10.5, &self.tone(MUTED));
+            plus.setFrame(rect(8.0, (EXT_ADD_H - 18.0) / 2.0, 18.0, 18.0));
+            let text = label(mtm, &title.replace(" (installed for Safari)", ""), &font(12.0, false, false), &self.tone(MUTED));
+            place(&text, 36.0, EXT_ADD_H / 2.0, inner - 44.0);
+            row.addSubview(&plus);
+            row.addSubview(&text);
+            p.list.addSubview(&row);
+            parts.push(row);
+            said.push(title);
+            y += EXT_ADD_H;
+        }
+        let shown = y.min(self.w.root.bounds().size.height - 120.0).clamp(80.0, 440.0);
+        p.title.setTextColor(Some(&self.tone(TEXT)));
+        place(&p.title, 14.0, head / 2.0 + 2.0, 160.0);
+        p.scroll.setFrame(rect(0.0, head, EXT_W, shown));
+        p.list.setFrame(rect(0.0, 0.0, EXT_W, y));
+        self.dress_panel(ink_ui::EXTENSIONS, &p.popover, &self.w.ext_all.0, NSSize::new(EXT_W, head + shown + 6.0));
+        *p.parts.borrow_mut() = parts;
+        *p.said.borrow_mut() = said;
+    }
+
     fn rebuild_ext_menu(&self) {
         let mtm = self.mtm;
         let menu = &self.ext_menu;
@@ -2995,10 +3234,7 @@ impl App {
             it.setState(if on { 1 } else { 0 });
             it
         };
-        let label_of = |path: &str| {
-            let loaded = self.ext_paths.iter().position(|p| p == path).map(|i| self.extensions[i].0.clone());
-            loaded.unwrap_or_else(|| std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())
-        };
+        let label_of = |path: &str| self.ext_name(path);
         for (i, item) in self.ext_items.iter().enumerate() {
             let holder = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &ns(&label_of(&item.path)), None, ns_string!("")) };
             let sub = NSMenu::new(mtm);
@@ -3014,16 +3250,10 @@ impl App {
             menu.addItem(&none);
         }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let fresh: Vec<(usize, &String)> = self.safari_found.iter().enumerate().filter(|(_, p)| !self.ext_items.iter().any(|i| &i.path == *p)).collect();
-        for (k, path) in fresh {
-            // ".../1Password for Safari.app/Contents/PlugIns/1Password.appex"
-            let app = path.split('/').find(|c| c.ends_with(".app")).map(|c| c.trim_end_matches(".app").to_string()).unwrap_or_else(|| label_of(path));
-            menu.addItem(&make(&format!("Add “{app}” (installed for Safari)…"), ((k as isize) << 8) | 4, false));
+        for (title, tag) in self.ext_offers() {
+            menu.addItem(&make(&title, tag, false));
         }
-        if self.bridge_offer() {
-            menu.addItem(&make("Add 1Password with Its Mac App…", 5, false));
-        }
-        menu.addItem(&make("Add Unpacked Extension…", 3, false));
+        self.refresh_ext_panel();
         self.sync_settings_extensions();
     }
 
@@ -3035,7 +3265,7 @@ impl App {
             .iter()
             .map(|item| {
                 let running = self.ext_paths.iter().position(|p| *p == item.path);
-                let name = running.map(|i| self.extensions[i].0.clone()).unwrap_or_else(|| std::path::Path::new(&item.path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
+                let name = self.ext_name(&item.path);
                 settings::ExtRow { name, enabled: item.enabled, running: running.is_some() }
             })
             .collect();
@@ -3160,6 +3390,11 @@ impl App {
         }
         // Its button, in every window's status line.
         let index = self.extensions.len() - 1;
+        let (shown, path) = (self.extensions[index].0.clone(), self.ext_paths[index].clone());
+        if let Some(item) = self.ext_items.iter_mut().find(|i| i.path == path && i.name != shown) {
+            item.name = shown;
+            self.save_ext_items();
+        }
         self.each_win(|a| {
             a.add_ext_button(index);
             a.layout();
@@ -3176,6 +3411,7 @@ impl App {
         set_radius(&button, 6.0);
         let view = NSImageView::new(self.mtm);
         view.setImage(icon.as_deref());
+        view.setContentTintColor(Some(&self.tone(MUTED)));
         view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
         button.addSubview(&view);
         button.setToolTip(Some(&ns(shown)));
@@ -3549,15 +3785,14 @@ impl App {
             return;
         }
         self.refresh_downloads();
-        let button = &self.w.dl.button;
-        self.w.dl.popover.showRelativeToRect_ofView_preferredEdge(button.bounds(), button, NSRectEdge::MinY);
+        self.open_panel(&self.w.dl.popover, &self.w.dl.button, DL_W);
         self.refresh_downloads();
     }
 
     /// Fill the downloads panel: running first, then stopped, then finished.
     fn refresh_downloads(&mut self) {
         let active = !self.downloading.is_empty();
-        self.w.dl.button_icon.setContentTintColor(Some(&rgb(if active { ACCENT } else { MUTED }, 1.0)));
+        self.w.dl.button_icon.setContentTintColor(Some(&*if active && self.w.ink.tone.is_none() { rgb(ACCENT, 1.0) } else { self.tone(if active { TEXT } else { MUTED }) }));
         let mut keys: Vec<usize> = self.downloading.keys().copied().collect();
         keys.sort_by_key(|k| std::cmp::Reverse(self.downloading[k].started));
         let mut shown: Vec<DownloadRow> = keys.into_iter().map(DownloadRow::Active).collect();
@@ -3575,7 +3810,10 @@ impl App {
         self.w.dl.scroll.setFrame(rect(0.0, head, DL_W, visible));
         self.w.dl.list.setFrame(rect(0.0, 0.0, DL_W, n as f64 * DL_ROW_H));
         // The popover places and sizes the panel itself.
-        self.w.dl.popover.setContentSize(NSSize::new(DL_W, h));
+        self.dress_panel(ink_ui::DOWNLOADS, &self.w.dl.popover, &self.w.dl.button, NSSize::new(DL_W, h));
+        self.w.dl.title.setTextColor(Some(&self.tone(TEXT)));
+        self.w.dl.clear_text.setTextColor(Some(&self.tone(MUTED)));
+        self.w.dl.empty.setTextColor(Some(&self.tone(FAINT)));
         place(&self.w.dl.title, 14.0, head / 2.0 + 2.0, 160.0);
         let can_clear = !self.stopped.is_empty() || !self.downloads.is_empty();
         self.w.dl.clear.setHidden(!can_clear);
@@ -3615,6 +3853,11 @@ impl App {
             };
             set_text(&v.name, &name);
             set_text(&v.detail, &detail);
+            v.name.setTextColor(Some(&self.tone(TEXT)));
+            v.detail.setTextColor(Some(&self.tone(MUTED)));
+            v.icon.setContentTintColor(Some(&self.tone(MUTED)));
+            set_bg(&v.track, &self.wash(0.10));
+            set_bg(&v.bar, &*if self.w.ink.tone.is_some() { self.tone(TEXT) } else { rgb(ACCENT, 1.0) });
             let text_w = DL_W - 14.0 - 44.0;
             let nh = v.name.fittingSize().height;
             let dh = v.detail.fittingSize().height;
@@ -3910,6 +4153,7 @@ impl App {
             Command::NewWindow => self.open_window(None, false),
             Command::NewPrivateWindow => self.open_window(None, true),
             Command::NewSpace => self.new_space(""),
+            Command::InkTheme => self.open_ink(),
             Command::NextSpace => self.space_menu_action(0xFF00 | 3),
             Command::PrevSpace => self.space_menu_action(0xFF00 | 4),
             Command::NewFolder => self.space_menu_action(0xFF00 | 23),
@@ -3982,7 +4226,11 @@ impl App {
             PaletteMode::NewTab => "Open in new tab",
             PaletteMode::Find => "Find in page",
         };
-        self.w.palette.input.setPlaceholderString(Some(&ns(placeholder)));
+        let color = self.tone(MUTED);
+        let face = font(16.0, false, false);
+        let attrs: Retained<NSDictionary<NSAttributedStringKey, AnyObject>> = NSDictionary::from_slices(&[unsafe { NSForegroundColorAttributeName }, unsafe { NSFontAttributeName }], &[&*color as &AnyObject, &*face as &AnyObject]);
+        let text = unsafe { NSAttributedString::new_with_attributes(&ns(placeholder), &attrs) };
+        self.w.palette.input.setPlaceholderAttributedString(Some(&text));
         self.w.palette.scrim.setHidden(false);
         self.w.window.makeFirstResponder(Some(&self.w.palette.input));
         if let Some(editor) = self.w.palette.input.currentEditor() {
@@ -4195,9 +4443,7 @@ impl App {
         // The title bar already ends with a gap; full screen has none.
         let tabs_y = if fullscreen { BAR_GAP } else { top };
         self.w.tabbar.setFrame(rect(0.0, tabs_y, w, PILL_H));
-        // Right under the title bar the page starts a point early: its outline
-        // then ends the gap, which is as high as the one above the spaces.
-        let content_y = if !vertical { tabs_y + TAB_H } else if fullscreen { 0.0 } else { top - 1.0 };
+        let content_y = if !vertical { tabs_y + TAB_H } else { top };
         let content_h = h - content_y - STATUS_H;
         // The page sits inside the window as a card. The bars and a docked
         // sidebar bring some of the margin with them; the status bar all of it.
@@ -4313,6 +4559,9 @@ impl App {
                 self.w.rows.push((row_y, ph + 2.0, RowTarget::Tab(self.w.tabs[t].id)));
                 row_y += ph + 2.0;
             }
+            // macOS flashes the scroller as the sidebar appears, even with
+            // nothing to scroll.
+            self.w.sidebar.setHasVerticalScroller(row_y + 8.0 > content_h);
             self.w.strip.setFrame(rect(0.0, 0.0, panel_w, (row_y + 8.0).max(content_h)));
         } else {
             // Top bar: [new folder][folder chip][its tabs]… | loose tabs.
@@ -4388,6 +4637,7 @@ impl App {
         self.sync_ext();
         self.layout_palette();
         self.refresh();
+        self.ink_layout();
         // Keep an open Settings window in step with changes made elsewhere.
         if let Some(ui) = self.settings.as_ref().filter(|ui| ui.window.isVisible()) {
             ui.sync(&self.config);
@@ -4405,6 +4655,9 @@ impl App {
         p.panel.setFrame(rect(((size.width - w) / 2.0).round(), top.min((size.height - h - 20.0).max(0.0)), w, h));
         // The effect view is not flipped: lay it out from its top edge.
         p.fx.setFrame(rect(0.0, 0.0, w, h));
+        // The window's ink, as if the box were a hole in the page.
+        let at = p.panel.frame().origin;
+        self.w.ink.cards[ink_ui::PALETTE].view.setFrame(rect(-at.x, at.y + h - size.height, size.width, size.height));
         let from_top = |y: f64, hh: f64| h - y - hh;
         p.glass.setFrame(rect(14.0, from_top(0.0, INPUT_H), 22.0, INPUT_H));
         let ih = p.input.fittingSize().height;
@@ -4439,9 +4692,25 @@ impl App {
     fn paint_rows(&self) {
         for (i, r) in self.w.palette.rows.iter().enumerate() {
             let on = i == self.w.palette.selected;
-            set_bg(&r.row, &white(if on { 0.10 } else { 0.0 }));
-            r.icon.setTextColor(Some(&rgb(if on { ACCENT } else { MUTED }, 1.0)));
+            let inked = self.w.ink.tone.is_some();
+            set_bg(&r.row, &*if inked { self.tab_fill(on, false) } else { white(if on { 0.10 } else { 0.0 }) });
+            r.icon.setTextColor(Some(&*if on && !inked { rgb(ACCENT, 1.0) } else { self.tab_tone(on, MUTED) }));
+            r.title.setTextColor(Some(&self.tab_tone(on, TEXT)));
+            r.detail.setTextColor(Some(&self.tab_tone(on, MUTED)));
         }
+    }
+
+    /// Color the palette like the rest of the chrome.
+    fn tint_palette(&self) {
+        let p = &self.w.palette;
+        // Also what the caret and selected text are drawn for.
+        let name = unsafe { if self.w.ink.tone == Some(true) { NSAppearanceNameAqua } else { NSAppearanceNameDarkAqua } };
+        p.fx.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+        p.glass.setContentTintColor(Some(&self.tone(MUTED)));
+        p.input.setTextColor(Some(&self.tone(TEXT)));
+        p.count.setTextColor(Some(&self.tone(MUTED)));
+        set_bg(&p.rule, &self.wash(0.08));
+        self.paint_rows();
     }
 
     fn paint_tabs(&self) {
@@ -4449,7 +4718,7 @@ impl App {
             let v = &tab.view;
             let active = i == self.w.active;
             let hover = self.w.hover_tab == Some(tab.id);
-            set_bg(&v.pill, &white(if active { 0.11 } else if hover { 0.05 } else { 0.0 }));
+            set_bg(&v.pill, &self.tab_fill(active, hover));
             let title = if !tab.title.is_empty() {
                 tab.title.clone()
             } else if !tab.url.is_empty() {
@@ -4460,7 +4729,9 @@ impl App {
             if v.title.stringValue().to_string() != title {
                 set_text(&v.title, &title);
             }
-            v.title.setTextColor(Some(&rgb(if active { TEXT } else { MUTED }, 1.0)));
+            v.title.setTextColor(Some(&self.tab_tone(active, if active { TEXT } else { MUTED })));
+            v.hint.setTextColor(Some(&self.tab_tone(active, FAINT)));
+            v.close_icon.setContentTintColor(Some(&self.tab_tone(active, MUTED)));
             // The ⌘N hint and the × share one slot.
             let show_close = hover || (active && self.w.tabs.len() > 1 && hover);
             v.close.setHidden(!show_close);
@@ -4472,7 +4743,7 @@ impl App {
                 }
                 None => {
                     v.icon.setImage(self.globe.as_deref());
-                    v.icon.setContentTintColor(Some(&rgb(FAINT, 1.0)));
+                    v.icon.setContentTintColor(Some(&self.tab_tone(active, FAINT)));
                 }
             }
         }
@@ -4487,8 +4758,8 @@ impl App {
         let Some(tab) = self.w.tabs.get(self.w.active) else { return };
         set_text(&self.w.address_text, &omnibox::display_url(&tab.url));
         let (can_back, can_fwd) = unsafe { (tab.web.canGoBack(), tab.web.canGoForward()) };
-        self.w.back.1.setContentTintColor(Some(&rgb(if can_back { MUTED } else { FAINT }, if can_back { 1.0 } else { 0.5 })));
-        self.w.forward.1.setContentTintColor(Some(&rgb(if can_fwd { MUTED } else { FAINT }, if can_fwd { 1.0 } else { 0.5 })));
+        self.w.back.1.setContentTintColor(Some(&*if can_back { self.tone(MUTED) } else { self.tone(FAINT).colorWithAlphaComponent(0.4) }));
+        self.w.forward.1.setContentTintColor(Some(&*if can_fwd { self.tone(MUTED) } else { self.tone(FAINT).colorWithAlphaComponent(0.4) }));
         self.w.reload.1.setImage(symbol_image(if tab.loading { "xmark" } else { "arrow.clockwise" }, 10.5).as_deref());
 
         let mut parts: Vec<String> = Vec::new();
@@ -4585,9 +4856,9 @@ impl App {
         for f in &self.w.folders {
             let row = DimView::new(self.mtm, Role::Folder, f.id);
             set_radius(&row, 7.0);
-            let icon = symbol(self.mtm, "folder.fill", 11.0, &rgb(MUTED, 1.0));
-            let chevron = symbol(self.mtm, "chevron.right", 8.5, &rgb(FAINT, 1.0));
-            let name = label(self.mtm, &f.name, &font(12.0, false, true), &rgb(MUTED, 1.0));
+            let icon = symbol(self.mtm, "folder.fill", 11.0, &self.tone(MUTED));
+            let chevron = symbol(self.mtm, "chevron.right", 8.5, &self.tone(FAINT));
+            let name = label(self.mtm, &f.name, &font(12.0, false, true), &self.tone(if self.w.ink.tone.is_some() { TEXT } else { MUTED }));
             row.addSubview(&icon);
             row.addSubview(&chevron);
             row.addSubview(&name);
@@ -4867,7 +5138,7 @@ impl App {
             let chip = DimView::new(self.mtm, Role::Space, i as u32);
             let dot = NSView::new(self.mtm);
             dot.setWantsLayer(true);
-            let name = label(self.mtm, &s.name, &font(11.5, false, true), &rgb(TEXT, 1.0));
+            let name = label(self.mtm, &s.name, &font(11.5, false, true), &self.tone(TEXT));
             chip.addSubview(&dot);
             chip.addSubview(&name);
             self.w.spacebar.addSubview(&chip);
@@ -4897,14 +5168,14 @@ impl App {
             if target {
                 set_bg(&c.chip, &rgb(color, 0.34));
             } else {
-                set_bg(&c.chip, &white(if active { 0.12 } else { 0.0 }));
+                set_bg(&c.chip, &self.wash(if active { 0.12 } else { 0.0 }));
             }
             c.dot.setFrame(rect(8.0, (h - 8.0) / 2.0, 8.0, 8.0));
             set_radius(&c.dot, 4.0);
             // The current space is lit; the others are dimmed.
             set_bg(&c.dot, &rgb(color, if active || target { 1.0 } else { 0.6 }));
             c.name.setHidden(false);
-            c.name.setTextColor(Some(&rgb(if active || target { TEXT } else { MUTED }, 1.0)));
+            c.name.setTextColor(Some(&self.tone(if active || target { TEXT } else { MUTED })));
             place(&c.name, 22.0, h / 2.0, widths[i] - 28.0);
             x += widths[i] + gap;
         }
@@ -4917,6 +5188,7 @@ impl App {
         if i >= self.w.spaces.len() || i == self.w.space {
             return;
         }
+        self.close_ink();
         let forward = i > self.w.space;
         self.w.space = i;
         let last = self.w.space_last.get(&i).and_then(|id| self.index_of(*id)).filter(|&t| self.w.tabs[t].space == i);
@@ -4947,7 +5219,7 @@ impl App {
     fn new_space(&mut self, name: &str) {
         let color = SPACE_COLORS[self.w.spaces.len() % SPACE_COLORS.len()].1;
         let name = if name.trim().is_empty() { format!("Space {}", self.w.spaces.len() + 1) } else { name.trim().to_string() };
-        self.w.spaces.push(SpaceDef { name, color });
+        self.w.spaces.push(SpaceDef { name, color, ink: None });
         self.rebuild_space_chips();
         self.switch_space(self.w.spaces.len() - 1);
     }
@@ -4956,6 +5228,7 @@ impl App {
         if self.w.spaces.len() < 2 || i >= self.w.spaces.len() {
             return;
         }
+        self.close_ink();
         // Its tabs move to the neighbouring space rather than being closed.
         let to = if i == 0 { 0 } else { i - 1 };
         for tab in &mut self.w.tabs {
@@ -4972,7 +5245,10 @@ impl App {
                 f.space -= 1;
             }
         }
-        self.w.spaces.remove(i);
+        let gone = self.w.spaces.remove(i);
+        if let Some(ink) = &gone.ink {
+            self.drop_ink(ink);
+        }
         self.w.space_last.clear();
         self.w.space = self.w.tabs.get(self.w.active).map(|t| t.space).unwrap_or(0);
         self.rebuild_space_chips();
@@ -5005,6 +5281,10 @@ impl App {
             menu.addItem(&it);
         };
         add("Rename…", 0, None, false);
+        add("Ink Theme…", 5, None, false);
+        if self.w.spaces[i].ink.is_some() {
+            add("Remove Ink Theme", 6, None, false);
+        }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         for (c, (name, color)) in SPACE_COLORS.iter().enumerate() {
             let swatch = NSImage::imageWithSystemSymbolName_accessibilityDescription(ns_string!("circle.fill"), None).and_then(|img| {
@@ -5087,6 +5367,11 @@ impl App {
             2 => self.new_space(""),
             3 => self.switch_space((self.w.space + 1) % self.w.spaces.len()),
             4 => self.switch_space((self.w.space + self.w.spaces.len() - 1) % self.w.spaces.len()),
+            5 => {
+                self.switch_space(i);
+                self.open_ink();
+            }
+            6 => self.remove_ink(i),
             c if c >= 10 => {
                 if let (Some(s), Some(color)) = (self.w.spaces.get_mut(i), SPACE_COLORS.get((c - 10) as usize)) {
                     s.color = color.1;
@@ -5215,6 +5500,10 @@ impl App {
                     "remove" => self.ext_menu_action(((arg.parse::<isize>().unwrap_or(0)) << 8) | 2),
                     // What extensions hear when the Mac sleeps.
                     "bridge" => self.ext_menu_action(5),
+                    "panel" => self.toggle_ext_panel(),
+                    "switch" => self.click(Role::ExtSwitch, arg.parse().unwrap_or(0)),
+                    "open" => self.click(Role::ExtRow, arg.parse().unwrap_or(0)),
+                    "cross" => self.click(Role::ExtRemove, arg.parse().unwrap_or(0)),
                     "lock" => {
                         crate::native::lock("test");
                     }
@@ -5311,6 +5600,7 @@ impl App {
                 }
                 ok
             }
+            "ink" => self.ink_control(rest),
             "wheel" => {
                 // Turn a plain mouse wheel by this many lines over the page.
                 if let Some(tab) = self.w.tabs.get(self.w.active) {
@@ -5553,7 +5843,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"drop":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"info":{}}},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"folders":{},"spaces":{{"active":{},"drop":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"ext_panel":{{"open":{},"rows":{}}},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.w.palette.open,
             json(&self.w.palette.count.stringValue().to_string()),
@@ -5605,6 +5895,8 @@ impl App {
             serde_json::to_string(&self.settings.as_ref().map(|ui| ui.extension_texts()).unwrap_or_default()).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&self.config).unwrap_or_else(|_| "{}".into()),
             serde_json::to_string(&self.ext_menu.itemArray().iter().map(|i| i.title().to_string()).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
+            self.w.ext_panel.popover.isShown(),
+            serde_json::to_string(&*self.w.ext_panel.said.borrow()).unwrap_or_else(|_| "[]".into()),
             !self.w.dl.button.isHidden(),
             self.w.dl.popover.isShown(),
             json(&if self.w.dl.empty.isHidden() { String::new() } else { self.w.dl.empty.stringValue().to_string() }),

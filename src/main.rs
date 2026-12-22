@@ -11,6 +11,7 @@ mod ext;
 mod fuzzy;
 mod glide;
 mod handler;
+mod ink;
 mod host;
 mod menu;
 mod native;

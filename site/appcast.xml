@@ -4,15 +4,18 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.6.7</title>
-      <pubDate>Tue, 22 Dec 2026 11:05:54 +0000</pubDate>
-      <sparkle:version>0.6.7</sparkle:version>
-      <sparkle:shortVersionString>0.6.7</sparkle:shortVersionString>
+      <title>Dim 0.6.8</title>
+      <pubDate>Tue, 22 Dec 2026 13:00:01 +0000</pubDate>
+      <sparkle:version>0.6.8</sparkle:version>
+      <sparkle:shortVersionString>0.6.8</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul>
-<li>Even spacing between the spaces, the tabs and the page when tabs are on top, with a little more room for the page.</li>
+<li><b>Ink themes.</b> Right-click a space and choose its ink theme: drop dye into liquid, stir it, and it dries into that space's background. Knobs set the flow, light, grain and opacity, and text adjusts to stay readable.</li>
+<li>The command palette, new tab box and downloads panel take on the space's ink.</li>
+<li>Extensions have their own panel: open them, switch them off, or remove them.</li>
+<li>Even bars above and below the page, and corners that match the window's.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.7/Dim.dmg" sparkle:edSignature="yXSf9ImR5QTTMLXZOkB7yXAjaWaSGnKLbpQuv9X1uEplckYfES1DautMpSZC6mgV3z0tWP3rU0IHNrVDRvRIDg==" length="4142177" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.8/Dim.dmg" sparkle:edSignature="VQG8WNvLo2Z7uIRXC5CLKTR3cLpkSxm1nPQVDBnVXFJMqJyNyu6ykUFZ+YotgPyAfeiNjHu1P3cLKK+lAaraBQ==" length="4319468" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

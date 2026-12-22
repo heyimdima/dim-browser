@@ -45,6 +45,12 @@ pub enum Role {
     DownloadsClear,
     /// The always-present extensions button in the status line.
     Extensions,
+    /// In its panel: an extension's row, its switch, removing it (its place
+    /// in the list), and a way to add one (its menu tag).
+    ExtRow,
+    ExtSwitch,
+    ExtRemove,
+    ExtAdd,
 }
 
 pub struct ViewIvars {

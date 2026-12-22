@@ -199,7 +199,7 @@ impl SettingsUi {
         p.note("When it is closed, move the pointer to the window’s left edge to bring it back. Drag its edge to resize it.");
         p.caption("Motion");
         let motion = p.checkbox("Animations and trackpad feedback", MOTION);
-        p.note("Brief movement when you switch spaces, move tabs or open the sidebar, with a light tap for spaces and tabs. Follows the system’s Reduce Motion setting.");
+        p.note("Brief movement and light taps as you use Dim. Always off when your Mac’s Reduce Motion is on.");
         p.caption("Default browser");
         p.button("Make Dim the Default Browser…", DEFAULT_BROWSER);
         p.y += 8.0;

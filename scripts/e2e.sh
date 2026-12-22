@@ -249,7 +249,7 @@ check "and is not padded or damaged" 1 "$(python3 -c "print(len(set(open('$DIM_D
 q open "$W/slow"; until_is "len(s['downloading'])" 1; q cmd close-tab
 q downloads act 0; sleep 0.5
 check "cancel from the panel" "stopped 0" "$(j "s['dl']['rows'][0][0]+' '+str(len(s['downloading']))")"
-q downloads toggle; sleep 0.3
+q downloads toggle; until_is "s['dl']['open']" False 3
 check "the panel closes" False "$(j "s['dl']['open']")"
 fi
 
@@ -543,8 +543,20 @@ q cmd close-tab
 q ext toggle 0; for i in $(seq 40); do [ "$(echoes)" = 0 ] && break; sleep 0.1; done
 check "switching it off hangs up too" "1 0" "$before $(echoes)"
 check "disable unloads it" "0 False" "$(j "str(len(s['extensions']))+' '+str(s['ext_items'][0]['enabled'])")"
-q ext toggle 0; until_is "len(s['extensions'])" 1
+q ext panel
+check "the extensions panel lists it, and ways to add more" "True Dim Test Extension: Off True" "$(j "str(s['ext_panel']['open'])+' '+s['ext_panel']['rows'][0]+' '+str('Add Unpacked Extension…' in s['ext_panel']['rows'])")"
+q ext switch 0; until_is "len(s['extensions'])" 1
+check "its switch turns it on, and the open panel says so" "Dim Test Extension: On" "$(j "s['ext_panel']['rows'][0]")"
+q ext panel; until_is "s['ext_panel']['open']" False 3
+check "the panel closes" False "$(j "s['ext_panel']['open']")"
 check "enable loads it again" 1 "$(j "len(s['extensions'])")"
+q ext panel; q ext open 0; for i in $(seq 40); do c ext popup-eval 1 2>/dev/null | grep -q '"ok":true' && break; sleep 0.1; done
+check "clicking its row closes the panel and opens it" "True False" "$(c ext popup-eval 1 2>/dev/null | grep -q '"ok":true' && echo True || echo False) $(j "s['ext_panel']['open']")"
+q ext panel; q ext cross 0; until_is "len(s['extensions'])" 0
+check "its cross removes it from the open panel" "0 0 False" "$(j "str(len(s['extensions']))+' '+str(len(s['ext_items']))+' '+str(any('Dim Test' in r for r in s['ext_panel']['rows']))")"
+q ext panel; until_is "s['ext_panel']['open']" False 3
+q ext add "$HERE/tests/ext/hello"; until_is "len(s['extensions'])" 1
+check "and it can be added again" 1 "$(j "len(s['ext_items'])")"
 fi
 
 if section windows; then
@@ -663,6 +675,57 @@ echo "dim-full-old-0" > "$DIM_DATA_DIR/filters/active.txt"
 DIM_FILTER_LISTS=1 launch; until_is "s['blocker']['full_lists']" 1 10; sleep 1
 check "updated lists replace the old ones" "1 False" "$(j "str(s['blocker']['full_lists'])+' '+str(s['blocker']['building'])")"
 check "and Dim is still running" yes "$(kill -0 "$APP_PID" 2>/dev/null && echo yes || echo no)"
+fi
+
+if section ink; then
+echo "ink themes"
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+export DIM_DATA_DIR="$TMP/painted"; mkdir -p "$DIM_DATA_DIR"; launch
+inkj() { $CTL ink "$@" | python3 -c "import json,sys;s=json.load(sys.stdin);l=s['live'] or {};print($WHAT)"; }
+files() { find "$DIM_DATA_DIR" -path '*ink/*' -type f | wc -l | tr -d ' '; }
+WHAT="s['shown'],s['glass'],s['tone']"
+check "a space starts with plain glass" "False True plain" "$(inkj)"
+WHAT="s['page'],s['glass'],l['undo']"
+check "painting puts the page aside" "0 False False" "$(inkj open)"
+# Animations are off in tests, so each change settles at once.
+WHAT="l['undo'],l['wet']"
+check "a drop dries" "True 0.0" "$(inkj drop 400 300)"
+check "and can be undone" "False 0.0" "$(inkj undo)"
+q ink drop 400 300; WHAT="s['tone']"
+check "turning the light up makes dark ink bright" "day night" "$(inkj knob 3 1) $(inkj knob 3 0)"
+q ink knob 3 0.5
+q ink dye 0; q ink knob 1 1; for at in "60 80" "60 400" "300 60" "700 60" "60 700" "1100 60" "200 250"; do q ink drop $at; done
+WHAT="s['shown'],s['page'],s['tone']"
+check "done keeps it, with dark text on bright ink" "True 1 day" "$(inkj close)"
+q space new Other
+check "a new space is plain" "False 1 plain" "$(inkj)"
+q space switch 0
+check "each space has its own" "True 1 day" "$(inkj)"
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+check "it is on disk" 2 "$(files)"
+launch
+check "and there after a restart" "True 1 day" "$(inkj)"
+q ink open; q ink knob 3 0; q ink close
+check "the light can be changed on dry ink" "True 1 night" "$(inkj)"
+WHAT="l['light'],l['undo']"
+check "and is remembered" "0.0 False" "$(inkj open)"
+WHAT="s['opacity'],s['tone'],s['page']"
+q ink knob 4 0.3
+check "the ink can be made fainter without painting it again" "0.3 night 1" "$(inkj close)"
+check "that is saved with the space" 0.3 "$(python3 -c "import json; print(json.load(open('$DIM_DATA_DIR/spaces.json'))['spaces'][0]['ink']['opacity'])")"
+q ink open
+q ink drop 500 500; q ink close; q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+check "painting again replaces the old files" 2 "$(files)"
+WHAT="s['shown'],s['page'],s['tone']"
+launch; q cmd new-private-window; sleep 0.5; q ink open; q ink drop 400 300
+check "a private window can have one" "True 1 night" "$(inkj close)"
+check "which is never written down" 2 "$(files)"
+q cmd close-tab; q window focus "$(j "s['windows']['numbers'][-1]")"
+q ink remove
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+launch
+WHAT="s['shown'],s['glass'],s['tone']"
+check "removing it brings the glass back" "False True plain 0" "$(inkj) $(files)"
 fi
 
 if section keeper; then
