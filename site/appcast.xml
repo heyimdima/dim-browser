@@ -4,16 +4,15 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.6.6</title>
-      <pubDate>Tue, 22 Dec 2026 11:00:33 +0000</pubDate>
-      <sparkle:version>0.6.6</sparkle:version>
-      <sparkle:shortVersionString>0.6.6</sparkle:shortVersionString>
+      <title>Dim 0.6.7</title>
+      <pubDate>Tue, 22 Dec 2026 11:05:54 +0000</pubDate>
+      <sparkle:version>0.6.7</sparkle:version>
+      <sparkle:shortVersionString>0.6.7</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul>
-<li>The floating sidebar now curves into the top and bottom bars, so the page keeps its rounded corners beside it.</li>
-<li>Even spacing around the spaces in the top bar and the buttons in the bottom bar, with a little more room for the page.</li>
+<li>Even spacing between the spaces, the tabs and the page when tabs are on top, with a little more room for the page.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.6/Dim.dmg" sparkle:edSignature="DGuyvt9xXaQYwn1m3nHriX8xvRwTgy6x/LKMsQzlUk//CFSvS5O82aF2a069KNYc4Ltygnx6hLuqAXrF70OiDw==" length="4142888" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.7/Dim.dmg" sparkle:edSignature="yXSf9ImR5QTTMLXZOkB7yXAjaWaSGnKLbpQuv9X1uEplckYfES1DautMpSZC6mgV3z0tWP3rU0IHNrVDRvRIDg==" length="4142177" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

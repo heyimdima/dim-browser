@@ -29,11 +29,14 @@ const TEXT: u32 = 0xE3E7ED;
 const MUTED: u32 = 0x8F98A8;
 const FAINT: u32 = 0x5B6474;
 const ACCENT: u32 = 0x74A7FF;
-const TAB_H: f64 = 34.0;
 /// The page's outline belongs to the gap above the buttons, and the window's
 /// edge eats into the one below: a point more there makes them look equal.
 const STATUS_H: f64 = 29.0;
 const PILL_H: f64 = 26.0;
+/// Space above and below each row at the top: spaces, tabs, then the page.
+const BAR_GAP: f64 = 6.0;
+/// The row of tabs with the gap below it, which the page's outline ends.
+const TAB_H: f64 = PILL_H + BAR_GAP - 1.0;
 /// The page is a rounded card with this much window showing around it.
 const PAGE_GAP: f64 = 8.0;
 const PAGE_RADIUS: f64 = 10.0;
@@ -4188,18 +4191,18 @@ impl App {
         let docked = vertical && self.config.sidebar_visible;
         let floating = vertical && !docked && self.w.peeking;
         let side_w = if docked { panel_w } else { 0.0 };
-        let tab_h = if vertical { 0.0 } else { TAB_H };
         self.w.tabbar.setHidden(vertical);
-        self.w.tabbar.setFrame(rect(0.0, top, w, TAB_H));
+        // The title bar already ends with a gap; full screen has none.
+        let tabs_y = if fullscreen { BAR_GAP } else { top };
+        self.w.tabbar.setFrame(rect(0.0, tabs_y, w, PILL_H));
         // Right under the title bar the page starts a point early: its outline
         // then ends the gap, which is as high as the one above the spaces.
-        let under_title = vertical && !fullscreen;
-        let content_y = if under_title { top - 1.0 } else { top + tab_h };
+        let content_y = if !vertical { tabs_y + TAB_H } else if fullscreen { 0.0 } else { top - 1.0 };
         let content_h = h - content_y - STATUS_H;
         // The page sits inside the window as a card. The bars and a docked
         // sidebar bring some of the margin with them; the status bar all of it.
         let page_x = if docked { side_w } else { PAGE_GAP };
-        let page_top = if under_title { 0.0 } else if content_y > 0.0 { PAGE_GAP / 2.0 } else { PAGE_GAP };
+        let page_top = if content_y > 0.0 { 0.0 } else { PAGE_GAP };
         self.w.content.setFrame(rect(page_x, content_y + page_top, w - page_x - PAGE_GAP, content_h - page_top));
         // The sidebar slides in from the left edge and back out. Sliding
         // out, it stays on screen until the motion ends, then a follow-up
@@ -4258,7 +4261,7 @@ impl App {
         } else {
             (((avail - (n - 1.0) * 4.0) / n).clamp(36.0, TAB_MAX_W).floor(), PILL_H)
         };
-        let y = ((TAB_H - PILL_H) / 2.0).floor();
+        let y = 0.0;
         let mut x = 8.0;
         for tab in &self.w.tabs {
             tab.view.pill.setHidden(true);
