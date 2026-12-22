@@ -3,446 +3,496 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dim, a small and quiet browser for the Mac</title>
-<meta name="description" content="Dim is a small, fast browser for the Mac with spaces, folders and a command palette. It leaves the rest of the window to the page.">
-<meta property="og:title" content="Dim, a small and quiet browser for the Mac">
-<meta property="og:description" content="Spaces, folders and one command palette. The rest of the window belongs to the page.">
-<meta property="og:image" content="https://dimbrowser.com/dim.png">
-<meta property="og:image:width" content="2560">
-<meta property="og:image:height" content="1600">
+<title>Dim, a Mac browser you can stir</title>
+<meta name="description" content="Dim is a small, fast browser for the Mac. Drop ink into it, stir it, and it dries into the background of your tabs.">
+<meta property="og:title" content="Dim, a Mac browser you can stir">
+<meta property="og:description" content="Small, fast, and any color you like. Drop ink into it, stir it, and it dries into the background of your tabs.">
+<meta property="og:image" content="https://dimbrowser.com/img/og.jpg">
+<meta property="og:image:width" content="2400">
+<meta property="og:image:height" content="1260">
 <meta property="og:url" content="https://dimbrowser.com/">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#12182F">
+<meta name="theme-color" content="#14162E">
 <link rel="canonical" href="https://dimbrowser.com/">
 <link rel="icon" type="image/png" href="/favicon.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="preload" href="/fonts/hedvig-serif.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/img/ink-home.webp" as="image">
 <style>
   @font-face { font-family: "Hedvig Serif"; src: url(/fonts/hedvig-serif.woff2) format("woff2"); font-display: swap; }
   @font-face { font-family: "Hedvig Sans"; src: url(/fonts/hedvig-sans.woff2) format("woff2"); font-display: swap; }
   :root {
-    color-scheme: dark;
-    --ground: #12182F; --raised: #1B2340; --line: #2C3558;
-    --text: #EEF0FA; --soft: #AEB6D3; --lamp: #FFCC66; --blue: #74A7FF;
-    --chrome: #242427;
+    --night: #14162E; --lilac: #D8CDFB; --coral: #F58B85; --teal: #0D3B39; --yellow: #FFCC66;
     --serif: "Hedvig Serif", "Iowan Old Style", Georgia, serif;
     --sans: "Hedvig Sans", -apple-system, system-ui, sans-serif;
     --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-    --d: .55;
   }
-  * { box-sizing: border-box; }
-  html { background: var(--ground); -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
-  body { margin: 0; color: var(--text); font: 18px/1.55 var(--sans); -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+  * { box-sizing: border-box; min-width: 0; }
+  html { background: var(--night); -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: 40px; }
+  body { margin: 0; color: var(--night); font: 18px/1.55 var(--sans); -webkit-font-smoothing: antialiased; overflow-x: clip; }
   a { color: inherit; text-underline-offset: .2em; text-decoration-thickness: 1px; }
   button, input { font: inherit; color: inherit; }
-  :focus-visible { outline: 2px solid var(--lamp); outline-offset: 3px; border-radius: 6px; }
-  h1, h2, h3, p, figure, dl, dd, ol, ul { margin: 0; padding: 0; }
+  :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; border-radius: 8px; }
+  h1, h2, h3, p, dl, dd, ol, ul { margin: 0; padding: 0; }
   h1, h2, h3 { font-family: var(--serif); font-weight: 400; text-wrap: balance; }
-  .wrap { width: min(1120px, 100% - 48px); margin-inline: auto; }
-
-  /* The scene: one landscape whose light is set by --d (0 golden hour, 1 night). */
-  .scene {
-    --n: calc(var(--d) * 100%); --mid: 540px; --low: 760px;
-    position: relative; isolation: isolate; overflow: hidden;
-    background: linear-gradient(#141B45, #3B3569 420px, #B46A62 760px, var(--ground) 1100px);
-    background: linear-gradient(
-      color-mix(in oklab, #35558F, #080D28 var(--n)),
-      color-mix(in oklab, #665487, #161B48 var(--n)) var(--mid),
-      color-mix(in oklab, #F6A55C, #453A78 var(--n)) var(--low));
-  }
-  .stars { position: absolute; inset: 0 0 auto; width: 100%; height: 620px; z-index: -3; opacity: clamp(0, (var(--d) - .3) * 1.6, 1); }
-  .sun {
-    position: absolute; z-index: -3; left: 57%; top: -215px; width: 150px; height: 150px; border-radius: 50%;
-    background: #FFE3A3; box-shadow: 0 0 90px 40px #FFC26B99;
-    transform: translateY(calc(var(--d) * 260px)); opacity: calc(1.15 - var(--d));
-  }
-
-  header { display: flex; align-items: center; justify-content: space-between; padding: 26px 0; }
-  .mark { font: 30px/1 var(--serif); text-decoration: none; }
-  header nav { display: flex; gap: 28px; font-size: 16px; }
-  header nav a { text-decoration: none; }
-  header nav a:hover { text-decoration: underline; }
-
-  .hero { padding: 84px 0 170px; display: grid; grid-template-columns: 1fr 264px; gap: 40px; align-items: end; }
-  h1 { grid-column: 1 / -1; font-size: clamp(54px, 9.4vw, 126px); line-height: .96; letter-spacing: -.035em; margin-left: -.04em; }
-  .lede { max-width: 31em; font-size: 20px; line-height: 1.5; text-wrap: pretty; }
-  .get { margin-top: 28px; display: flex; flex-wrap: wrap; align-items: center; gap: 14px 22px; }
-  .button { display: inline-block; background: var(--lamp); color: #221A05; text-decoration: none; font-size: 18px; line-height: 1; padding: 17px 24px; border-radius: 12px; }
-  .button:hover { background: #FFD98C; }
+  h2 { font-size: clamp(40px, 6vw, 76px); line-height: 1; letter-spacing: -.025em; }
+  h3 { font-size: 30px; line-height: 1.15; }
+  img { display: block; max-width: 100%; }
+  .wrap { width: min(1200px, 100% - 48px); margin-inline: auto; }
+  .band { padding: 128px 0; }
+  .body { font-size: 19px; text-wrap: pretty; max-width: 34em; }
+  kbd { font: .84em var(--ui); white-space: nowrap; }
+  .button { display: inline-block; background: #fff; color: var(--night); text-decoration: none; font-size: 18px; line-height: 1; padding: 18px 24px; border-radius: 12px; }
+  .button:hover { background: #ECE6FF; }
   .button:active { transform: translateY(1px); }
-  .needs { font-size: 16px; max-width: 18em; line-height: 1.4; }
 
-  .dimmer { background: #0F1533D9; border-radius: 16px; padding: 16px 18px 14px; }
-  .dimmer label { display: flex; justify-content: space-between; font-size: 16px; }
-  .dimmer output { color: var(--lamp); }
-  .dimmer input { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 32px; margin: 6px 0 0; background: none; cursor: grab; }
-  .dimmer input:active { cursor: grabbing; }
-  .dimmer input::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, #FFD98C, #E98663 40%, #5A4C93 75%, #1C2350); }
-  .dimmer input::-moz-range-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, #FFD98C, #E98663 40%, #5A4C93 75%, #1C2350); }
-  .dimmer input::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; margin-top: -10px; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px #0008; }
-  .dimmer input::-moz-range-thumb { width: 26px; height: 26px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px #0008; }
+  /* The page's own spaces, as in Dim's top bar. */
+  .spaces { position: fixed; z-index: 20; top: 10px; left: 50%; transform: translateX(-50%); display: flex; gap: 2px; padding: 4px; border-radius: 99px; background: var(--night); color: #C9CCE6; font: 500 14px/1 var(--ui); }
+  .spaces a, .chips button { display: flex; align-items: center; gap: 8px; padding: 9px 13px; border-radius: 99px; text-decoration: none; }
+  .spaces i, .chips i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+  .spaces a:hover { color: #fff; }
+  .spaces [aria-current] { background: #3B3F63; color: #fff; }
 
-  .stage { position: relative; padding-bottom: 56px; }
-  .land { position: absolute; z-index: -2; left: 50%; top: -190px; width: max(100vw, 1440px); height: calc(100% + 191px); transform: translateX(-50%); display: block; }
-  .h1 { fill: color-mix(in oklab, #C9776B, #2E2C66 var(--n)); }
-  .h2 { fill: color-mix(in oklab, #84516F, #232656 var(--n)); }
-  .h3 { fill: color-mix(in oklab, #46406B, #1A2047 var(--n)); }
-  .h4 { fill: var(--ground); }
-  .house { fill: color-mix(in oklab, #2B2C50, #0E1330 var(--n)); }
-  .lit { fill: color-mix(in oklab, #6E5A72, #FFCC66 clamp(0%, (var(--d) - .25) * 220%, 100%)); }
-  .glow { opacity: clamp(0, (var(--d) - .35) * 1.4, .8); }
+  /* The ink at the top, live. */
+  .hero { position: relative; color: #fff; background: var(--night); overflow: hidden; touch-action: pan-y; -webkit-user-select: none; user-select: none; cursor: crosshair; }
+  .hero canvas, .hero .still, .hero .veil, .still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .veil { background: #0003; }
+  /* Darker only where the small text is. */
+  .hero .veil { background: linear-gradient(#0003, #0000 14% 46%, #0003 62%); }
+  .hero canvas { opacity: 0; } .live .hero canvas { opacity: 1; }
+  .fall { position: absolute; width: 16px; height: 16px; margin: -8px; border-radius: 0 50% 50%; rotate: 45deg; pointer-events: none; animation: fall .17s ease-in both; }
+  @keyframes fall { from { translate: 0 -90px; scale: .5; } }
+  header { position: relative; display: flex; align-items: center; justify-content: space-between; height: 64px; }
+  .mark { font: 34px/1 var(--serif); text-decoration: none; }
+  header a:last-child { font-size: 16px; }
+  .top { position: relative; padding: clamp(56px, 11vh, 120px) 0 clamp(300px, 34vw, 470px); }
+  h1 { font-size: clamp(64px, 13.2vw, 190px); line-height: .88; letter-spacing: -.045em; margin-left: -.05em; }
+  .under { display: grid; grid-template-columns: 1fr auto; gap: 40px 64px; align-items: end; margin-top: 48px; }
+  .lede { font-size: 22px; line-height: 1.45; max-width: 27em; text-wrap: pretty; }
+  .get { margin-top: 28px; display: flex; flex-wrap: wrap; align-items: center; gap: 16px 22px; }
+  .needs { font-size: 16px; line-height: 1.4; max-width: 17em; }
+  .tray { display: none; cursor: auto; } .live .tray { display: block; }
+  .tray p { font-size: 16px; margin-bottom: 14px; }
+  .dyes { display: grid; grid-template-columns: repeat(5, 44px); gap: 6px; }
+  .dyes button { width: 44px; height: 44px; padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; }
+  .dyes i { width: 30px; height: 30px; border-radius: 50%; background: radial-gradient(circle at 34% 28%, #fff9 0 8%, #fff0 34%), var(--c); box-shadow: inset 0 0 0 1px #ffffff40, 0 3px 8px #0006; transition: scale .16s ease-out; }
+  .dyes [aria-pressed=true] i { scale: 1.12; outline: 2px solid #fff; outline-offset: 3px; }
 
-  .window { position: relative; border-radius: 12px; box-shadow: 0 40px 90px #050817B3; aspect-ratio: 1280 / 800; }
-  .window img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; transition: opacity .22s ease-out; }
-  .window img.on { opacity: 1; }
-  .views { position: relative; display: flex; width: fit-content; max-width: 100%; margin: 28px auto 0; padding: 4px; background: #0A0F2A; border-radius: 14px; overflow-x: auto; }
-  .views button { flex: none; border: 0; background: none; padding: 9px 16px; border-radius: 10px; font-size: 16px; color: var(--soft); cursor: pointer; }
-  .views button:hover { color: var(--text); }
-  .views button[aria-pressed=true] { background: var(--text); color: var(--ground); }
-  .caption { text-align: center; margin: 16px auto 0; color: var(--soft); max-width: 36em; min-height: 3.1em; font-size: 17px; text-wrap: balance; }
+  /* A Dim window, drawn to the app's own measures: 1280 by 800 units of --u. */
+  .dry { background: var(--lilac); }
+  .stage { position: relative; z-index: 2; margin-top: calc(-1 * clamp(230px, 27vw, 380px)); container-type: inline-size; }
+  .dim { --u: calc(100cqw / 1280); --t: #fff; --m: #ffffffe6; --pill: #FBF1F1; --pt: #2B1220; position: relative; width: 100%; aspect-ratio: 1.6; border-radius: calc(16 * var(--u)); overflow: hidden; box-shadow: 0 34px 80px #1B0F3D73, 0 0 0 1px #0004; color: var(--m); font: 500 calc(13 * var(--u)) / 1 var(--ui); touch-action: pan-y; -webkit-user-select: none; user-select: none; cursor: crosshair; }
+  .dim.day { --t: #1D1230; --m: #1D1230e6; --pill: #FFFFFFD9; }
+  .dim > * { position: absolute; }
+  .dim canvas, .dim .still, .dim .veil, .dim .grain { inset: 0; width: 100%; height: 100%; }
+  .dim canvas { display: none; } .live .dim canvas { display: block; }
+  .grain { mix-blend-mode: soft-light; pointer-events: none; }
+  .dim .lights { left: calc(12 * var(--u)); top: calc(10 * var(--u)); display: flex; gap: calc(9 * var(--u)); }
+  .lights i { width: calc(13 * var(--u)); height: calc(13 * var(--u)); border-radius: 50%; }
+  .dim .bar { left: 0; right: 0; top: 0; height: calc(32 * var(--u)); display: flex; justify-content: center; align-items: center; gap: calc(4 * var(--u)); }
+  .bar span { display: flex; align-items: center; gap: calc(6 * var(--u)); padding: 0 calc(9 * var(--u)); height: calc(20 * var(--u)); border-radius: 99px; font-size: calc(12 * var(--u)); }
+  .bar span:first-child { background: color-mix(in srgb, var(--t) 18%, transparent); color: var(--t); }
+  .bar i { width: calc(8 * var(--u)); height: calc(8 * var(--u)); border-radius: 50%; background: var(--c); }
+  .dim .side { left: calc(8 * var(--u)); top: calc(40 * var(--u)); width: calc(264 * var(--u)); }
+  .side div { display: flex; align-items: center; gap: calc(10 * var(--u)); height: calc(30 * var(--u)); margin-bottom: calc(2 * var(--u)); padding: 0 calc(10 * var(--u)); border-radius: calc(7 * var(--u)); }
+  .side div span { flex: 1; } .side svg { width: calc(14 * var(--u)); height: calc(14 * var(--u)); fill: none; stroke: currentColor; stroke-width: 1.3; }
+  .side small { font-size: calc(11 * var(--u)); }
+  .side hr { border: 0; border-top: 1px solid color-mix(in srgb, var(--t) 18%, transparent); margin: calc(6 * var(--u)) calc(8 * var(--u)); }
+  .side .now { background: var(--pill); color: var(--pt); }
+  .dim .page { left: 21.875%; top: 4%; width: 77.5%; height: 92%; border-radius: calc(8 * var(--u)); object-fit: cover; object-position: 0 0; cursor: default; }
+  .dim .foot { left: 0; right: 0; bottom: 0; height: calc(32 * var(--u)); padding: 0 calc(16 * var(--u)) 0 calc(106 * var(--u)); display: flex; align-items: center; justify-content: space-between; font: calc(12 * var(--u)) ui-monospace, Menlo, monospace; }
 
-  section { padding-top: 120px; }
-  h2 { font-size: clamp(36px, 5.2vw, 60px); line-height: 1.04; letter-spacing: -.02em; }
-  h3 { font-size: 28px; line-height: 1.15; }
-  .body { color: var(--soft); text-wrap: pretty; }
-  kbd { font: 15px var(--ui); color: var(--text); white-space: nowrap; }
+  .knobs { display: grid; grid-template-columns: 7fr 5fr; gap: 24px 64px; align-items: end; margin-top: 80px; }
+  .dials { display: none; position: absolute; z-index: 3; right: 40px; bottom: 72px; width: 316px; grid-template-columns: 1fr 1fr; gap: 18px 12px; background: var(--night); color: #fff; border-radius: 24px; padding: 26px 20px 18px; box-shadow: 0 24px 60px #0B0D2699; }
+  .live .dials { display: grid; }
+  .dial { text-align: center; font-size: 16px; }
+  .dial > div { position: relative; width: 92px; max-width: 100%; aspect-ratio: 1; margin: 0 auto 10px; border-radius: 50%; cursor: grab; touch-action: none; }
+  .dial > div:active { cursor: grabbing; }
+  .dial svg { position: absolute; inset: 0; } .dial circle { fill: none; stroke-width: 5; stroke-linecap: round; }
+  .cap { position: absolute; inset: 14%; border-radius: 50%; background: radial-gradient(circle at 50% 12%, #5A5F8C, #2A2E52 62%, #22264A); box-shadow: 0 8px 16px #0009, inset 0 1px 0 #ffffff40; }
+  .cap::after { content: ""; position: absolute; left: 50%; top: 9%; width: 5px; height: 24%; margin-left: -2.5px; border-radius: 3px; background: #fff; }
+  .acts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding-top: 6px; }
+  .acts button { border: 0; border-radius: 10px; padding: 12px 15px; background: #2F335A; cursor: pointer; font-size: 16px; line-height: 1.2; }
+  .acts button:hover { background: #444A7C; }
 
-  /* Working pieces of Dim, drawn the way the app draws them. */
-  .piece { font: 14px/1.3 var(--ui); background: var(--chrome); border-radius: 14px; color: #E3E7ED; }
+  /* Four real spaces, each on its own ink. */
+  .inks { position: relative; isolation: isolate; background: var(--night); color: #fff; overflow: hidden; transition: color .3s; }
+  .inks.day { color: #16261F; }
+  .inks .still { z-index: -2; opacity: 0; transition: opacity .45s ease-out; } .inks .still.on { opacity: 1; }
+  .inks .veil { position: absolute; inset: 0; z-index: -1; } .inks.day .veil { background: #fff3; }
+  .inks .say { display: grid; grid-template-columns: 7fr 5fr; gap: 24px 64px; align-items: end; }
+  .chips { display: flex; justify-content: center; gap: 4px; margin: 64px auto 20px; font: 500 17px/1 var(--ui); }
+  .chips button { border: 0; background: none; cursor: pointer; padding: 12px 18px; }
+  .chips [aria-pressed=true] { background: color-mix(in srgb, currentColor 18%, transparent); }
+  .shots { position: relative; aspect-ratio: 1.6; border-radius: 16px; box-shadow: 0 36px 90px #000000A6; }
+  .day .shots { box-shadow: 0 36px 90px #1D3A2E66; }
+  .shots img { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity .3s ease-out; } .shots img.on { opacity: 1; }
+  .note { margin: 28px auto 0; text-align: center; font-size: 19px; max-width: 32em; min-height: 3.1em; text-wrap: balance; }
+
+  .tools { background: var(--coral); color: #2A0A12; }
+  .two { display: grid; grid-template-columns: 5fr 7fr; gap: 64px; align-items: center; }
+  .two .body { margin-top: 20px; }
+  .piece { font: 15px/1.3 var(--ui); border-radius: 16px; color: #fff; background: #0003 url(/img/ink-late.webp) 20% 20% / 1500px; background-blend-mode: darken; position: relative; box-shadow: 0 26px 60px #4A0F1C66; }
   .piece button { border: 0; background: none; padding: 0; cursor: pointer; text-align: left; }
-  .palette-row { display: grid; grid-template-columns: 5fr 7fr; gap: 64px; align-items: center; }
-  .palette-row .body { margin-top: 18px; }
-  .palette { background: #1C1D26; border: 1px solid #3A3C4A; box-shadow: 0 24px 60px #05081780; overflow: hidden; }
-  .palette input { width: 100%; border: 0; border-bottom: 1px solid #33353F; background: none; padding: 17px 20px; font-size: 18px; outline: 0; }
-  .palette:focus-within { border-color: #74A7FF; }
-  .palette input::placeholder { color: #8F98A8; }
-  .palette ul { list-style: none; padding: 6px; height: 294px; overflow: hidden; }
-  .palette li { display: flex; justify-content: space-between; gap: 16px; padding: 11px 14px; border-radius: 8px; cursor: pointer; }
-  .palette li span:last-child { color: #8F98A8; white-space: nowrap; }
-  .palette li[aria-selected=true] { background: #3A3C47; }
-  .palette p { padding: 11px 20px; border-top: 1px solid #33353F; color: #A4ACBB; }
+  .palette { overflow: hidden; }
+  .palette input { width: 100%; border: 0; border-bottom: 1px solid #ffffff26; background: none; padding: 20px 22px; font-size: 19px; outline: 0; border-radius: 0; }
+  .palette:focus-within { outline: 2px solid var(--night); outline-offset: 3px; }
+  .palette input::placeholder { color: #ffffffd9; }
+  .palette ul { list-style: none; padding: 8px; height: 332px; overflow: hidden; }
+  .palette li { display: flex; justify-content: space-between; gap: 16px; padding: 12px 14px; border-radius: 9px; cursor: pointer; }
+  .palette li span:last-child { white-space: nowrap; }
+  .palette li[aria-selected=true] { background: #F1F1FE; color: #1B1840; }
+  .palette p { padding: 13px 22px; border-top: 1px solid #ffffff26; }
+  .second { margin-top: 128px; grid-template-columns: 7fr 5fr; }
+  .second > :first-child { order: 1; } .third { margin-top: 128px; }
+  .third img { order: 1; height: auto; border-radius: 10px; box-shadow: 0 26px 60px #4A0F1C66; }
+  .folder { padding: 14px; min-height: 300px; display: flex; flex-direction: column; background-position: 80% 70%; }
+  .rows > * { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 4px 0 12px; border-radius: 9px; }
+  .rows b { flex: none; width: 15px; height: 15px; border-radius: 4px; background: var(--c); }
+  .rows .t { flex: 1; height: 42px; display: flex; align-items: center; gap: 12px; overflow: hidden; white-space: nowrap; }
+  .rows .x { width: 34px; height: 34px; text-align: center; border-radius: 8px; font-size: 19px; line-height: 32px; }
+  .rows .x:hover { background: #ffffff30; }
+  .kept { margin-left: 20px; } .asleep .t span { opacity: .78; } .asleep b { opacity: .4; }
+  .folder .note2 { margin-top: auto; padding: 14px 12px 6px; min-height: 58px; }
+  .note2 button { text-decoration: underline; text-underline-offset: 3px; }
 
-  .flip { grid-template-columns: 7fr 5fr; }
-  .flip > :first-child { order: 1; }
-  .frames { overflow: hidden; }
-  .rate { padding: 20px 22px 18px; }
-  .rate span { display: block; color: #A4ACBB; }
-  .rate strong { display: block; margin-top: 6px; font: 34px/1.15 var(--serif); color: #fff; }
+  .speed { background: var(--teal); color: #EAF7F2; }
+  .rate { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 32px; margin-top: 72px; }
+  .rate strong { font: 400 clamp(64px, 11vw, 150px)/1 var(--serif); letter-spacing: -.04em; }
+  .rate strong small { font-size: .3em; letter-spacing: -.01em; }
   .rate output { font-variant-numeric: tabular-nums; }
-  .frames canvas { display: block; width: 100%; height: 132px; background: #17181F; }
-  .frames p { padding: 13px 22px 15px; color: #A4ACBB; }
+  .speed canvas { display: block; width: 100%; height: 150px; margin: 20px 0 18px; }
+  .speed .say { display: grid; grid-template-columns: 7fr 5fr; gap: 24px 64px; align-items: end; }
 
-  .pair { display: grid; grid-template-columns: 7fr 5fr; gap: 64px 48px; margin-top: 104px; align-items: start; }
-  .pair h3 { margin-top: 26px; }
-  .pair .body { margin-top: 8px; }
-  .mini { height: 316px; padding: 12px; display: flex; flex-direction: column; overflow: hidden; }
-  .chips { display: flex; justify-content: center; gap: 4px; padding-bottom: 12px; }
-  .chips button { display: flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 99px; color: #A4ACBB; }
-  .chips i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
-  .chips button[aria-pressed=true] { background: #45464C; color: #fff; }
-  .split { flex: 1; display: grid; grid-template-columns: 42% 1fr; gap: 8px; min-height: 0; }
-  .rows > * { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 10px; border-radius: 8px; color: #A4ACBB; }
-  .rows .now { background: #3B3C41; color: #fff; }
-  .rows b { flex: none; width: 14px; height: 14px; border-radius: 4px; background: var(--c); }
-  .rows span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .page { border-radius: 10px; background: color-mix(in oklab, var(--c), #fff 82%); padding: 24px; color: #20263D; }
-  .page strong { font: 26px/1.1 var(--serif); display: block; }
-  .page em { display: block; height: 7px; border-radius: 4px; margin-top: 14px; background: color-mix(in oklab, var(--c), #fff 45%); }
-  .page em:nth-of-type(1) { width: 88%; margin-top: 22px; } .page em:nth-of-type(2) { width: 94%; } .page em:nth-of-type(3) { width: 61%; }
-  .slide { animation: slide .16s ease-out; }
-  @keyframes slide { from { transform: translateX(var(--from, 28px)); opacity: 0; } }
+  .rest { background: var(--yellow); }
+  .rest dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px 48px; margin-top: 64px; }
+  dt { font: 26px/1.2 var(--serif); }
+  .rest dd { font-size: 17px; line-height: 1.5; margin-top: 6px; }
+  .keys { width: 100%; margin-top: 40px; display: grid; grid-template-columns: 1fr 1fr; column-gap: 48px; list-style: none; }
+  .keys li { display: flex; justify-content: space-between; gap: 20px; padding: 14px 0; border-top: 1px solid #14162E40; }
+  .keys kbd { font-size: 17px; }
+  .rest h2 + .keys { margin-top: 56px; } #keys { padding-top: 88px; }
 
-  .folder .rows > div { padding-right: 4px; }
-  .folder .rows .t { flex: 1; min-width: 0; height: 34px; display: flex; align-items: center; gap: 10px; }
-  .folder .rows .x { width: 28px; height: 28px; text-align: center; border-radius: 6px; font-size: 17px; line-height: 26px; color: #C6CCD8; }
-  .folder .rows .x:hover { background: #55565C; color: #fff; }
-  .folder .head { color: #E3E7ED; } .folder .head svg { flex: none; color: #A4ACBB; }
-  .folder .kept { margin-left: 18px; }
-  .folder .kept.asleep .t { opacity: .55; }
-  .folder .note { margin-top: auto; padding: 12px 10px 4px; color: #A4ACBB; min-height: 52px; }
-  .folder .note button { text-decoration: underline; text-underline-offset: 3px; color: #E3E7ED; }
+  .install { position: relative; isolation: isolate; background: var(--night); color: #fff; padding: 150px 0 40px; }
+  .install .still { z-index: -2; } .install .veil { position: absolute; inset: 0; z-index: -1; }
+  .install h2 { font-size: clamp(60px, 11.5vw, 168px); line-height: .9; letter-spacing: -.045em; margin-left: -.04em; }
+  .install .steps { display: grid; grid-template-columns: 1fr 1fr; gap: 40px 64px; align-items: end; margin-top: 56px; }
+  .install ol { padding-left: 1.2em; font-size: 19px; } .install li + li { margin-top: 8px; }
+  footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 28px; margin-top: 150px; font-size: 16px; }
+  footer nav { display: flex; flex-wrap: wrap; gap: 8px 24px; }
 
-  .rest { display: grid; grid-template-columns: 4fr 8fr; gap: 48px; }
-  .rest dl { columns: 2; column-gap: 48px; }
-  .rest dl div { break-inside: avoid; padding-bottom: 30px; }
-  dt { font-size: 19px; }
-  .rest dd { color: var(--soft); font-size: 17px; line-height: 1.5; margin-top: 4px; }
-
-  .keys { width: 100%; border-collapse: collapse; }
-  .keys th, .keys td { text-align: left; font-weight: 400; padding: 12px 0; border-bottom: 1px solid var(--line); }
-  .keys td { color: var(--soft); }
-  .keys th { width: 46%; padding-right: 20px; }
-  .keys th kbd { font-size: 17px; }
-
-  .install { margin-top: 128px; background: var(--lamp); color: #221A05; }
-  .install .wrap { padding: 88px 0; display: grid; grid-template-columns: 7fr 5fr; gap: 48px; align-items: end; }
-  .install h2 { font-size: clamp(44px, 8vw, 100px); letter-spacing: -.03em; line-height: .96; }
-  .install .button { margin-top: 34px; background: #171D38; color: #fff; }
-  .install .button:hover { background: #2A335C; }
-  .install ol { padding-left: 1.2em; }
-  .install li + li { margin-top: 10px; }
-  .install :focus-visible { outline-color: #171D38; }
-
-  footer { padding: 32px 0 48px; color: var(--soft); font-size: 16px; }
-  footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 28px; }
-  footer nav { display: flex; gap: 24px; }
-
-  @media (max-width: 860px) {
-    .hero { grid-template-columns: 1fr; padding: 40px 0 130px; gap: 28px; }
-    .scene { --mid: 620px; --low: 860px; }
-    .dimmer { max-width: 340px; }
-    .palette-row, .pair, .rest, .install .wrap { grid-template-columns: minmax(0, 1fr); gap: 36px; }
-    .flip > :first-child { order: 0; }
-    .pair { margin-top: 72px; }
-    section { padding-top: 88px; }
-    .install { margin-top: 96px; }
-    .install .wrap { padding: 64px 0; }
-    .views { margin-top: 20px; }
+  @media (max-width: 900px) {
+    .band { padding: 88px 0; }
+    .under, .knobs, .two, .inks .say, .speed .say, .install .steps { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+    .second, .third { margin-top: 88px; } .second > :first-child { order: 0; }
+    .knobs { margin-top: 56px; }
+    .dials { position: relative; right: auto; bottom: auto; width: min(100%, 420px); margin: 20px auto 0; }
+    .rest dl { grid-template-columns: 1fr 1fr; }
+    .top { padding-top: 48px; }
+    .spaces { top: auto; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+    html { scroll-padding-top: 0; }
+    .install { padding-bottom: 96px; } footer { margin-top: 96px; }
   }
-  @media (max-width: 560px) {
+  @media (max-width: 600px) {
     body { font-size: 17px; }
     .wrap { width: calc(100% - 36px); }
-    header nav { gap: 18px; }
-    .lede { font-size: 18px; }
-    .rest dl { columns: 1; }
-    .window { border-radius: 6px; }
-    .sun { width: 92px; height: 92px; top: -118px; left: 64%; }
-    .caption { color: var(--text); }
-    .views button { padding: 9px 12px; font-size: 15px; }
-    .mini { height: 300px; }
-    .page { padding: 16px; } .page strong { font-size: 21px; }
+    .lede { font-size: 19px; }
+    .dyes { grid-template-columns: repeat(5, 1fr); max-width: 300px; }
+    .rest dl, .keys { grid-template-columns: minmax(0, 1fr); }
+    .chips { margin-top: 40px; font-size: 15px; } .chips button { padding: 11px 12px; }
+    .shots { border-radius: 8px; }
+    .spaces a { padding: 11px 12px; }
+    .stage { width: calc(100% - 20px); }
   }
-  @media (prefers-reduced-motion: reduce) {
-    html { scroll-behavior: auto; }
-    .window img { transition: none; }
-    .slide { animation: none; }
-  }
+  @media (max-width: 420px) { .spaces i { display: none; } }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
-<div class="scene" id="scene">
-  <svg class="stars" id="stars" aria-hidden="true"></svg>
+<nav class="spaces" aria-label="Sections">
+  <a href="#ink" style="--c:#f2777a" aria-current="true"><i></i>Ink</a>
+  <a href="#spaces" style="--c:#99cc99"><i></i>Spaces</a>
+  <a href="#tools" style="--c:#8d7bea"><i></i>Tools</a>
+  <a href="#speed" style="--c:#4fc3b8"><i></i>Speed</a>
+  <a href="#rest" style="--c:#ffcc66"><i></i>Details</a>
+</nav>
 
-  <header class="wrap">
-    <a class="mark" href="/">dim</a>
-    <nav>
-      <a href="#try">Try it</a>
-      <a href="#keys">Shortcuts</a>
-      <a href="https://github.com/heyimdima/dim-browser">GitHub</a>
-    </nav>
-  </header>
+<main>
+<section class="hero" id="ink">
+  <img class="still" src="/img/ink-home.webp" alt="" width="1600" height="1000">
+  <canvas id="pool" aria-hidden="true"></canvas>
+  <div class="veil"></div>
+  <div class="wrap">
+    <header><a class="mark" href="/">dim</a><a href="https://github.com/heyimdima/dim-browser">GitHub</a></header>
+    <div class="top">
+      <h1>A browser you can stir</h1>
+      <div class="under">
+        <div>
+          <p class="lede">Dim is a small, fast browser for the Mac. Drop ink into it, swirl it around, and it dries into the background of your tabs.</p>
+          <div class="get">
+            <a class="button" href="https://github.com/heyimdima/dim-browser/releases/latest/download/Dim.dmg">Download for Mac</a>
+            <span class="needs">Free and open source. About 4 MB, for macOS 15.4 or later.</span>
+          </div>
+        </div>
+        <div class="tray">
+          <p id="tip">Click anywhere to drop ink. Drag to stir.</p>
+          <div class="dyes" id="dyes" role="group" aria-label="Ink color"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
 
-  <main>
-    <div class="hero wrap">
-      <h1>Turn the web down.</h1>
+<section class="dry" data-tab="#ink">
+  <div class="wrap stage">
+    <div class="dim" id="window" role="img" aria-label="A Dim window showing a Wikipedia article about the blue hour. Its sidebar and bars are filled with the ink from the top of this page.">
+      <img class="still" src="/img/ink-home.webp" alt="" loading="lazy">
+      <canvas id="copy" width="1280" height="800"></canvas>
+      <div class="grain" id="grain"></div>
+      <div class="veil" id="veil"></div>
+      <div class="lights"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></div>
+      <div class="bar"><span style="--c:#f2777a"><i></i>Home</span><span style="--c:#f99157"><i></i>Work</span><span style="--c:#99cc99"><i></i>Garden</span><span style="--c:#74a7ff"><i></i>Late</span></div>
+      <div class="side">
+        <div><svg viewBox="0 0 14 14"><path d="M1 3.500c0-.8.5-1.300 1.300-1.300h2.500l1.200 1.300h5.700c.8 0 1.300.5 1.300 1.300v5.900c0 .8-.5 1.300-1.300 1.300H2.300C1.500 12 1 11.500 1 10.700z"/></svg><span>New Folder</span></div>
+        <hr>
+        <div><svg viewBox="0 0 14 14"><path d="M7 2v10M2 7h10"/></svg><span>New Tab</span></div>
+        <div class="now"><svg viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.500"/><path d="M1.500 7h11M7 1.500c3 3.500 3 7.500 0 11M7 1.500c-3 3.500-3 7.500 0 11"/></svg><span>Blue hour</span><small>⌘1</small></div>
+        <div><svg viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.500"/><path d="M1.500 7h11M7 1.500c3 3.500 3 7.500 0 11M7 1.500c-3 3.500-3 7.500 0 11"/></svg><span>Night trains</span><small>⌘2</small></div>
+        <div><svg viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.500"/><path d="M1.500 7h11M7 1.500c3 3.500 3 7.500 0 11M7 1.500c-3 3.500-3 7.500 0 11"/></svg><span>Moths</span><small>⌘3</small></div>
+      </div>
+      <img class="page" src="/img/page.webp" width="1600" height="1187" alt="">
+      <div class="foot"><span>en.wikipedia.org/wiki/Blue_hour</span><span>3 tabs</span></div>
+    </div>
+    <div class="dials" id="dials">
+      <div class="acts"><button type="button" id="surprise">Surprise me</button><button type="button" id="reset">Start over</button></div>
+    </div>
+  </div>
+  <div class="wrap band knobs" style="padding-top:0;padding-bottom:128px">
+    <h2>Pour, then tune</h2>
+    <p class="body">Whatever you pour at the top runs into this window. The knobs are the ones in Dim: how far the ink runs, how bright it is, how rough it looks and how much of it shows. Text changes color by itself, so you can always read it.</p>
+  </div>
+</section>
+
+<section class="inks band" id="spaces">
+  <img class="still" src="/img/ink-home.webp" alt="" loading="lazy"><img class="still" src="/img/ink-work.webp" alt="" loading="lazy"><img class="still" src="/img/ink-garden.webp" alt="" loading="lazy"><img class="still on" src="/img/ink-late.webp" alt="" loading="lazy">
+  <div class="veil"></div>
+  <div class="wrap">
+    <div class="say">
+      <h2>Every space gets its own ink</h2>
+      <p class="body">Keep home, work and that one big project apart, each with its own tabs and color. Hold <kbd>⌘</kbd> and swipe, or turn a mouse wheel, to slide between them.</p>
+    </div>
+    <div class="chips" id="chips" role="group" aria-label="Spaces"></div>
+    <div class="shots" id="shots">
+      <img src="/img/dim-home.webp" width="2000" height="1250" loading="lazy" alt="Dim with coral, violet and orange ink around an article about the blue hour." aria-hidden="true">
+      <img src="/img/dim-work.webp" width="2000" height="1250" loading="lazy" alt="Dim with dark orange and brown ink around the Rust book." aria-hidden="true">
+      <img src="/img/dim-garden.webp" width="2000" height="1250" loading="lazy" alt="Dim with pale green, aqua and cream ink and dark text, around an article about garlic." aria-hidden="true">
+      <img class="on" src="/img/dim-late.webp" width="2000" height="1250" loading="lazy" alt="Dim with teal, violet and midnight ink around an article about auroras.">
+    </div>
+    <p class="note" id="note" aria-live="polite">Runny ink, low light. It curls as it spreads.</p>
+  </div>
+</section>
+
+<section class="tools band" id="tools">
+  <div class="wrap">
+    <div class="two">
       <div>
-        <p class="lede">Dim is a small, fast browser for the Mac. Your tabs, spaces and commands stay one key away, and the rest of the window belongs to the page.</p>
-        <div class="get">
-          <a class="button" href="https://github.com/heyimdima/dim-browser/releases/latest/download/Dim.dmg">Download for Mac</a>
-          <span class="needs">Free and open source. About 4 MB, for macOS 15.4 or later.</span>
-        </div>
+        <h2>One box for everything</h2>
+        <p class="body">Press <kbd>⌘K</kbd> and type a few letters. Tabs, commands, history and addresses all come from the same list. This one works, so try it.</p>
       </div>
-      <div class="dimmer">
-        <label for="light"><span>Dim the lights</span><output id="hour" for="light">Dusk</output></label>
-        <input id="light" type="range" min="0" max="100" value="55" aria-valuetext="Dusk">
+      <div class="piece palette">
+        <input id="ask" type="text" placeholder="Type a command" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="found" aria-label="Try the command palette">
+        <ul id="found" role="listbox" aria-label="Commands"></ul>
+        <p id="did" aria-live="polite">Use the arrow keys and Return, or click one.</p>
       </div>
     </div>
-
-    <div class="stage">
-      <div class="sun" aria-hidden="true"></div>
-      <svg class="land" viewBox="0 0 1440 1000" preserveAspectRatio="xMidYMin slice" aria-hidden="true">
-        <defs><radialGradient id="g"><stop offset="0" stop-color="#FFCC66" stop-opacity=".75"/><stop offset="1" stop-color="#FFCC66" stop-opacity="0"/></radialGradient></defs>
-        <path class="h1" d="M0 150C120 96 210 60 330 88s170 70 290 34S860 18 980 52s190 82 290 58 120-44 170-50V1000H0Z"/>
-        <path class="h2" d="M0 214c110-62 220-70 340-34s210 54 340 8 230-66 360-24 260 62 400-6V1000H0Z"/>
-        <path class="h3" d="M0 262c90-22 170-64 290-52s190 66 330 58 250-86 400-78 270 60 420 26V1000H0Z"/>
-        <g class="house">
-          <path d="M1246 164l30-24 30 24v44h-60z"/><path d="M1290 142h8v18h-8z"/>
-          <path d="M1196 214l17-62 17 62zM1322 220l21-76 21 76zM1358 222l15-52 15 52zM96 238l19-70 19 70zM128 234l14-50 14 50zM52 252l16-56 16 56z"/>
-        </g>
-        <circle class="glow" cx="1276" cy="184" r="78" fill="url(#g)"/>
-        <path class="lit" d="M1258 174h12v14h-12zM1282 174h12v14h-12z"/>
-        <path class="h4" d="M0 620c220-70 420-40 700-14s520-20 740-52V1000H0Z"/>
-      </svg>
-      <div class="wrap">
-        <div class="window" id="window">
-          <img class="on" data-view="sidebar" src="shot-sidebar.webp?v=3" width="2560" height="1600" alt="Dim showing a Wikipedia article about the blue hour, with a sidebar holding a Reading folder and three more tabs.">
-          <img data-view="palette" data-src="shot-palette.webp?v=3" width="2560" height="1600" alt="The command palette open over the page. Typing “re” lists commands, open tabs and a web search.">
-          <img data-view="spaces" data-src="shot-spaces.webp?v=3" width="2560" height="1600" alt="The Work space, with its own two tabs, open on the Rust documentation.">
-          <img data-view="top" data-src="shot-tabs.webp?v=3" width="2560" height="1600" alt="The same tabs in a slim bar along the top, with no sidebar.">
-        </div>
-        <div class="views" id="views" role="group" aria-label="Views of Dim">
-          <button aria-pressed="true" data-view="sidebar">Sidebar</button>
-          <button aria-pressed="false" data-view="palette">Palette</button>
-          <button aria-pressed="false" data-view="spaces">Spaces</button>
-          <button aria-pressed="false" data-view="top">Tabs on top</button>
-        </div>
-        <p class="caption" id="caption" aria-live="polite">Tabs live in a sidebar. Hide it with ⇧⌘S and it floats back when you touch the left edge.</p>
+    <div class="two second">
+      <div>
+        <h2>Folders, not bookmarks</h2>
+        <p class="body">Drag a tab into a folder to keep it. Close it once and it goes to sleep. Close it again and it’s gone.</p>
       </div>
+      <div class="piece folder" id="folder"><div class="rows"></div><p class="note2" aria-live="polite"></p></div>
     </div>
-  </main>
-</div>
-
-<section class="wrap" id="try">
-  <div class="palette-row">
-    <div>
-      <h2>One box for everything</h2>
-      <p class="body">Press <kbd>⌘K</kbd> and type a few letters. Open tabs, commands, history and addresses all come from the same list, so there is only one thing to remember. This one works, so try it.</p>
-    </div>
-    <div class="piece palette">
-      <input id="ask" type="text" placeholder="Type a command" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="found" aria-label="Try the command palette">
-      <ul id="found" role="listbox" aria-label="Commands"></ul>
-      <p id="did" aria-live="polite">Use the arrow keys and Return, or click one.</p>
-    </div>
-  </div>
-
-  <div class="pair">
-    <div>
-      <div class="piece mini" id="spaces">
-        <div class="chips" role="group" aria-label="Spaces"></div>
-        <div class="split"><div class="rows"></div><div class="page"><strong></strong><em></em><em></em><em></em></div></div>
+    <div class="two third">
+      <img src="/img/dim-top.webp" width="2000" height="1250" loading="lazy" alt="Dim with its tabs in one row along the top and no sidebar.">
+      <div>
+        <h2>Tabs where you like them</h2>
+        <p class="body">Down the side or along the top. Hide the sidebar with <kbd>⇧⌘S</kbd> and it floats back when you touch the left edge.</p>
       </div>
-      <h3>Spaces keep things apart</h3>
-      <p class="body">Give work, home and that one big project their own tabs. Hold <kbd>⌘</kbd> and swipe, or scroll a mouse wheel, to move between them.</p>
-    </div>
-    <div>
-      <div class="piece mini folder" id="folder">
-        <div class="rows"></div>
-        <p class="note" aria-live="polite"></p>
-      </div>
-      <h3>Folders instead of bookmarks</h3>
-      <p class="body">Drag a tab into a folder to keep it. Close it once and it goes to sleep. Close it again and it’s gone.</p>
     </div>
   </div>
 </section>
 
-<section class="wrap" id="speed">
-  <div class="palette-row flip">
-    <div>
+<section class="speed band" id="speed">
+  <div class="wrap">
+    <div class="say">
       <h2>As smooth as your screen</h2>
-      <p class="body">On a 120 Hz display, Dim draws pages at up to 120 frames a second. WebKit, the engine built into macOS, normally stops near 60. The app around the page is small and written in Rust.</p>
+      <p class="body">On a 120 Hz display, Dim draws pages at up to 120 frames a second. WebKit, the engine built into macOS, normally stops near 60. Ink only runs while it’s wet, so a dry theme is just a picture.</p>
     </div>
-    <div class="piece frames">
-      <div class="rate"><span>This page, in the browser you’re using now</span><strong><output id="rate">–</output> frames a second</strong></div>
-      <canvas id="strip" aria-hidden="true"></canvas>
-      <p id="pace">Each line is one frame. Closer lines mean smoother motion.</p>
-    </div>
+    <div class="rate"><strong><output id="rate">–</output> <small>frames a second</small></strong><span>This page, in the browser you’re using now</span></div>
+    <canvas id="strip" aria-hidden="true"></canvas>
+    <p id="pace">Each line is one frame. Closer lines mean smoother motion.</p>
   </div>
 </section>
 
-<section class="wrap rest">
-  <h2>Quietly handled</h2>
-  <dl>
-    <div><dt>Ads and trackers</dt><dd>Blocked by the engine itself using EasyList and EasyPrivacy, so those requests are never made.</dd></div>
-    <div><dt>Extensions</dt><dd>Dim runs web extensions, including ones you already have for Safari, and asks before giving them access.</dd></div>
-    <div><dt>Your privacy</dt><dd>No telemetry. Dim checks for updates and refreshes its block lists each day, and you can switch both off.</dd></div>
-    <div><dt>Private windows</dt><dd><kbd>⇧⌘N</kbd> opens a window that keeps no history and forgets its site data.</dd></div>
-    <div><dt>Downloads</dt><dd>See speed and progress in one small panel. Pause a download and pick it up later.</dd></div>
-    <div><dt>Local work</dt><dd>Type <kbd>:3000</kbd> to open localhost. <kbd>⌥⌘I</kbd> opens the Web Inspector.</dd></div>
-    <div><dt>Open source</dt><dd>MIT licensed. <a href="https://github.com/heyimdima/dim-browser">Read the code</a> or build it yourself with Cargo.</dd></div>
-  </dl>
-</section>
-
-<section class="wrap rest" id="keys">
-  <h2>Shortcuts</h2>
-  <table class="keys">
-    <tr><th scope="row"><kbd>⌘K</kbd></th><td>Open the command palette</td></tr>
-    <tr><th scope="row"><kbd>⌘T</kbd></th><td>Open a page in a new tab</td></tr>
-    <tr><th scope="row"><kbd>⌘L</kbd></th><td>Go to an address</td></tr>
-    <tr><th scope="row"><kbd>⌘F</kbd></th><td>Find in the page</td></tr>
-    <tr><th scope="row"><kbd>⌘1</kbd> to <kbd>⌘9</kbd></th><td>Switch tabs</td></tr>
-    <tr><th scope="row"><kbd>⌘</kbd> and swipe or scroll</th><td>Switch spaces</td></tr>
-    <tr><th scope="row"><kbd>⇧⌘S</kbd></th><td>Show or hide the sidebar</td></tr>
-    <tr><th scope="row"><kbd>⇧⌘T</kbd></th><td>Reopen the last closed tab</td></tr>
-    <tr><th scope="row"><kbd>⌘Y</kbd></th><td>See your history</td></tr>
-  </table>
-</section>
-
-<div class="install" id="install">
+<section class="rest band" id="rest">
   <div class="wrap">
-    <div>
-      <h2>Leave a light on.</h2>
-      <a class="button" href="https://github.com/heyimdima/dim-browser/releases/latest/download/Dim.dmg">Download for Mac</a>
+    <h2>Quietly handled</h2>
+    <dl>
+      <div><dt>Ads and trackers</dt><dd>Blocked by the engine itself using EasyList and EasyPrivacy, so those requests are never made.</dd></div>
+      <div><dt>Extensions</dt><dd>Dim runs web extensions, including ones you already have for Safari, and asks before giving them access.</dd></div>
+      <div><dt>Your privacy</dt><dd>No telemetry. Dim checks for updates and refreshes its block lists each day, and you can switch both off.</dd></div>
+      <div><dt>Private windows</dt><dd><kbd>⇧⌘N</kbd> opens a window that keeps no history and forgets its site data.</dd></div>
+      <div><dt>Downloads</dt><dd>See speed and progress in one small panel. Pause a download and pick it up later.</dd></div>
+      <div><dt>Local work</dt><dd>Type <kbd>:3000</kbd> to open localhost. <kbd>⌥⌘I</kbd> opens the Web Inspector.</dd></div>
+    </dl>
+    <div id="keys">
+      <h2>Keys worth knowing</h2>
+      <ul class="keys">
+        <li><span>Find anything</span><kbd>⌘K</kbd></li><li><span>Open a page in a new tab</span><kbd>⌘T</kbd></li>
+        <li><span>Go to an address</span><kbd>⌘L</kbd></li><li><span>Find in the page</span><kbd>⌘F</kbd></li>
+        <li><span>Switch tabs</span><kbd>⌘1 to ⌘9</kbd></li><li><span>Switch spaces</span><kbd>⌘ and swipe or scroll</kbd></li>
+        <li><span>Show or hide the sidebar</span><kbd>⇧⌘S</kbd></li><li><span>Reopen the last closed tab</span><kbd>⇧⌘T</kbd></li>
+      </ul>
     </div>
-    <ol>
-      <li>Open Dim.dmg.</li>
-      <li>Drag Dim into your Applications folder.</li>
-      <li>Open it. Dim is notarized by Apple and keeps itself up to date.</li>
-    </ol>
+  </div>
+</section>
+</main>
+
+<div class="install" data-tab="#rest">
+  <img class="still" src="/img/ink-work.webp" alt="" loading="lazy"><div class="veil"></div>
+  <div class="wrap">
+    <h2>Go on, spill some</h2>
+    <div class="steps">
+      <ol><li>Open Dim.dmg and drag Dim into Applications.</li><li>Right-click a space and choose Ink Theme.</li><li>Pour.</li></ol>
+      <div><a class="button" href="https://github.com/heyimdima/dim-browser/releases/latest/download/Dim.dmg">Download for Mac</a></div>
+    </div>
+    <footer>
+      <span>Notarized by Apple. For Apple silicon and Intel, macOS 15.4 or later.</span>
+      <nav><a href="https://github.com/heyimdima/dim-browser">Source, MIT licensed</a><a href="https://github.com/heyimdima/dim-browser/releases/latest">Release notes</a><a href="https://github.com/heyimdima/dim-browser/issues">Report a problem</a></nav>
+    </footer>
   </div>
 </div>
 
-<footer>
-  <div class="wrap">
-    <span>For Apple silicon and Intel Macs, macOS 15.4 or later.</span>
-    <nav>
-      <a href="https://github.com/heyimdima/dim-browser/releases/latest">Release notes</a>
-      <a href="https://github.com/heyimdima/dim-browser/issues">Report a problem</a>
-    </nav>
-  </div>
-</footer>
+<script type="module">
+import { studio, lit, grain, DYES } from '/ink.js?v=1';
+const $ = s => document.querySelector(s), clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const hero = $('.hero'), pool = $('#pool'), dim = $('#window'), copy = $('#copy').getContext('2d');
+const S = { flow: .45, light: .5, grain: .35, opacity: 1 }; let day = 0, seen = { hero: true, dim: true }, ink;
 
+const picture = new Image(); picture.src = '/img/raw-home.webp';
+await picture.decode();
+const small = matchMedia('(max-width: 900px), (pointer: coarse)').matches;
+ink = studio(pool, small ? 960 : 1280, picture, calm, show => {
+  if (!ink) return;
+  if (seen.dim) {
+    const b = lit(ink.bright, S.light), now = b > (day ? .56 : .68) ? 1 : 0;
+    if (now !== day) { day = now; dim.classList.toggle('day', !!day); veil(); }
+    show(S.light, day); copy.drawImage(pool, 0, 0, 1280, 800);
+  }
+  if (seen.hero) show(.5, 0);
+});
+
+if (ink) {
+  $('#grain').style.backgroundImage = grain();
+  veil(); ink.draw(); document.documentElement.classList.add('live');
+  hands(hero, pool); hands(dim, dim);
+
+  const marks = () => [...$('#dyes').children].forEach((b, i) => b.setAttribute('aria-pressed', i === ink.dye));
+  $('#dyes').append(...DYES.map(([name, c], i) => { const b = el('button', { type: 'button', onclick: () => { ink.dye = i; marks(); } }, el('i')); b.style.setProperty('--c', c); b.setAttribute('aria-label', name); return b; })); marks();
+
+  const knob = (name, key, change) => {
+    const dial = el('div', { tabIndex: 0 }), R = 42, len = 2 * Math.PI * R, part = 280 / 360 * len;
+    dial.innerHTML = `<svg viewBox="0 0 92 92" aria-hidden="true"><g transform="rotate(130 46 46)"><circle cx="46" cy="46" r="${R}" stroke="#ffffff2e" stroke-dasharray="${part} ${len}"/><circle class="arc" cx="46" cy="46" r="${R}" stroke="#fff"/></g></svg><div class="cap"></div>`;
+    dial.setAttribute('role', 'slider'); dial.setAttribute('aria-label', name); dial.setAttribute('aria-valuemin', 0); dial.setAttribute('aria-valuemax', 100);
+    const show = () => { const t = S[key]; dial.querySelector('.cap').style.rotate = `${t * 280 - 140}deg`; dial.querySelector('.arc').setAttribute('stroke-dasharray', `${Math.max(.01, t * part)} ${len}`); dial.setAttribute('aria-valuenow', Math.round(t * 100)); };
+    const go = v => { S[key] = clamp(v); show(); change(); }; let was, raw;
+    const angle = e => { const r = dial.getBoundingClientRect(); return Math.atan2(e.clientY - r.top - r.height / 2, e.clientX - r.left - r.width / 2) * 180 / Math.PI; };
+    dial.onpointerdown = e => { e.preventDefault(); dial.focus({ preventScroll: true, focusVisible: false }); dial.setPointerCapture(e.pointerId); was = angle(e); raw = S[key]; };
+    dial.onpointermove = e => { if (!dial.hasPointerCapture(e.pointerId)) return; const n = angle(e); let d = n - was; if (d > 180) d -= 360; if (d < -180) d += 360; was = n; raw = clamp(raw + d / 280, -.15, 1.15); go(raw); };
+    dial.onkeydown = e => { const d = { ArrowUp: .05, ArrowRight: .05, ArrowDown: -.05, ArrowLeft: -.05 }[e.key]; if (d) { e.preventDefault(); go(S[key] + d); } };
+    show(); return el('div', { className: 'dial' }, dial, name);
+  };
+  const redraw = () => ink.draw();
+  $('#dials').prepend(knob('Flow', 'flow', () => { ink.flow = S.flow; }), knob('Light', 'light', redraw), knob('Grain', 'grain', veil), knob('Opacity', 'opacity', veil));
+  const sets = [[7, 1, 2, 9, 8, 3], [9, 6, 5, 7, 6, 4], [9, 2, 3, 1, 2, 8], [5, 0, 4, 6, 9, 0], [8, 1, 7, 9, 0, 6]]; let set = 0;
+  $('#surprise').onclick = () => { ink.pour(sets[set++ % sets.length]); };
+  $('#reset').onclick = () => ink.reset();
+
+  const watch = (box, key) => new IntersectionObserver(([e]) => { seen[key] = e.isIntersecting; ink.away = !seen.hero && !seen.dim; if (e.isIntersecting) { ink.draw(); if (ink.wet) ink.wake(); } }).observe(box);
+  watch(hero, 'hero'); watch(dim, 'dim');
+  // Two drops fall on arrival, to show that it is wet.
+  if (!calm) { setTimeout(() => ink.drop(.8, .7, 8, .7), 700); setTimeout(() => ink.drop(.6, .32, 3, .5), 1250); }
+}
+
+function veil() {
+  const plain = day ? .95 : .06, shade = day ? 1 : 0, shown = .04 + .96 * S.opacity, strength = 1 - shown * .8, tone = Math.round(255 * ((plain * (1 - shown) * .8 + shade * .2) / strength));
+  $('#veil').style.background = `rgb(${tone} ${tone} ${tone} / ${strength})`; $('#grain').style.opacity = S.grain ** 1.4 * .9;
+}
+
+// Tap: a drop falls. Hold: it keeps pouring. Move: stir.
+function hands(box, sheet) {
+  let p, timer, drop, stirring;
+  const at = e => {
+    // The sheet covers its box, so part of it may lie outside.
+    const r = sheet.getBoundingClientRect(), w = Math.max(r.width, r.height * 1.6), h = w / 1.6;
+    return [(e.clientX - r.left + (w - r.width) / 2) / w, 1 - (e.clientY - r.top + (h - r.height) / 2) / h];
+  };
+  const fall = (e, q, held) => {
+    const me = { held }, r = box.getBoundingClientRect();
+    const f = el('i', { className: 'fall' }); f.style.cssText = `left:${e.clientX - r.left}px;top:${e.clientY - r.top}px;background:${DYES[ink.dye][1]}`; if (!calm) box.append(f);
+    setTimeout(() => { f.remove(); me.drop = ink.drop(q[0], q[1], ink.dye, ink.size, me.held); }, calm ? 0 : 165); return me;
+  };
+  const lift = () => { if (drop) { drop.held = false; if (drop.drop) drop.drop.held = false; } };
+  box.addEventListener('pointerdown', e => {
+    if (e.button || e.target.closest('a, button, .page, .tray')) return;
+    if (e.pointerType === 'mouse') box.setPointerCapture(e.pointerId);
+    p = at(e); stirring = false; drop = null; clearTimeout(timer); timer = setTimeout(() => { timer = 0; drop = fall(e, p, true); }, 190);
+  });
+  box.addEventListener('pointermove', e => {
+    if (!p) return; const q = at(e); if (!stirring && Math.hypot((q[0] - p[0]) * 1.6, q[1] - p[1]) < .015) return;
+    if (!stirring) { stirring = true; clearTimeout(timer); lift(); }
+    ink.stir(p[0], p[1], q[0], q[1]); p = q;
+  });
+  box.addEventListener('pointerup', e => { if (!p) return; clearTimeout(timer); if (drop) lift(); else if (!stirring) fall(e, p, false); else ink.done(); p = null; });
+  box.addEventListener('pointercancel', () => { clearTimeout(timer); lift(); if (stirring) ink.done(); p = null; });
+}
+</script>
 <script>
+{
 const $ = s => document.querySelector(s);
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 
-// Stars, always in the same places.
+// Which section is on screen, like the current space in Dim's top bar.
 {
-  let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
-  let out = '';
-  for (let i = 0; i < 130; i++) out += `<circle cx="${(rnd() * 100).toFixed(2)}%" cy="${(rnd() ** 1.4 * 100).toFixed(2)}%" r="${(.5 + rnd() * .9).toFixed(2)}" fill="#fff" opacity="${(.3 + rnd() * .7).toFixed(2)}"/>`;
-  $('#stars').innerHTML = out;
+  const links = [...document.querySelectorAll('.spaces a')];
+  const io = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) for (const a of links) a.hash === (e.target.dataset.tab || '#' + e.target.id) ? a.setAttribute('aria-current', 'true') : a.removeAttribute('aria-current'); }, { rootMargin: '-45% 0px -55%' });
+  for (const box of document.querySelectorAll('main > section, .install')) io.observe(box);
 }
 
-// The dimmer. The lights go down once on arrival, then it is yours.
+// Spaces: the ink, the window and the words change together.
 {
-  const light = $('#light'), scene = $('#scene'), hour = $('#hour');
-  const set = v => {
-    scene.style.setProperty('--d', v / 100);
-    const name = v < 25 ? 'Golden hour' : v < 50 ? 'Sunset' : v < 72 ? 'Dusk' : v < 90 ? 'Blue hour' : 'Night';
-    if (hour.value !== name) { hour.value = name; light.setAttribute('aria-valuetext', name); }
+  const all = [['Home', '#F2777A', 'Go as loud as you like. The page itself is never tinted.'], ['Work', '#F99157', 'Thicker ink stays closer to where you put it.'], ['Garden', '#4FC3B8', 'Turn the light up and the text turns dark by itself.', 1], ['Late', '#74A7FF', 'Runny ink, low light. It curls as it spreads.']];
+  const box = $('#spaces'), chips = $('#chips'), inks = [...box.querySelectorAll('.still')], shots = [...$('#shots').children]; let now = 3, last = 0;
+  const show = async i => {
+    if (i < 0 || i >= all.length || i === now) return; now = i;
+    [...chips.children].forEach((c, n) => c.setAttribute('aria-pressed', n === i)); $('#note').textContent = all[i][2];
+    await Promise.all([inks[i], shots[i]].map(m => { m.loading = 'eager'; return m.decode().catch(() => {}); })); if (now !== i) return;
+    box.classList.toggle('day', !!all[i][3]);
+    for (const set of [inks, shots]) set.forEach((m, n) => m.classList.toggle('on', n === i));
+    shots.forEach((m, n) => m.toggleAttribute('aria-hidden', n !== i));
   };
-  let mine = false;
-  light.addEventListener('input', () => { mine = true; set(+light.value); });
-  if (calm) { light.value = 55; set(55); } else {
-    const t0 = performance.now(), from = 5, to = 55, ms = 2200;
-    const frame = t => {
-      if (mine) return;
-      const p = Math.min(1, Math.max(0, (t - t0) / ms)), v = from + (to - from) * (1 - (1 - p) ** 3);
-      light.value = v; set(v);
-      if (p < 1) requestAnimationFrame(frame);
-    };
-    light.value = from; set(from); requestAnimationFrame(frame);
-  }
-}
-
-// Views of the window.
-{
-  const says = {
-    sidebar: 'Tabs live in a sidebar. Hide it with ⇧⌘S and it floats back when you touch the left edge.',
-    palette: '⌘K finds commands, open tabs and history, or searches the web.',
-    spaces: 'Each space has its own color and its own tabs.',
-    top: 'Prefer tabs on top? Move them there in Settings.',
-  };
-  const imgs = [...document.querySelectorAll('#window img')], load = i => { if (i.dataset.src) { i.src = i.dataset.src; delete i.dataset.src; } };
-  $('#views').addEventListener('click', async e => {
-    const b = e.target.closest('button'); if (!b) return;
-    const v = b.dataset.view, img = imgs.find(i => i.dataset.view === v);
-    for (const o of e.currentTarget.children) o.setAttribute('aria-pressed', o === b);
-    $('#caption').textContent = says[v];
-    load(img); await img.decode().catch(() => {});
-    if (b.getAttribute('aria-pressed') !== 'true') return;
-    for (const i of imgs) { i.classList.toggle('on', i === img); i.toggleAttribute('aria-hidden', i !== img); }
-  });
-  for (const i of imgs.slice(1)) i.setAttribute('aria-hidden', '');
-  addEventListener('load', () => setTimeout(() => imgs.forEach(load), 1200));
+  chips.append(...all.map(([name, c], i) => { const b = el('button', { type: 'button', onclick: () => show(i) }, el('i'), name); b.style.setProperty('--c', c); b.setAttribute('aria-pressed', i === now); return b; }));
+  box.addEventListener('wheel', e => { if (!e.metaKey) return; e.preventDefault(); const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY; if (!d || e.timeStamp - last < 350) return; last = e.timeStamp; show(now + Math.sign(d)); }, { passive: false });
 }
 
 // The palette.
 {
   const all = [['New Tab', '⌘T'], ['New Window', '⌘N'], ['New Private Window', '⇧⌘N'], ['Reopen Closed Tab', '⇧⌘T'], ['Reload', '⌘R'], ['Find in Page', '⌘F'],
-    ['Next Space', '⌃⌘]'], ['Previous Space', '⌃⌘['], ['Close Tab', '⌘W'], ['Close Other Tabs', ''], ['Sleep Other Tabs (free memory)', ''], ['History', '⌘Y'], ['Web Inspector', '⌥⌘I'], ['Settings', '⌘,'], ['Welcome Tour', '']];
+    ['Next Space', '⌃⌘]'], ['Previous Space', '⌃⌘['], ['Close Tab', '⌘W'], ['Close Other Tabs', ''], ['Sleep Other Tabs (free memory)', ''], ['History', '⌘Y'], ['Web Inspector', '⌥⌘I'], ['Settings', '⌘,'], ['Ink Theme for This Space', ''], ['Welcome Tour', '']];
   const ask = $('#ask'), found = $('#found'); let hits = [], at = 0;
   // Letters in order, best when they sit together or start a word.
   const score = (name, q) => {
@@ -479,7 +529,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 
 // Frames: a lamp crosses the strip and leaves a line wherever a frame was drawn.
 {
-  const box = $('.frames'), strip = $('#strip'), rate = $('#rate'), pace = $('#pace'), ink = strip.getContext('2d');
+  const box = $('#strip'), strip = $('#strip'), rate = $('#rate'), pace = $('#pace'), ink = strip.getContext('2d');
   const common = [30, 60, 75, 90, 100, 120, 144, 165, 240], speed = 420;
   let on = false, last = 0, x = 0, gaps = [], shown = 0, W = 0, H = 0, D = 1;
   const size = () => { D = devicePixelRatio || 1; W = strip.clientWidth; H = strip.clientHeight; strip.width = W * D; strip.height = H * D; ink.scale(D, D); x = 0; };
@@ -502,7 +552,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
         // Fade what is just ahead, then mark this frame.
         ink.clearRect(from + 1, 0, x - from + 70, H);
         if (x >= W) { x = 0; ink.clearRect(0, 0, 70, H); }
-        ink.fillStyle = '#FFCC66'; ink.fillRect(x, 26, 1.5, H - 52);
+        ink.fillStyle = '#7FE3CF'; ink.fillRect(x, 0, 2, H);
       }
       tell(t);
       if (calm && rate.value !== '–') { still(+rate.value); return; }
@@ -510,7 +560,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
     requestAnimationFrame(frame);
   };
   // With reduced motion: the same lines, already drawn.
-  const still = n => { ink.clearRect(0, 0, W, H); ink.fillStyle = '#FFCC66'; for (let i = 0; i < W; i += speed / n) ink.fillRect(i, 26, 1.5, H - 52); };
+  const still = n => { ink.clearRect(0, 0, W, H); ink.fillStyle = '#7FE3CF'; for (let i = 0; i < W; i += speed / n) ink.fillRect(i, 0, 2, H); };
   new IntersectionObserver(([e]) => {
     if (e.isIntersecting === on) return;
     on = e.isIntersecting; if (on) { size(); last = 0; gaps = []; requestAnimationFrame(frame); }
@@ -519,36 +569,10 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
   addEventListener('resize', () => { if (on && innerWidth !== width) { width = innerWidth; size(); if (calm && rate.value !== '–') still(+rate.value); } });
 }
 
-// Spaces.
-{
-  const spaces = [
-    ['Personal', '#74A7FF', ['Trip to Lisbon', 'Sourdough, day two', 'Film club']],
-    ['Work', '#F99157', ['Spring launch plan', 'Design review', 'Team calendar', 'Invoices']],
-    ['Garden', '#99CC99', ['When to plant garlic', 'Seed order']],
-  ];
-  const box = $('#spaces'), chips = box.querySelector('.chips'), rows = box.querySelector('.rows'), page = box.querySelector('.page'); let now = 0, last = 0;
-  const show = (i, slide) => {
-    if (i < 0 || i >= spaces.length || (slide && i === now)) return;
-    const from = i > now ? '28px' : '-28px'; now = i;
-    const [, color, tabs] = spaces[i]; box.style.setProperty('--c', color);
-    [...chips.children].forEach((c, n) => c.setAttribute('aria-pressed', n === i));
-    rows.replaceChildren(...tabs.map((t, n) => el('div', { className: n ? '' : 'now' }, el('b'), el('span', { textContent: t }))));
-    page.querySelector('strong').textContent = tabs[0];
-    if (slide) for (const v of [rows, page]) { v.style.setProperty('--from', from); v.classList.remove('slide'); void v.offsetWidth; v.classList.add('slide'); }
-  };
-  chips.append(...spaces.map(([name, color], i) => { const b = el('button', { type: 'button', onclick: () => show(i, true) }, el('i'), name); b.style.setProperty('--c', color); return b; }));
-  box.addEventListener('wheel', e => {
-    if (!e.metaKey) return; e.preventDefault();
-    const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-    if (!d || e.timeStamp - last < 350) return; last = e.timeStamp; show(now + Math.sign(d), true);
-  }, { passive: false });
-  show(0);
-}
-
 // The folder: close once to sleep, twice to remove.
 {
   const names = ['Blue hour', 'Night trains of Europe', 'A field guide to moths'], colors = ['#74A7FF', '#CC99CC', '#FFCC66'];
-  const rows = $('#folder .rows'), note = $('#folder .note'); let tabs;
+  const rows = $('#folder .rows'), note = $('#folder .note2'); let tabs;
   const paint = text => {
     const head = el('div', { className: 'head' });
     head.innerHTML = '<svg width="16" height="13" viewBox="0 0 16 13" aria-hidden="true"><path fill="currentColor" d="M0 2.4C0 1.1.9.2 2.2.2h3c.6 0 1.100.2 1.500.6l.9.9h6.200C15.100 1.700 16 2.600 16 3.900v6.700c0 1.300-.9 2.200-2.200 2.200H2.200C.9 12.800 0 11.900 0 10.600Z"/></svg><span>Reading</span>';
@@ -569,6 +593,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
   };
   const reset = () => { tabs = names.map((name, i) => ({ name, color: colors[i], asleep: false })); paint('Try closing a tab.'); };
   reset();
+}
 }
 </script>
 </body>
