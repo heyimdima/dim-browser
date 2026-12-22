@@ -4,11 +4,12 @@
 //! these right after unlocking and locks again when nobody answers.
 
 use block2::{DynBlock, RcBlock};
+use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::*;
 use objc2_foundation::*;
-use objc2_web_kit::WKWebExtensionMessagePort;
+use objc2_web_kit::{WKWebExtensionContext, WKWebExtensionMessagePort};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -86,6 +87,22 @@ fn answer(message: &Value) -> Result<Value, String> {
             }
             if copied { Ok(json!(true)) } else { Err("could not copy".into()) }
         }
+        "save-download" => {
+            let bytes = data["base64Blob"].as_str().and_then(|b| NSData::initWithBase64EncodedString_options(NSData::alloc(), &NSString::from_str(b), NSDataBase64DecodingOptions(0)));
+            let path = crate::app::download_target(data["filename"].as_str().unwrap_or("download"));
+            std::fs::write(&path, bytes.ok_or("nothing to save")?.to_vec()).map_err(|e| e.to_string())?;
+            // Marked as downloaded, so macOS checks it when it is opened.
+            let _ = std::process::Command::new("/usr/bin/xattr").args(["-w", "com.apple.quarantine", "0081;00000000;Dim;"]).arg(&path).status();
+            let shown = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            crate::app::dispatch(crate::app::Event::Notice(format!("saved {shown} to Downloads")));
+            Ok(json!(true))
+        }
+        "show-notification" => {
+            let parts = [data["title"].as_str().unwrap_or(""), data["message"].as_str().unwrap_or("")];
+            let text: Vec<&str> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+            crate::app::dispatch(crate::app::Event::Notice(text.join(" — ")));
+            Ok(json!(true))
+        }
         _ => Err("Dim does not support this message".into()),
     }
 }
@@ -102,7 +119,7 @@ fn companion(app: Option<&NSString>) -> Result<(), Retained<NSError>> {
     if app.is_empty() || app == "application.id" { Ok(()) } else { Err(error(&format!("No such native application {app}"))) }
 }
 
-pub fn message(message: &AnyObject, app: Option<&NSString>, reply: &DynBlock<dyn Fn(*mut AnyObject, *mut NSError)>) {
+pub fn message(message: &AnyObject, app: Option<&NSString>, ctx: &WKWebExtensionContext, reply: &DynBlock<dyn Fn(*mut AnyObject, *mut NSError)>) {
     let result = companion(app).and_then(|_| {
         let parsed = if unsafe { NSJSONSerialization::isValidJSONObject(message) } {
             unsafe { NSJSONSerialization::dataWithJSONObject_options_error(message, NSJSONWritingOptions(0)) }
@@ -111,7 +128,12 @@ pub fn message(message: &AnyObject, app: Option<&NSString>, reply: &DynBlock<dyn
         } else {
             None
         };
-        answer(&parsed.unwrap_or(Value::Null)).map_err(|e| error(&e))
+        let parsed = parsed.unwrap_or(Value::Null);
+        if parsed["name"] == "background-started" {
+            crate::host::close_all(ctx);
+            return Ok(json!(true));
+        }
+        answer(&parsed).map_err(|e| error(&e))
     });
     match result {
         Ok(Value::String(s)) => reply.call((Retained::as_ptr(&NSString::from_str(&s)) as *mut AnyObject, std::ptr::null_mut())),
@@ -120,8 +142,15 @@ pub fn message(message: &AnyObject, app: Option<&NSString>, reply: &DynBlock<dyn
     }
 }
 
-pub fn connect(port: &WKWebExtensionMessagePort, done: &DynBlock<dyn Fn(*mut NSError)>) {
-    if let Err(e) = companion(unsafe { port.applicationIdentifier() }.as_deref()) {
+pub fn connect(port: &WKWebExtensionMessagePort, ctx: &WKWebExtensionContext, done: &DynBlock<dyn Fn(*mut NSError)>) {
+    let app = unsafe { port.applicationIdentifier() };
+    if let Err(e) = companion(app.as_deref()) {
+        let kept = unsafe { Retained::retain(port as *const _ as *mut WKWebExtensionMessagePort) };
+        if let (Some(app), Some(port)) = (app, kept) {
+            if crate::host::connect(&app.to_string(), port, ctx) {
+                return done.call((std::ptr::null_mut(),));
+            }
+        }
         return done.call((Retained::as_ptr(&e) as *mut NSError,));
     }
     if let Some(port) = unsafe { Retained::retain(port as *const _ as *mut WKWebExtensionMessagePort) } {

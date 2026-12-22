@@ -1,0 +1,27 @@
+{
+ "manifest_version": 3,
+ "name": "Dim Bridge Test",
+ "version": "1.0",
+ "key": "RGltIHRlc3QgZXh0ZW5zaW9uIGtleQ==",
+ "permissions": [
+  "nativeMessaging",
+  "storage",
+  "tabs",
+  "idle",
+  "downloads",
+  "notifications",
+  "webNavigation",
+  "privacy",
+  "management"
+ ],
+ "host_permissions": [
+  "<all_urls>"
+ ],
+ "action": {
+  "default_popup": "popup/index.html"
+ },
+ "background": {
+  "service_worker": "background/background.js",
+  "type": "module"
+ }
+}

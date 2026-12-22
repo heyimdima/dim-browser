@@ -37,6 +37,8 @@ pub const EXT_TOGGLE: isize = 2000;
 pub const EXT_REMOVE: isize = 3000;
 pub const EXT_ADD_SAFARI: isize = 4000;
 pub const EXT_ADD_FOLDER: isize = 5000;
+/// Connect to the 1Password app.
+pub const EXT_BRIDGE: isize = 6000;
 
 /// Search engines offered by name; anything else is "Custom".
 pub const ENGINES: &[(&str, &str)] = &[
@@ -356,13 +358,14 @@ impl SettingsUi {
     /// Rebuild the Extensions pane: the ones added, then the ways to add
     /// more (`safari` are installed Safari extensions not yet added, as
     /// (index for EXT_ADD_SAFARI, name)).
-    pub fn sync_extensions(&self, added: &[ExtRow], safari: &[(usize, String)]) {
+    /// `bridge` names the browser whose 1Password extension can be used.
+    pub fn sync_extensions(&self, added: &[ExtRow], safari: &[(usize, String)], bridge: Option<&str>) {
         let mtm = MainThreadMarker::new().expect("main thread");
         let target: &AnyObject = &self.handler;
         Self::clear(&self.ext_list);
         let w = self.ext_scroll.frame().size.width - 2.0;
         let row_h = 32.0;
-        let rows = added.len().max(1) + 1 + safari.len() + 1;
+        let rows = added.len().max(1) + 1 + safari.len() + bridge.iter().count() + 1;
         self.ext_list.setFrame(rect(0.0, 0.0, w, (rows as f64 * row_h + 8.0).max(self.ext_scroll.frame().size.height - 2.0)));
         let mut y = 4.0;
         if added.is_empty() {
@@ -389,6 +392,13 @@ impl SettingsUi {
             l.setFrame(rect(10.0, y + 7.0, w - 100.0, 16.0));
             self.ext_list.addSubview(&l);
             self.ext_list.addSubview(&self.small_button("Add…", EXT_ADD_SAFARI + *k as isize, rect(w - 84.0, y + 4.0, 76.0, 22.0)));
+            y += row_h;
+        }
+        if let Some(browser) = bridge {
+            let l = label(mtm, &format!("1Password with its Mac app and Touch ID — from {browser}"), &font(12.5, false, false), &rgb(MUTED, 1.0));
+            l.setFrame(rect(10.0, y + 7.0, w - 100.0, 16.0));
+            self.ext_list.addSubview(&l);
+            self.ext_list.addSubview(&self.small_button("Add…", EXT_BRIDGE, rect(w - 84.0, y + 4.0, 76.0, 22.0)));
             y += row_h;
         }
         self.ext_list.addSubview(&self.small_button("Add an Unpacked Extension…", EXT_ADD_FOLDER, rect(8.0, y + 4.0, 210.0, 22.0)));

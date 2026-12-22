@@ -1,4 +1,4 @@
-{"manifest_version":3,"name":"Dim Test Extension","version":"1.0","description":"Marks pages; used by e2e.sh.",
+{"manifest_version":3,"name":"Dim Test Extension","version":"1.0","key":"RGltIHRlc3QgZXh0ZW5zaW9uIGtleQ==","description":"Marks pages; used by e2e.sh.",
  "permissions":["storage","tabs","nativeMessaging"],"host_permissions":["<all_urls>"],
  "action":{"default_title":"Dim Test","default_popup":"popup.html"},
  "background":{"service_worker":"bg.js"},

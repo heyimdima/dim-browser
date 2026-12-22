@@ -107,6 +107,15 @@ struct ExtItem {
     safari: bool,
     path: String,
     enabled: bool,
+    /// Where its pages live: webkit-extension://<host>. Its database is kept
+    /// under this address, so it must not change; it is random, so websites
+    /// cannot recognise anyone by it.
+    #[serde(default = "new_host")]
+    host: String,
+}
+
+fn new_host() -> String {
+    NSUUID::new().UUIDString().to_string().to_lowercase()
 }
 
 struct ActiveDownload {
@@ -262,6 +271,51 @@ pub enum Download {
     Stopped(String, String, String, Option<Vec<u8>>),
 }
 
+/// WebKit files cookies and extension data under the app, not under Dim's
+/// data folder. A profile with its own folder (DIM_DATA_DIR) gets its own of
+/// those too, so it can never touch the user's.
+fn own_profile() -> Option<Retained<NSUUID>> {
+    let dir = std::path::PathBuf::from(std::env::var_os("DIM_DATA_DIR")?);
+    // Tests get a new folder every time; its name alone keeps them from
+    // leaving a new store behind on each run.
+    let test = std::env::var_os("DIM_TEST").is_some();
+    let key = if test { dir.file_name()?.to_string_lossy().to_string() } else { dir.to_string_lossy().to_string() };
+    let hex: String = crate::host::id_of(key.as_bytes()).bytes().map(|b| char::from_digit((b - b'a') as u32, 16).unwrap_or('0')).collect();
+    // The marks of a random UUID, which WebKit asks for.
+    let text = format!("{}-{}-4{}-8{}-{}", &hex[..8], &hex[8..12], &hex[13..16], &hex[17..20], &hex[20..32]);
+    NSUUID::initWithUUIDString(NSUUID::alloc(), &ns(&text))
+}
+
+fn data_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+    match own_profile() {
+        Some(id) => unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&id, mtm) },
+        None => unsafe { WKWebsiteDataStore::defaultDataStore(mtm) },
+    }
+}
+
+fn extension_controller(mtm: MainThreadMarker) -> Retained<WKWebExtensionController> {
+    unsafe {
+        let config = if std::env::var_os("DIM_EPHEMERAL").is_some() {
+            WKWebExtensionControllerConfiguration::nonPersistentConfiguration(mtm)
+        } else if let Some(id) = own_profile() {
+            let config = WKWebExtensionControllerConfiguration::configurationWithIdentifier(&id, mtm);
+            config.setDefaultWebsiteDataStore(Some(&data_store(mtm)));
+            config
+        } else {
+            WKWebExtensionControllerConfiguration::defaultConfiguration(mtm)
+        };
+        WKWebExtensionController::initWithConfiguration(WKWebExtensionController::alloc(mtm), &config)
+    }
+}
+
+fn is_bridge(path: &str) -> bool {
+    path.ends_with(&format!("/extensions/{}", crate::bridge::FOLDER))
+}
+
+fn is_1password(path: &str) -> bool {
+    is_bridge(path) || path.ends_with("/1Password.appex")
+}
+
 /// Where a download is saved: the Downloads folder, never overwriting.
 pub fn download_target(suggested: &str) -> std::path::PathBuf {
     let dir = std::env::var_os("DIM_DOWNLOAD_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| {
@@ -352,6 +406,10 @@ pub enum Event {
     IconUrl(u32, String),
     Icon(String, Vec<u8>),
     ClearNotice(u64),
+    /// Something an extension wants to say.
+    Notice(String),
+    /// Another browser's 1Password extension, if there is one.
+    BridgeFound(Option<crate::bridge::Source>),
     Control(String, Sender<String>),
 }
 
@@ -538,6 +596,8 @@ pub struct App {
     extensions: Vec<(String, Retained<WKWebExtensionContext>)>,
     /// The extension popup shown last.
     ext_popup: Option<Retained<WKWebExtensionAction>>,
+    /// 1Password's Chrome extension, as another browser has it.
+    bridge: Option<crate::bridge::Source>,
     /// Path of each running extension, same order.
     ext_paths: Vec<String>,
     /// Every extension the user added (running or switched off).
@@ -1000,9 +1060,10 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         updater: None,
         settings: None,
         rules: None,
-        ext_controller: unsafe { WKWebExtensionController::new(mtm) },
+        ext_controller: extension_controller(mtm),
         extensions: Vec::new(),
         ext_popup: None,
+        bridge: None,
         ext_paths: Vec::new(),
         ext_items: Vec::new(),
         safari_found: Vec::new(),
@@ -1350,6 +1411,8 @@ impl App {
             config.setApplicationNameForUserAgent(Some(&ns(&self.user_agent_suffix)));
             if self.ephemeral || self.w.private {
                 config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(self.mtm));
+            } else {
+                config.setWebsiteDataStore(&data_store(self.mtm));
             }
             config.setWebExtensionController(Some(&self.ext_controller));
             let controller = config.userContentController();
@@ -2161,6 +2224,11 @@ impl App {
                 self.safari_found = found;
                 self.rebuild_ext_menu();
             }
+            Event::Notice(text) => self.set_notice(&text),
+            Event::BridgeFound(found) => {
+                self.bridge = found;
+                self.rebuild_ext_menu();
+            }
             Event::ExtMenu(tag) => self.ext_menu_action(tag),
             Event::ExtActivate(id) => {
                 if let Some(i) = self.index_of(id) {
@@ -2610,19 +2678,29 @@ impl App {
                 for line in std::fs::read_to_string(dir.join("safari.txt")).unwrap_or_default().lines() {
                     let path = line.trim();
                     if !path.is_empty() && !path.starts_with('#') {
-                        items.push(ExtItem { safari: true, path: path.to_string(), enabled: true });
+                        items.push(ExtItem { safari: true, path: path.to_string(), enabled: true, host: new_host() });
                     }
                 }
                 for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
                     if entry.path().join("manifest.json").is_file() {
-                        items.push(ExtItem { safari: false, path: entry.path().to_string_lossy().to_string(), enabled: true });
+                        items.push(ExtItem { safari: false, path: entry.path().to_string_lossy().to_string(), enabled: true, host: new_host() });
                     }
                 }
                 items
             }
         };
+        self.save_ext_items();
         for item in self.ext_items.clone() {
             if item.enabled {
+                if is_bridge(&item.path) {
+                    // Follow the other browser's updates. Without it, the
+                    // copy from last time keeps working.
+                    if let Some(source) = crate::bridge::find() {
+                        if let Err(e) = crate::bridge::prepare(&source, &dir) {
+                            eprintln!("dim: 1Password was not updated: {e}");
+                        }
+                    }
+                }
                 self.parse_extension(&item.path, item.safari, false);
             }
         }
@@ -2635,6 +2713,8 @@ impl App {
                 let text = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
                 let found: Vec<String> = text.lines().filter_map(|l| l.find('/').map(|i| l[i..].trim().to_string())).filter(|p| p.ends_with(".appex")).collect();
                 dispatch2::DispatchQueue::main().exec_async(move || dispatch(Event::SafariExtensions(found)));
+                let bridge = crate::bridge::find();
+                dispatch2::DispatchQueue::main().exec_async(move || dispatch(Event::BridgeFound(bridge)));
             })
             .ok();
     }
@@ -2715,12 +2795,55 @@ impl App {
             if !agreed {
                 return;
             }
-            self.ext_items.push(ExtItem { safari, path: path.clone(), enabled: true });
+            self.only_one_1password(&path);
+            self.ext_items.push(ExtItem { safari, path: path.clone(), enabled: true, host: new_host() });
             self.save_ext_items();
+            if is_bridge(&path) && !self.test {
+                let alert = NSAlert::new(self.mtm);
+                alert.setMessageText(ns_string!("One more step, in the 1Password app"));
+                alert.setInformativeText(ns_string!("Open 1Password and choose Settings > Browser > Add Browser, then pick Dim from Applications. Quit 1Password and open it again.\n\nDim can then use everything in 1Password while it is unlocked. You can take that back on the same page."));
+                alert.runModal();
+            }
         }
         let name = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         self.extension_parsed(name, path, result);
         self.rebuild_ext_menu();
+    }
+
+    /// 1Password's two extensions would both fill in the same fields: before
+    /// one starts, switch the other off.
+    fn only_one_1password(&mut self, path: &str) {
+        if !is_1password(path) {
+            return;
+        }
+        let others: Vec<String> = self.ext_items.iter().filter(|i| i.enabled && i.path != path && is_1password(&i.path)).map(|i| i.path.clone()).collect();
+        for other in others {
+            if let Some(item) = self.ext_items.iter_mut().find(|i| i.path == other) {
+                item.enabled = false;
+            }
+            self.unload_extension(&other);
+        }
+    }
+
+    /// The browser to take 1Password's extension from, unless it is added.
+    fn bridge_offer(&self) -> Option<&'static str> {
+        self.bridge.as_ref().filter(|_| !self.ext_items.iter().any(|i| is_bridge(&i.path))).map(|b| b.browser)
+    }
+
+    /// WebKit's tracking prevention clears what sites nobody visits have
+    /// stored, and takes extensions for such sites: seconds after launch it
+    /// would delete their databases. Exempt their addresses, and only those.
+    fn keep_extension_data(&self) {
+        let urls: Vec<_> = self.ext_items.iter().filter_map(|i| NSURL::URLWithString(&ns(&format!("webkit-extension://{}", i.host)))).collect();
+        let sites = NSSet::from_retained_slice(&urls);
+        unsafe {
+            let store = data_store(self.mtm);
+            if store.respondsToSelector(sel!(_setPersistedSites:)) {
+                let _: () = msg_send![&*store, _setPersistedSites: &*sites];
+            } else {
+                eprintln!("dim: this macOS cannot protect extension data");
+            }
+        }
     }
 
     /// Stop a running extension and take its button away.
@@ -2746,6 +2869,7 @@ impl App {
             }
             a.layout();
         });
+        crate::host::close_all(&ctx);
         if let Err(e) = unsafe { self.ext_controller.unloadExtensionContext_error(&ctx) } {
             eprintln!("dim: extension did not stop: {}", e.localizedDescription());
         }
@@ -2787,6 +2911,9 @@ impl App {
             let app = path.split('/').find(|c| c.ends_with(".app")).map(|c| c.trim_end_matches(".app").to_string()).unwrap_or_else(|| label_of(path));
             menu.addItem(&make(&format!("Add “{app}” (installed for Safari)…"), ((k as isize) << 8) | 4, false));
         }
+        if let Some(browser) = self.bridge_offer() {
+            menu.addItem(&make(&format!("Add 1Password with Its Mac App (from {browser})…"), 5, false));
+        }
         menu.addItem(&make("Add Unpacked Extension…", 3, false));
         self.sync_settings_extensions();
     }
@@ -2810,7 +2937,7 @@ impl App {
             .filter(|(_, p)| !self.ext_items.iter().any(|i| &i.path == *p))
             .map(|(k, p)| (k, p.split('/').find(|c| c.ends_with(".app")).map(|c| c.trim_end_matches(".app").to_string()).unwrap_or_else(|| p.clone())))
             .collect();
-        ui.sync_extensions(&added, &safari);
+        ui.sync_extensions(&added, &safari, self.bridge_offer());
     }
 
     fn ext_menu_action(&mut self, tag: isize) {
@@ -2820,6 +2947,9 @@ impl App {
                 let Some(item) = self.ext_items.get_mut(i) else { return };
                 item.enabled = !item.enabled;
                 let item = item.clone();
+                if item.enabled {
+                    self.only_one_1password(&item.path);
+                }
                 self.save_ext_items();
                 if item.enabled {
                     self.parse_extension(&item.path, item.safari, false);
@@ -2852,6 +2982,16 @@ impl App {
                     self.parse_extension(&path, true, true);
                 }
             }
+            5 => {
+                let Some(source) = self.bridge.clone() else { return };
+                match crate::bridge::prepare(&source, &self.data_dir.join("extensions")) {
+                    Ok(path) => self.parse_extension(&path.to_string_lossy(), false, true),
+                    Err(e) => {
+                        eprintln!("dim: 1Password was not copied: {e}");
+                        self.set_notice("1Password could not be added");
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -2868,10 +3008,14 @@ impl App {
                 return;
             }
         };
+        self.keep_extension_data();
         unsafe {
             let ctx = WKWebExtensionContext::contextForExtension(&ext);
             // A stable id keeps the extension's storage across launches.
             ctx.setUniqueIdentifier(&ns(&format!("dim-{name}")));
+            if let Some(url) = self.ext_items.iter().find(|i| i.path == path).and_then(|i| NSURL::URLWithString(&ns(&format!("webkit-extension://{}", i.host)))) {
+                ctx.setBaseURL(&url);
+            }
             ctx.setInspectable(true);
             // A throwaway profile counts as private browsing to WebKit.
             ctx.setHasAccessToPrivateData(self.ephemeral);
@@ -3116,6 +3260,7 @@ impl App {
                 return;
             }
             // Extensions pane: the same actions as the Extensions menu.
+            t if t >= settings::EXT_BRIDGE => return self.ext_menu_action(5),
             t if t >= settings::EXT_ADD_FOLDER => return self.ext_menu_action(3),
             t if t >= settings::EXT_ADD_SAFARI => return self.ext_menu_action(((t - settings::EXT_ADD_SAFARI) << 8) | 4),
             t if t >= settings::EXT_REMOVE => return self.ext_menu_action(((t - settings::EXT_REMOVE) << 8) | 2),
@@ -4921,6 +5066,7 @@ impl App {
                     "toggle" => self.ext_menu_action(((arg.parse::<isize>().unwrap_or(0)) << 8) | 1),
                     "remove" => self.ext_menu_action(((arg.parse::<isize>().unwrap_or(0)) << 8) | 2),
                     // What extensions hear when the Mac sleeps.
+                    "bridge" => self.ext_menu_action(5),
                     "lock" => {
                         crate::native::lock("test");
                     }

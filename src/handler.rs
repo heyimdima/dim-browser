@@ -439,13 +439,13 @@ define_class!(
 
         // An extension has something to say to its companion app.
         #[unsafe(method(webExtensionController:sendMessage:toApplicationWithIdentifier:forExtensionContext:replyHandler:))]
-        fn ext_message(&self, _c: &WKWebExtensionController, message: &AnyObject, app: Option<&NSString>, _ctx: &WKWebExtensionContext, reply: &DynBlock<dyn Fn(*mut AnyObject, *mut NSError)>) {
-            crate::native::message(message, app, reply);
+        fn ext_message(&self, _c: &WKWebExtensionController, message: &AnyObject, app: Option<&NSString>, ctx: &WKWebExtensionContext, reply: &DynBlock<dyn Fn(*mut AnyObject, *mut NSError)>) {
+            crate::native::message(message, app, ctx, reply);
         }
 
         #[unsafe(method(webExtensionController:connectUsingMessagePort:forExtensionContext:completionHandler:))]
-        fn ext_connect(&self, _c: &WKWebExtensionController, port: &WKWebExtensionMessagePort, _ctx: &WKWebExtensionContext, done: &DynBlock<dyn Fn(*mut NSError)>) {
-            crate::native::connect(port, done);
+        fn ext_connect(&self, _c: &WKWebExtensionController, port: &WKWebExtensionMessagePort, ctx: &WKWebExtensionContext, done: &DynBlock<dyn Fn(*mut NSError)>) {
+            crate::native::connect(port, ctx, done);
         }
 
         // tabs.create() from an extension.

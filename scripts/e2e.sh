@@ -22,6 +22,16 @@ export DIM_TEST_PROMPT=hello DIM_TEST_AUTH=dim:secret DIM_TEST_UPLOAD="$TMP/uplo
 # Sites asking for the camera or location are refused, so no system prompt appears.
 export DIM_TEST_PERMISSION=deny
 mkdir -p "$DIM_DATA_DIR" "$DIM_DOWNLOAD_DIR"
+HOSTS="$TMP/hosts"; export DIM_TEST_HOSTS="$HOSTS"
+export DIM_TEST_BROWSERS="$TMP/browsers" DIM_TEST_BRIDGE_ID=anjgddnidppllmjnjobpkdnamhaojfge
+for v in 0.9 1.0; do
+  d="$DIM_TEST_BROWSERS/Arc/User Data/Default/Extensions/$DIM_TEST_BRIDGE_ID/${v}_0"
+  mkdir -p "$d"; cp -R tests/ext/bridge/ "$d/"; sed -i '' "s/\"version\": \"1.0\"/\"version\": \"$v\"/" "$d/manifest.json"
+done
+mkdir -p "$HOSTS"; cp tests/hosts/echo.py "$HOSTS/"
+for h in echo:anjgddnidppllmjnjobpkdnamhaojfge stranger:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; do
+  printf '{"name":"dim.%s","type":"stdio","path":"%s/echo.py","allowed_origins":["chrome-extension://%s/"]}' "${h%%:*}" "$HOSTS" "${h#*:}" > "$HOSTS/dim.${h%%:*}.json"
+done
 echo "upload" > "$DIM_TEST_UPLOAD"
 
 PASS=0; FAIL=0; APP_PID=; SRV_PID=
@@ -483,6 +493,13 @@ check "messages to a companion app are answered" yes "$answers"
 q ext lock; for i in $(seq 30); do case "$(ev "String(r.lock)")" in *lockMonitor*) break;; esac; sleep 0.1; done
 case "$(ev "String(r.lock)")" in *lockMonitorNotification*) told=yes;; *) told=no;; esac
 check "extensions are told when to lock" yes "$told"
+# Desktop programs, as Chrome runs them; the second does not list this extension.
+ev "window.h={},[['dim.echo','a'],['dim.stranger','b'],['dim.missing','c']].forEach(([n,k])=>{const p=chrome.runtime.connectNative(n);p.onMessage.addListener(m=>{h[k]=m.heard.n+' '+m.from;p.disconnect()});p.onDisconnect.addListener(()=>h[k]=h[k]||'refused');try{p.postMessage({n:7})}catch(e){h[k]='refused'}}),1" >/dev/null
+for i in $(seq 50); do case "$(ev "Object.keys(h).length")" in *3*) break;; esac; sleep 0.1; done
+case "$(ev "h.a+'|'+h.b+'|'+h.c")" in *"7 chrome-extension://anjgddnidppllmjnjobpkdnamhaojfge/|refused|refused"*) hosts=yes;; *) hosts=$(ev "JSON.stringify(h)");; esac
+check "a desktop program answers only extensions it lists" yes "$hosts"
+for i in $(seq 30); do pgrep -f "$HOSTS/echo.py" >/dev/null || break; sleep 0.1; done
+check "and quits when the extension hangs up" 0 "$(pgrep -f "$HOSTS/echo.py" | wc -l | tr -d ' ')"
 ev "location.href='$W/two',1" >/dev/null; until_is "a['title']" two 5
 check "an extension's page can send you to a website" "two True" "$(j "a['title']+' '+str(any(t['title']=='extension page' for t in T))")"
 q cmd close-tab; q click tab "$(j "next(i for i,t in enumerate(T) if t['title']=='extension page')")"
@@ -499,10 +516,34 @@ check "unticking it there switches it off" "0 False" "$(j "str(len(s['extensions
 q settings ext-toggle 0; until_is "len(s['extensions'])" 1
 check "ticking it switches it back on" 1 "$(j "len(s['extensions'])")"
 q settings close
-q ext toggle 0
+# Its page keeps a desktop program running until it is switched off.
+q click ext 0; for i in $(seq 40); do c ext popup-eval 1 2>/dev/null | grep -q '"ok":true' && break; sleep 0.1; done
+q ext popup-eval 'chrome.tabs.create({url:chrome.runtime.getURL("page.html")}),1'; until_is "a['title']" "extension page" 5
+ev "window.k=chrome.runtime.connectNative('dim.echo'),k.postMessage({n:1}),1" >/dev/null
+echoes() { pgrep -f "$HOSTS/echo.py" | wc -l | tr -d ' '; }
+for i in $(seq 40); do [ "$(echoes)" = 1 ] && break; sleep 0.1; done; before=$(echoes)
+ev "chrome.runtime.sendNativeMessage('',{name:'background-started'}),1" >/dev/null
+for i in $(seq 40); do [ "$(echoes)" = 0 ] && break; sleep 0.1; done
+check "a restarted extension hangs up its old programs" "1 0" "$before $(echoes)"
+ev "window.k=chrome.runtime.connectNative('dim.echo'),k.postMessage({n:1}),1" >/dev/null
+for i in $(seq 40); do [ "$(echoes)" = 1 ] && break; sleep 0.1; done; before=$(echoes)
+q cmd close-tab
+q ext toggle 0; for i in $(seq 40); do [ "$(echoes)" = 0 ] && break; sleep 0.1; done
+check "switching it off hangs up too" "1 0" "$before $(echoes)"
 check "disable unloads it" "0 False" "$(j "str(len(s['extensions']))+' '+str(s['ext_items'][0]['enabled'])")"
 q ext toggle 0; until_is "len(s['extensions'])" 1
 check "enable loads it again" 1 "$(j "len(s['extensions'])")"
+# 1Password's Chrome extension, borrowed from another browser (a stand-in here).
+q ext bridge; until_is "'popup/index.html?' in a.get('url','')" True 12
+check "an extension from another browser runs with what WebKit lacks" "socket+idle+download+notify+0+false" "$(j "a['url'].split('?')[-1]")"
+check "its download is saved" from-extension "$(cat "$DIM_DOWNLOAD_DIR/ext-saved.txt" 2>/dev/null)"
+check "from the newest copy, left as it was" "1.0 True False" "$(python3 - "$DIM_TEST_BROWSERS" "$DIM_DATA_DIR" <<'P'
+import glob,json,sys
+src=json.load(open(glob.glob(sys.argv[1]+"/Arc/*/*/Extensions/*/1.0_0/manifest.json")[0])); own=json.load(open(sys.argv[2]+"/extensions/1password-app/manifest.json"))
+print(own["version"], *["service_worker" in m["background"] for m in (src, own)])
+P
+)"
+q cmd close-tab; q ext remove 1; until_is "len(s['extensions'])" 1
 q cmd close-tab
 fi
 
@@ -573,6 +614,21 @@ check "finished downloads are remembered" True "$(j "any(d[0]=='attached.txt' fo
 q downloads toggle; sleep 0.3
 check "and so is the paused one, still resumable" True "$(j "any(r[0]=='stopped' and r[1].startswith('slow') and r[2].startswith('Paused at') for r in s['dl']['rows'])")"
 q downloads toggle
+fi
+
+if section keeper; then
+echo "extension data"
+# A profile that keeps website data, unlike the one above.
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+export DIM_DATA_DIR="$TMP/keeper"; unset DIM_EPHEMERAL; mkdir -p "$DIM_DATA_DIR"
+# WebKit files an extension's data under its folder's name: use a new one.
+KEEPER="$TMP/keeper-$$"; cp -R tests/ext/keeper "$KEEPER"; sed -i '' "s#SERVER#$W#" "$KEEPER/bg.js"
+launch; q ext add "$KEEPER"
+until_is "any('?1-kept' in t['url'] for t in T)" True 14
+check "an extension's database is left alone" "?1-kept" "$(j "next(('?'+t['url'].split('?')[-1] for t in T if 'page.html' in t['url']),'')")"
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+launch; until_is "any('?2-' in t['url'] for t in T)" True 14
+check "and is still there after a restart" True "$(j "any('?2-kept' in t['url'] for t in T)")"
 fi
 
 echo

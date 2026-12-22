@@ -4,12 +4,14 @@
 
 mod app;
 mod blocker;
+mod bridge;
 mod commands;
 mod control;
 mod ext;
 mod fuzzy;
 mod glide;
 mod handler;
+mod host;
 mod menu;
 mod native;
 mod omnibox;
