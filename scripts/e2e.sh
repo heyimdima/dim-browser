@@ -572,6 +572,13 @@ fi
 
 # --- start page and first-run tour ------------------------------------------
 if section pages; then
+echo "frame rate"
+q open "$W/two"; until_is "a['title']" two
+RATE=$("$CTL" display-rate | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])')
+ev '(()=>{const d=[];let l=performance.now();const f=()=>{const n=performance.now();d.push(n-l);l=n;if(d.length<90)requestAnimationFrame(f);else window.fast=1000/d.sort((a,b)=>a-b)[45]};requestAnimationFrame(f);return 1})()' >/dev/null
+until_ev 'window.fast>0' true 5
+check "pages draw as often as the display ($RATE Hz)" true "$(ev "window.fast>$RATE*0.75")"
+
 echo "start page and tour"
 BEFORE=$(j "len(T)"); WAS=$(j "s['layout']['vertical']")
 q cmd welcome; until_is "a['title']" "Welcome to Dim" 5

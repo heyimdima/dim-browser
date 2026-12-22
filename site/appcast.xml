@@ -4,17 +4,17 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.6.4</title>
-      <pubDate>Tue, 22 Dec 2026 10:26:32 +0000</pubDate>
-      <sparkle:version>0.6.4</sparkle:version>
-      <sparkle:shortVersionString>0.6.4</sparkle:shortVersionString>
+      <title>Dim 0.6.5</title>
+      <pubDate>Tue, 22 Dec 2026 10:40:27 +0000</pubDate>
+      <sparkle:version>0.6.5</sparkle:version>
+      <sparkle:shortVersionString>0.6.5</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul>
-<li>1Password can now work with its Mac app: unlock with Touch ID and fill from Dim. Add it in Settings &gt; Extensions, then add Dim in 1Password under Settings &gt; Browser. It needs no other browser.</li>
-<li>Fixed a crash when the ad blocker’s lists were updated.</li>
-<li>Extensions no longer lose their saved data shortly after Dim starts.</li>
+<li>Web pages now draw as often as your display does: up to 120 frames a second instead of 60.</li>
+<li>Tabs restored from last time open faster when you first click them.</li>
+<li>Dim starts faster when you have many tabs.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.4/Dim.dmg" sparkle:edSignature="pfDDAgrnLqVsnjyyrsvzpKeCQofdkopCxvMr8NqnblDDO9bJdTVHTeyeS1dIbWf80GGeoIGN8zKiEdR6aYqSBQ==" length="4134350" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.5/Dim.dmg" sparkle:edSignature="pbvlTQL+Gj9vQSAqRNJCa4/rRdFTa8Tir1l1FS5MwEeszIcE41RIUMaqdraYBorX9FwOGRbDml7r0PhPuHfTAg==" length="4139495" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

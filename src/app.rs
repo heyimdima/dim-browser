@@ -293,6 +293,29 @@ fn data_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
     }
 }
 
+/// Let pages draw as often as the display does. WebKit otherwise keeps them
+/// near 60 frames a second, also on a 120 Hz display. The setting is not
+/// public: without it, pages stay at 60.
+fn full_frame_rate(prefs: &objc2_web_kit::WKPreferences) {
+    use objc2::runtime::{AnyObject, NSObjectProtocol};
+    thread_local! {
+        static CAP: Option<Retained<AnyObject>> = {
+            let class = objc2::class!(WKPreferences);
+            let known: bool = unsafe { msg_send![class, respondsToSelector: objc2::sel!(_features)] };
+            let all: Option<Retained<objc2_foundation::NSArray<AnyObject>>> = if known { unsafe { msg_send![class, _features] } } else { None };
+            all.and_then(|all| all.iter().find(|f| {
+                let key: Option<Retained<NSString>> = unsafe { msg_send![&**f, valueForKey: ns_string!("key")] };
+                key.is_some_and(|k| k.to_string() == "PreferPageRenderingUpdatesNear60FPSEnabled")
+            }))
+        };
+    }
+    CAP.with(|cap| {
+        if let Some(cap) = cap && prefs.respondsToSelector(objc2::sel!(_setEnabled:forFeature:)) {
+            let _: () = unsafe { msg_send![prefs, _setEnabled: false, forFeature: &**cap] };
+        }
+    });
+}
+
 /// Where compiled block lists are kept; also one per profile.
 fn rule_store(mtm: MainThreadMarker) -> Option<Retained<WKContentRuleListStore>> {
     match std::env::var_os("DIM_DATA_DIR") {
@@ -1442,6 +1465,16 @@ impl App {
             prefs.setElementFullscreenEnabled(true);
             // Web Inspector (right-click → Inspect Element, or ⌥⌘I).
             let _: () = msg_send![&*prefs, setValue: &*NSNumber::new_bool(true), forKey: ns_string!("developerExtrasEnabled")];
+            full_frame_rate(&prefs);
+            // One pool for all tabs. Each would otherwise get its own, and
+            // could not use the process WebKit warms up for the next page.
+            thread_local! {
+                static POOL: std::cell::OnceCell<Retained<AnyObject>> = const { std::cell::OnceCell::new() };
+            }
+            POOL.with(|pool| {
+                let pool = pool.get_or_init(|| msg_send![&*config, processPool]);
+                let _: () = msg_send![&*config, setProcessPool: &**pool];
+            });
         }
         config
     }
@@ -5256,6 +5289,7 @@ impl App {
                 }
                 ok
             }
+            "display-rate" => format!(r#"{{"ok":true,"value":{}}}"#, self.w.window.screen().map(|s| s.maximumFramesPerSecond()).unwrap_or(60)),
             "motion-probe" => {
                 // Where things are on screen right now, as opposed to where
                 // they are heading: [sidebar x, page x, page opacity].
