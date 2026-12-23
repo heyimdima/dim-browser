@@ -55,6 +55,19 @@ def faults():
             return found
 
 
+def closed_at_once(since):
+    """One of Dim's own pages, closed while it is still starting, must not have
+    macOS look for an app that opens its address (which asks the user)."""
+    for k in range(24):
+        ask("cmd history")
+        time.sleep(k * 0.001)
+        ask("cmd close-tab")
+        time.sleep(0.05)
+    time.sleep(1)
+    look = ["/usr/bin/log", "show", "--style", "compact", "--start", since, "--predicate", 'process == "CoreServicesUIAgent" AND eventMessage CONTAINS "dim://"']
+    return subprocess.run(look, capture_output=True, text=True).stdout.count("LAUNCH")
+
+
 def step(site):
     """Something a person could do now."""
     s = ask("state")
@@ -108,6 +121,10 @@ def main(site):
         if times != 1 or faults():
             bad += 1
             print(f"  FAIL  the page was laid out {times} times as the sidebar {way}: {faults()}")
+    asked = closed_at_once(time.strftime("%Y-%m-%d %H:%M:%S"))
+    if asked:
+        bad += 1
+        print(f"  FAIL  macOS was asked to open one of Dim's own pages {asked} times")
     steps, last, end = 0, [], time.time() + SECONDS
     while time.time() < end and bad < 3:
         for _ in range(pick.randrange(1, 9)):

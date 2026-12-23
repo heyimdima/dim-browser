@@ -107,7 +107,7 @@ impl Tab {
             for key in watched(&web) {
                 web.removeObserver_forKeyPath(handler, &ns(key));
             }
-            web.setNavigationDelegate(None);
+            crate::handler::let_go(&web);
             web.setUIDelegate(None);
             web.stopLoading();
         }

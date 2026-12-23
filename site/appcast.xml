@@ -4,12 +4,16 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.6.16</title>
-      <pubDate>Wed, 23 Dec 2026 11:53:50 +0000</pubDate>
-      <sparkle:version>0.6.16</sparkle:version>
-      <sparkle:shortVersionString>0.6.16</sparkle:shortVersionString>
+      <title>Dim 0.6.17</title>
+      <pubDate>Wed, 23 Dec 2026 12:07:43 +0000</pubDate>
+      <sparkle:version>0.6.17</sparkle:version>
+      <sparkle:shortVersionString>0.6.17</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul>
+<li>Closing one of Dim's own pages, such as History, right as it opens no longer makes macOS ask for an app to open a dim:// address.</li>
+</ul>
+<p>New in 0.6.16:</p>
+<ul>
 <li><b>Split view moves with your hand.</b> Drag a tab over the page: it lifts off, the page makes room, and it falls into place like a drop. The active one of two has more of their row in the sidebar.</li>
 <li><b>Pages fade</b> into each other when you switch tabs, and the command bar settles in.</li>
 <li><b>A ring around a tab's icon</b> while its page loads, and <b>moving bars</b> on tabs that make sound. Click the bars to mute the tab.</li>
@@ -17,7 +21,7 @@
 <li>Dragging the tab you are on out of the sidebar no longer catches at the edge.</li>
 </ul>
 <p>All of the motion is short, and off if you turn animations off in Settings.</p>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.16/Dim.dmg" sparkle:edSignature="UIoqms9rK/3A2i4pdgt1LcCspopBwkJ60jni0uhkLR92hijWsspqxX01sCigRoiB/36FwA0PLHJxPlZgcTR9AQ==" length="5598407" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.17/Dim.dmg" sparkle:edSignature="GvwcGdWmvaY+wiKIXIzkGUXEKziTqJzg2Q58+x7lMAMhV3z11OsVsXwepiidzjpi1mRemGS+ZQwN11KBsfzeCg==" length="5598136" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

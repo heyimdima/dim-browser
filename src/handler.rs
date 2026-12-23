@@ -787,3 +787,33 @@ impl Handler {
         unsafe { msg_send![Self::alloc(mtm), init] }
     }
 }
+
+define_class!(
+    // SAFETY: NSObject allows subclassing; Gone has no Drop and no ivars.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "DimGone"]
+    /// Answers for the pages of closed tabs: they go nowhere any more. With no
+    /// one to ask, WebKit hands an address it does not know, as those of Dim's
+    /// own pages, to macOS, which then looks for an app to open it with.
+    struct Gone;
+
+    unsafe impl NSObjectProtocol for Gone {}
+
+    unsafe impl WKNavigationDelegate for Gone {
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide_action(&self, _web: &WKWebView, _action: &WKNavigationAction, decision: &DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
+            decision.call((WKNavigationActionPolicy::Cancel,));
+        }
+    }
+);
+
+/// The tab of this page is closed: nothing it still asks for is let through.
+pub fn let_go(web: &WKWebView) {
+    // (A web view does not keep its delegate alive.)
+    thread_local!(static GONE: std::cell::OnceCell<Retained<Gone>> = const { std::cell::OnceCell::new() });
+    GONE.with(|g| {
+        let gone = g.get_or_init(|| unsafe { msg_send![Gone::alloc(web.mtm()), init] });
+        unsafe { web.setNavigationDelegate(Some(ProtocolObject::from_ref(&**gone))) };
+    });
+}
