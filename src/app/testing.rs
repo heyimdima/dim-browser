@@ -560,6 +560,12 @@ impl App {
                 }
                 ok
             }
+            // Into full screen, or out of it.
+            "fullscreen" if self.test => {
+                let window = dispatch2::MainThreadBound::new(self.w.window.clone(), self.mtm);
+                dispatch2::DispatchQueue::main().exec_async(move || window.get_on_main(|w| w.toggleFullScreen(None)));
+                ok
+            }
             // resize <width> <height>: as if its corner were dragged there.
             "resize" if self.test => {
                 if let Some((w, h)) = rest.split_once(' ').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))) {

@@ -295,7 +295,7 @@ impl App {
         if d.open().is_none() {
             return;
         }
-        // A sliding sidebar or full screen would leave it behind.
+        // A sliding sidebar would leave it behind.
         let Some(place) = self.drawer_place().filter(|_| !self.in_motion) else { return self.close_drawer() };
         let (size, c) = (place.body.size, PAGE_RADIUS);
         let (x, y) = (place.body.origin.x, place.body.origin.y);

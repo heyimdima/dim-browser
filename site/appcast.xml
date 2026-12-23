@@ -4,16 +4,15 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.6.13</title>
-      <pubDate>Wed, 23 Dec 2026 07:34:06 +0000</pubDate>
-      <sparkle:version>0.6.13</sparkle:version>
-      <sparkle:shortVersionString>0.6.13</sparkle:shortVersionString>
+      <title>Dim 0.6.14</title>
+      <pubDate>Wed, 23 Dec 2026 07:56:09 +0000</pubDate>
+      <sparkle:version>0.6.14</sparkle:version>
+      <sparkle:shortVersionString>0.6.14</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul>
-<li><b>A scroll bar you can see.</b> With a mouse connected, light pages now have a light scroll bar with a visible handle.</li>
-<li><b>Windows stay on their screen.</b> With two displays, Dim reopens each window on the one it was on, and new windows open next to the one you are in.</li>
+<li><b>Spaces stay in full screen.</b> The bar with your spaces no longer disappears, so you can switch between them there too.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.13/Dim.dmg" sparkle:edSignature="oTkg34rsTLugFWRxZvPxPJEYBcTJpwS+clLBi5ZWXkryb2yMKQvzQxFwsVjMkz/1Ljcp3GMVKBqWn1Quq8mcDQ==" length="5479023" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.14/Dim.dmg" sparkle:edSignature="bN1FjbnCJWI+zK+uLa42y5cjLFvzK9XJuMzBNaZve1GyDCTzpYk18dioHwIbwxhfUwDJZK1rBFc0hbp0Dct6CQ==" length="5480564" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

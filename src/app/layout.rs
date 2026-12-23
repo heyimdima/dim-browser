@@ -23,7 +23,7 @@ fn hint(shown: &[usize], tab: usize) -> String {
 impl App {
     /// Outline the floating sidebar: straight down its right edge, with the
     /// page's corners cut out of a little extra width at both ends.
-    pub(super) fn shape_peek(&self, w: f64, h: f64, top: f64) {
+    pub(super) fn shape_peek(&self, w: f64, h: f64) {
         use objc2_core_graphics::CGMutablePath;
         use objc2_quartz_core::CATransaction;
         let r = PAGE_RADIUS;
@@ -31,7 +31,7 @@ impl App {
         let k = r * 0.5523;
         // The edge from the page's top line round to its bottom one, `o` in.
         let edge = |path: &CGMutablePath, o: f64| unsafe {
-            CGMutablePath::add_curve_to_point(Some(path), std::ptr::null(), w + r - k, top + o, w + o, top + r - k, w + o, top + r);
+            CGMutablePath::add_curve_to_point(Some(path), std::ptr::null(), w + r - k, o, w + o, r - k, w + o, r);
             CGMutablePath::add_line_to_point(Some(path), std::ptr::null(), w + o, h - r);
             CGMutablePath::add_curve_to_point(Some(path), std::ptr::null(), w + o, h - r + k, w + r - k, h - o, w + r, h - o);
         };
@@ -40,11 +40,10 @@ impl App {
         unsafe {
             CGMutablePath::move_to_point(Some(&shape), std::ptr::null(), 0.0, 0.0);
             CGMutablePath::add_line_to_point(Some(&shape), std::ptr::null(), w + r, 0.0);
-            CGMutablePath::add_line_to_point(Some(&shape), std::ptr::null(), w + r, top);
             edge(&shape, 0.0);
             CGMutablePath::add_line_to_point(Some(&shape), std::ptr::null(), 0.0, h);
             CGMutablePath::close_subpath(Some(&shape));
-            CGMutablePath::move_to_point(Some(&line), std::ptr::null(), w + r, top + 0.5);
+            CGMutablePath::move_to_point(Some(&line), std::ptr::null(), w + r, 0.5);
         }
         edge(&line, 0.5);
         self.w.peek_shape.setFrame(rect(0.0, 0.0, w + r, h));
@@ -58,17 +57,16 @@ impl App {
     pub(super) fn layout(&mut self) {
         let size = self.w.root.bounds().size;
         let (w, h) = (size.width, size.height);
-        let fullscreen = self.w.window.styleMask().contains(NSWindowStyleMask::FullScreen);
-        let top = if fullscreen { 0.0 } else { self.w.title_h };
+        // The top bar stays in full screen too: the spaces are in it.
+        let top = self.w.title_h;
         // A private window says so at the left of the top bar.
-        self.w.title.setHidden(!self.w.private || fullscreen);
+        self.w.title.setHidden(!self.w.private);
         if self.w.private {
             set_text(&self.w.title, "Private");
             self.w.title.setTextColor(Some(&rgb(0xCC99CC, 1.0)));
             self.w.title.setAlignment(NSTextAlignment::Left);
             place(&self.w.title, 92.0, top / 2.0, 80.0);
         }
-        self.w.spacebar.setHidden(fullscreen);
         self.w.spacebar.setFrame(rect(84.0, 0.0, w - 84.0, top));
         self.layout_spaces();
         let vertical = self.config.vertical_tabs;
@@ -79,20 +77,17 @@ impl App {
         let floating = vertical && !docked && self.w.peeking;
         let side_w = if docked { panel_w } else { 0.0 };
         self.w.tabbar.setHidden(vertical);
-        // The title bar already ends with a gap; full screen has none.
-        let tabs_y = if fullscreen { BAR_GAP } else { top };
-        self.w.tabbar.setFrame(rect(0.0, tabs_y, w, PILL_H));
-        let content_y = if !vertical { tabs_y + TAB_H } else { top };
+        self.w.tabbar.setFrame(rect(0.0, top, w, PILL_H));
+        let content_y = if vertical { top } else { top + TAB_H };
         let content_h = h - content_y - STATUS_H;
         // The page sits inside the window as a card. The bars and a docked
         // sidebar bring some of the margin with them; the status bar all of it.
         let page_x = if docked { side_w } else { PAGE_GAP };
-        let page_top = if content_y > 0.0 { 0.0 } else { PAGE_GAP };
         // (The page is placed by itself, below.)
         self.w.content.setAutoresizesSubviews(false);
-        let page_from = self.slide(&self.w.content, rect(page_x, content_y + page_top, w - page_x - PAGE_GAP, content_h - page_top));
+        let page_from = self.slide(&self.w.content, rect(page_x, content_y, w - page_x - PAGE_GAP, content_h));
         self.w.content.setAutoresizesSubviews(true);
-        self.layout_sidebar(docked, floating, rect(0.0, content_y, panel_w, content_h), page_top);
+        self.layout_sidebar(docked, floating, rect(0.0, content_y, panel_w, content_h));
         self.house_pills(vertical);
         if let Some(web) = self.page() {
             self.settle_page(web, page_from);
@@ -119,7 +114,7 @@ impl App {
 
     /// The sidebar where it belongs: `docked`, `floating` over the page, or
     /// out of sight.
-    fn layout_sidebar(&mut self, docked: bool, floating: bool, place: NSRect, page_top: f64) {
+    fn layout_sidebar(&mut self, docked: bool, floating: bool, place: NSRect) {
         let (content_y, panel_w, content_h) = (place.origin.y, place.size.width, place.size.height);
         // The sidebar slides in from the left edge and back out. Sliding
         // out, it stays on screen until the motion ends, then a follow-up
@@ -143,7 +138,7 @@ impl App {
             self.slide(view, at(if shown { 0.0 } else { -panel_w }));
             view.setHidden(!visible);
         }
-        self.shape_peek(panel_w, content_h, page_top);
+        self.shape_peek(panel_w, content_h);
         self.w.side_resize.setHidden(!docked && !floating);
         self.w.side_resize.setFrame(rect(panel_w - 3.0, content_y, 7.0, content_h));
         self.w.side_edge.setHidden(!self.config.vertical_tabs || docked || floating);
