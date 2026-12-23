@@ -66,7 +66,14 @@ impl App {
     }
 
     /// Put a tab in a folder (keeping its current address) or take it out.
+    /// The two of a split stay together.
     pub(super) fn set_folder(&mut self, i: usize, folder: Option<u32>) {
+        for t in [Some(i), self.mate(i)].into_iter().flatten() {
+            self.file_tab(t, folder);
+        }
+    }
+
+    fn file_tab(&mut self, i: usize, folder: Option<u32>) {
         let Some(tab) = self.w.tabs.get_mut(i) else { return };
         // (A folder holds tabs of its own space only.)
         let fits = |f: u32| self.w.folders.iter().any(|d| d.id == f && d.space == tab.space);
@@ -82,16 +89,22 @@ impl App {
     }
 
     /// Live reorder while a tab is dragged; folders accept drops.
-    pub(super) fn tab_drag(&mut self, id: u32, x: f64, y: f64, done: bool) {
+    /// `held` is the tab under the pointer; the other one of its split moves
+    /// along.
+    pub(super) fn tab_drag(&mut self, held: u32, x: f64, y: f64, done: bool) {
+        let id = self.index_of(held).map_or(held, |i| self.w.tabs[self.head(i)].id);
+        let fade = |a: &App, alpha: f64| {
+            for t in a.index_of(id).into_iter().flat_map(|i| [Some(i), a.mate(i)]).flatten() {
+                a.w.tabs[t].view.pill.setAlphaValue(alpha);
+            }
+        };
         if done {
             self.w.drag_origin = None;
             if let Some(ghost) = self.w.drag_ghost.take() {
                 self.w.window.removeChildWindow(&ghost);
                 ghost.orderOut(None);
             }
-            if let Some(i) = self.index_of(id) {
-                self.w.tabs[i].view.pill.setAlphaValue(1.0);
-            }
+            fade(self, 1.0);
             if std::mem::take(&mut self.w.dragging) {
                 // Dropped on a space in the top bar, or on another window?
                 let inside = |p: NSPoint, f: NSRect, pad: f64| p.x >= f.origin.x - pad && p.x <= f.origin.x + f.size.width + pad && p.y >= f.origin.y - pad && p.y <= f.origin.y + f.size.height + pad;
@@ -101,9 +114,12 @@ impl App {
                 }
                 let screen = self.w.window.convertPointToScreen(NSPoint::new(x, y));
                 let other = if inside(screen, self.w.window.frame(), 0.0) { None } else { self.others.iter().find(|w| inside(screen, w.window.frame(), 0.0)).map(|w| w.id) };
+                if self.drop_split(held) {
+                    return;
+                }
                 match (self.index_of(id), chip, other) {
                     (Some(i), Some(space), _) => self.move_tab_to_space(i, space),
-                    (Some(i), None, Some(window)) => self.move_tab_to_window(i, Some(window)),
+                    (Some(i), None, Some(window)) => self.move_tab_to_window(self.index_of(held).unwrap_or(i), Some(window)),
                     _ => self.save_session(),
                 }
             }
@@ -122,7 +138,7 @@ impl App {
         // is dimmed to show where it will land.
         let at = self.w.root.convertPoint_fromView(NSPoint::new(x, y), None);
         if self.w.drag_ghost.is_none() {
-            let pill = &self.w.tabs[i].view.pill;
+            let pill = &self.w.tabs[self.index_of(held).unwrap_or(i)].view.pill;
             let bounds = pill.bounds();
             if let Some(rep) = pill.bitmapImageRepForCachingDisplayInRect(bounds) {
                 pill.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
@@ -141,8 +157,6 @@ impl App {
                 ghost.setBackgroundColor(Some(&NSColor::clearColor()));
                 ghost.setHasShadow(false);
                 ghost.setIgnoresMouseEvents(true);
-                // See-through, so what it is held over stays readable.
-                ghost.setAlphaValue(0.55);
                 ghost.setContentView(Some(&view));
                 // Hold it where it was grabbed (the mouse-down point).
                 let down = self.w.window.convertPointToScreen(NSPoint::new(ox, oy));
@@ -150,7 +164,7 @@ impl App {
                 unsafe { self.w.window.addChildWindow_ordered(&ghost, NSWindowOrderingMode::Above) };
                 self.w.drag_ghost = Some(ghost);
             }
-            self.w.tabs[i].view.pill.setAlphaValue(0.3);
+            fade(self, 0.3);
         }
         if let Some(ghost) = &self.w.drag_ghost {
             let p = self.w.window.convertPointToScreen(NSPoint::new(x, y));
@@ -179,13 +193,28 @@ impl App {
                 self.tap(NSHapticFeedbackPattern::Alignment);
             }
         }
-        if over_bar || outside {
+        // Over the page, half of that lights up: they will be side by side.
+        let offered = self.offer_split(held, (!over_bar && !outside).then_some(at));
+        if let Some(ghost) = &self.w.drag_ghost {
+            // (Among the tabs, what it is held over stays readable.)
+            ghost.setAlphaValue(if offered { 0.95 } else { 0.55 });
+        }
+        if offered || over_bar || outside {
             return;
         }
         let vertical = self.config.vertical_tabs;
         // Pointer along the tab strip's axis.
         let p = if vertical { self.w.strip.convertPoint_fromView(NSPoint::new(x, y), None).y } else { self.w.tabbar.convertPoint_fromView(NSPoint::new(x, y), None).x };
-        let hit = self.w.rows.iter().find(|r| p >= r.0 && p < r.0 + r.1).map(|r| r.2);
+        let hit = self.w.rows.iter().find(|r| p >= r.0 && p < r.0 + r.1);
+        // Past a longer one (a split in the top bar) only where the tab would
+        // then be under the pointer; it would jump back and forth otherwise.
+        let own = self.w.rows.iter().find(|r| r.2 == RowTarget::Tab(id)).copied();
+        if let (Some(hit), Some(own)) = (hit, own)
+            && matches!(hit.2, RowTarget::Tab(_))
+            && (if own.0 < hit.0 { p < hit.0 + hit.1 - own.1 } else { p >= hit.0 + own.1 }) {
+                return;
+            }
+        let hit = hit.map(|r| r.2);
         match hit {
             Some(RowTarget::Tab(other)) if other != id => {
                 let Some(t) = self.index_of(other) else { return };
@@ -201,7 +230,8 @@ impl App {
             None => {
                 // Past everything: a loose tab at the end.
                 let bottom = self.w.rows.last().map(|r| r.0 + r.1).unwrap_or(0.0);
-                if p < bottom || (self.w.tabs[i].folder.is_none() && i == self.w.tabs.len() - 1) {
+                let end = self.mate(i).unwrap_or(i);
+                if p < bottom || (self.w.tabs[i].folder.is_none() && end == self.w.tabs.len() - 1) {
                     return;
                 }
                 self.set_folder(i, None);
@@ -243,6 +273,13 @@ impl App {
                 add(&menu, "Remove from Folder", pick::LEAVE_FOLDER, 0);
             }
             add(&menu, "New Folder with This Tab", pick::FOLDER_WITH_TAB, 0);
+            if self.mate(i).is_some() {
+                add(&menu, "Close Split View", pick::SPLIT_TAB, 0);
+            } else if i == self.w.active && self.can_split() {
+                add(&menu, "Split View…", pick::SPLIT_TAB, 0);
+            } else if self.can_split() {
+                add(&menu, "Open in Split View", pick::SPLIT_TAB, 0);
+            }
             rule(&menu);
             // "Move To ▸": the other spaces of this window, then windows.
             let moves = NSMenu::new(self.mtm);
@@ -262,6 +299,7 @@ impl App {
             holder.setSubmenu(Some(&moves));
             menu.addItem(&holder);
             rule(&menu);
+            add(&menu, if self.w.tabs[i].muted { "Unmute Tab" } else { "Mute Tab" }, pick::MUTE_TAB, 0);
             add(&menu, "Close Tab", pick::CLOSE_TAB, 0);
             Retained::into_super(self.w.tabs[i].view.pill.clone())
         };

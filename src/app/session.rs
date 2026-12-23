@@ -20,6 +20,8 @@ pub(super) struct SpacesFile {
     pub(super) tab_folders: Vec<Option<u32>>,
     pub(super) tab_homes: Vec<Option<String>>,
     pub(super) tab_home_titles: Vec<Option<String>>,
+    /// A tab shown beside the one before it: how much of the width that has.
+    pub(super) tab_beside: Vec<Option<f64>>,
     /// Missing in files from 0.6.9 and before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) tab_urls: Option<Vec<String>>,
@@ -37,6 +39,7 @@ pub(super) struct KeptTab {
     pub(super) folder: Option<u32>,
     pub(super) home: Option<String>,
     pub(super) home_title: Option<String>,
+    pub(super) beside: Option<f64>,
 }
 
 /// All that is kept of a window.
@@ -81,7 +84,7 @@ impl Kept {
             Some(urls) => (urls, file.tab_titles, file.tab_active),
             None => (session.urls, session.titles, session.active),
         };
-        let tabs: Vec<KeptTab> = urls
+        let mut tabs: Vec<KeptTab> = urls
             .into_iter()
             .enumerate()
             .map(|(i, url)| {
@@ -97,15 +100,26 @@ impl Kept {
                     folder,
                     home: of_folder(&file.tab_homes),
                     home_title: of_folder(&file.tab_home_titles),
+                    beside: file.tab_beside.get(i).copied().flatten().filter(|share| (0.0..=1.0).contains(share)),
                 }
             })
             .collect();
+        for i in 0..tabs.len() {
+            // Two at a time, and both in one place.
+            let fits = i.checked_sub(1).map(|p| &tabs[p]).is_some_and(|p| p.beside.is_none() && (p.space, p.folder) == (tabs[i].space, tabs[i].folder));
+            tabs[i].beside = tabs[i].beside.filter(|_| fits);
+        }
         Self { active: active.min(tabs.len().saturating_sub(1)), tabs, space: file.active.min(last), spaces, folders, bounds: session.bounds }
     }
 
     /// Tabs without an address (start pages) are not worth keeping.
     fn without_blanks(mut self) -> Self {
         self.active = active_without_blanks(&self.tabs, self.active, self.space);
+        for i in 1..self.tabs.len() {
+            if self.tabs[i - 1].url.is_empty() {
+                self.tabs[i].beside = None;
+            }
+        }
         self.tabs.retain(|t| !t.url.is_empty());
         self
     }
@@ -121,6 +135,7 @@ impl Kept {
             tab_folders: kept.tabs.iter().map(|t| t.folder).collect(),
             tab_homes: kept.tabs.iter().map(|t| t.home.clone()).collect(),
             tab_home_titles: kept.tabs.iter().map(|t| t.home_title.clone()).collect(),
+            tab_beside: kept.tabs.iter().map(|t| t.beside).collect(),
             tab_urls: Some(urls.clone()),
             tab_titles: titles.clone(),
             tab_active: kept.active,
@@ -172,7 +187,7 @@ impl App {
     pub(super) fn kept(&self) -> Kept {
         let f = self.w.window.frame();
         Kept {
-            tabs: self.w.tabs.iter().map(|t| KeptTab { url: t.url.clone(), title: t.title.clone(), icon: t.icon_url.clone(), space: t.space, folder: t.folder, home: t.home.clone(), home_title: t.home_title.clone() }).collect(),
+            tabs: self.w.tabs.iter().map(|t| KeptTab { url: t.url.clone(), title: t.title.clone(), icon: t.icon_url.clone(), space: t.space, folder: t.folder, home: t.home.clone(), home_title: t.home_title.clone(), beside: self.w.splits.iter().find(|s| s.right == t.id).map(|s| s.share) }).collect(),
             active: self.w.active,
             spaces: self.spaces_on_disk(),
             space: self.w.space,
@@ -275,6 +290,19 @@ mod tests {
         let k = relaunch(Kept { tabs: vec![tab("", 0), tab("a", 0), tab("", 1), filed.clone()], active: 3, spaces: vec![space("A"), space("B")], space: 1, folders: vec![folder(4, 1)], bounds: Some([1, 2, 3, 4]) });
         assert_eq!(k.tabs, [tab("a", 0), filed]);
         assert_eq!((k.active, k.space, k.bounds, k.folders.len()), (1, 1, Some([1, 2, 3, 4]), 1));
+    }
+
+    #[test]
+    fn a_split_comes_back_whole_or_not_at_all() {
+        let beside = |url: &str, space| KeptTab { beside: Some(0.4), ..tab(url, space) };
+        let shares = |tabs: Vec<KeptTab>| relaunch(Kept { tabs, spaces: vec![space("A"), space("B")], ..Default::default() }).tabs.iter().map(|t| t.beside).collect::<Vec<_>>();
+        assert_eq!(shares(vec![tab("a", 0), beside("b", 0), tab("c", 0)]), [None, Some(0.4), None]);
+        // One of the two was blank: it is not kept, and the other is alone.
+        assert_eq!(shares(vec![tab("x", 0), tab("", 0), beside("b", 0)]), [None, None]);
+        assert_eq!(shares(vec![tab("a", 0), beside("", 0), tab("c", 0)]), [None, None]);
+        // Nothing before it, in another space, or beside one that is itself.
+        assert_eq!(shares(vec![beside("a", 0), tab("b", 0), beside("c", 1)]), [None, None, None]);
+        assert_eq!(shares(vec![tab("a", 0), beside("b", 0), beside("c", 0)]), [None, Some(0.4), None]);
     }
 
     #[test]

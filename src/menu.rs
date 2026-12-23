@@ -55,6 +55,8 @@ const ITEMS: &[(&str, &str, &str, usize, Option<Command>)] = &[
     ("Tab", "Move Tab Left", "", 0, Some(Command::MoveTabLeft)),
     ("Tab", "Move Tab Right", "", 0, Some(Command::MoveTabRight)),
     ("Tab", "Close Other Tabs", "", 0, Some(Command::CloseOtherTabs)),
+    ("Tab", "Split View", "d", CMD | SHIFT, Some(Command::SplitView)),
+    ("Tab", "Mute or Unmute Tab", "", 0, Some(Command::ToggleMute)),
     ("Tab", "", "", 0, None),
     ("Tab", "Tab 1", "1", CMD, Some(Command::SelectTab(0))),
     ("Tab", "Tab 2", "2", CMD, Some(Command::SelectTab(1))),

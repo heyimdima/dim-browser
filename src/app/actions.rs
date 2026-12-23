@@ -15,7 +15,7 @@ fn step(all: &[usize], shown: &[usize], active: usize, forward: bool) -> Option<
 
 /// The tab to change places with to move the active one: its neighbour on
 /// show, if they are in the same folder (or both in none).
-fn swap_with(shown: &[usize], active: usize, left: bool, folder: impl Fn(usize) -> Option<u32>) -> Option<usize> {
+pub(super) fn swap_with(shown: &[usize], active: usize, left: bool, folder: impl Fn(usize) -> Option<u32>) -> Option<usize> {
     let at = shown.iter().position(|&t| t == active)?;
     let other = *shown.get(if left { at.checked_sub(1)? } else { at + 1 })?;
     (folder(other) == folder(active)).then_some(other)
@@ -28,12 +28,18 @@ impl App {
                 // Only a tab of the space on show: a press that lands on a
                 // tab just moved elsewhere must not pull its page back.
                 if let Some(i) = self.index_of(arg).filter(|&i| self.w.tabs[i].space == self.w.space) {
+                    self.w.pressed_from = self.w.tabs.get(self.w.active).map(|t| t.id);
                     self.activate(i);
                 }
             }
             Role::TabClose => {
                 if let Some(i) = self.index_of(arg) {
                     self.close_tab(i);
+                }
+            }
+            Role::TabSound => {
+                if let Some(i) = self.index_of(arg) {
+                    self.toggle_mute(i);
                 }
             }
             Role::NewTab => self.run(Command::Palette(PaletteMode::NewTab)),
@@ -52,7 +58,7 @@ impl App {
             }
             Role::SpaceColor | Role::SpaceInk | Role::SpaceDo => self.space_part(role, arg),
             Role::SpaceAdd => self.new_space(""),
-            Role::SpaceBar | Role::SideResize | Role::SpaceOpacity => {}
+            Role::SpaceBar | Role::SideResize | Role::SplitResize | Role::SpaceOpacity => {}
             Role::Downloads => self.toggle_downloads(),
             Role::Extensions => self.toggle_ext_panel(),
             Role::ExtSwitch => self.ext_menu_action(((arg as isize) << 8) | 1),
@@ -107,6 +113,14 @@ impl App {
             Role::Tab => {
                 self.w.hover_tab = if inside { Some(arg) } else if self.w.hover_tab == Some(arg) { None } else { self.w.hover_tab };
                 self.paint_tabs();
+            }
+            Role::TabSound => {
+                if let Some(i) = self.index_of(arg) {
+                    let active = i == self.w.active;
+                    let v = &self.w.tabs[i].view;
+                    set_bg(&v.sound, &*if active && self.w.ink.tone.is_some() { rgb(0, if inside { 0.1 } else { 0.0 }) } else { self.wash(if inside { 0.16 } else { 0.0 }) });
+                    v.sound_icon.setContentTintColor(Some(&self.tab_tone(active, if inside { TEXT } else { MUTED })));
+                }
             }
             Role::TabClose => {
                 if let Some(i) = self.index_of(arg) {
@@ -208,13 +222,12 @@ impl App {
                     self.activate(t);
                 }
             }
-            Command::MoveTabLeft | Command::MoveTabRight => {
-                let (from, folder) = (self.w.active, |t: usize| self.w.tabs[t].folder);
-                if let Some(to) = swap_with(&self.visible(), from, cmd == Command::MoveTabLeft, folder) {
-                    self.w.tabs.swap(from, to);
-                    self.w.active = to;
-                    self.layout();
-                    self.save_session();
+            Command::MoveTabLeft | Command::MoveTabRight => self.move_active(cmd == Command::MoveTabLeft),
+            Command::SplitView => {
+                if self.mate(self.w.active).is_some() {
+                    self.unsplit(self.w.active);
+                } else if self.can_split() {
+                    self.open_palette(PaletteMode::Split);
                 }
             }
             Command::CloseOtherTabs | Command::CloseTabsToRight => {
@@ -236,6 +249,7 @@ impl App {
                     unsafe { web.stopLoading() };
                 }
             }
+            Command::ToggleMute => self.toggle_mute(self.w.active),
             Command::Back => self.go_back(self.w.active),
             Command::Forward => self.go_forward(self.w.active),
             Command::OpenBlockedPopup => self.open_blocked_popup(),
@@ -355,11 +369,11 @@ impl App {
                 self.layout();
             }
             Command::SleepOtherTabs => {
-                let (space, active) = (self.w.space, self.w.active);
+                let (space, shown) = (self.w.space, self.on_screen());
                 let mut slept = 0;
                 for i in 0..self.w.tabs.len() {
                     let t = &self.w.tabs[i];
-                    if i != active && t.space == space && t.pending.is_none() && !t.url.is_empty() && t.internal.is_none() {
+                    if !shown.contains(&i) && t.space == space && t.pending.is_none() && !t.url.is_empty() && t.internal.is_none() {
                         self.unload(i);
                         slept += 1;
                     }

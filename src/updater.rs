@@ -36,15 +36,11 @@ pub fn start(handler: &Handler, automatic: bool) -> Option<Updater> {
         // The delegate tells the status line when an update exists.
         msg_send![alloc, initWithStartingUpdater: true, updaterDelegate: handler, userDriverDelegate: none]
     };
-    if !automatic {
-        unsafe {
-            let updater: *mut AnyObject = msg_send![&*controller, updater];
-            if let Some(updater) = updater.as_ref() {
-                let _: () = msg_send![updater, setAutomaticallyChecksForUpdates: false];
-            }
-        }
-    }
-    Some(Updater { controller })
+    let updater = Updater { controller };
+    // Sparkle remembers this for every copy of Dim on the Mac. Say it each time,
+    // on as well as off, or one run without checks would end them for good.
+    updater.set_automatic(automatic);
+    Some(updater)
 }
 
 impl Updater {

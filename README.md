@@ -5,6 +5,8 @@ with AppKit; pages are rendered by WebKit, the engine built into macOS.
 
 - **Command palette** (`⌘K`) for tabs, commands, history and addresses.
 - **Spaces** in the top bar, each with its own tabs.
+- **Split view**: two tabs side by side, sharing one row in the sidebar.
+- **A speaker on tabs that make sound**; click it to mute the tab.
 - **Folders** that keep tabs like bookmarks: closing a kept tab puts it to sleep at its saved address; closing it again removes it.
 - **Tabs on top or in a sidebar** that docks, resizes, hides, and floats back at the left edge.
 - **Ink themes**: drop dye into liquid and stir it with the pointer; it dries into the background of that space. Adjust flow, light, grain and opacity, and text keeps itself readable. Right-click a space for its panel, or find "Ink Theme for This Space" in the palette.
@@ -39,6 +41,7 @@ open target/Dim.app
 | `⌘N` · `⇧⌘N` | new window · new private window |
 | `⌘W` · `⇧⌘T` | close tab · reopen closed tab |
 | `⌘1`–`⌘9` · `⌃Tab` | switch tabs (within the current space) |
+| `⇧⌘D` | split view: open something beside the page, or go back to one |
 | `⌃⌘[` · `⌃⌘]` | previous · next space |
 | `⇧⌘S` | show or hide the sidebar |
 | `⌘Y` | history |
@@ -53,6 +56,10 @@ it. Every space has ink: until you pick or paint one, it is that of its color.
 
 Move a tab to another space or window by dragging it onto a space in the top
 bar or onto another window, or from Move To in its right-click menu.
+
+To see two tabs side by side, drag one onto the page, or right-click it and
+choose Open in Split View. Drag the gap between them to share out the width.
+They stay together, in one row, until you end the split or close one.
 
 New Folder and the folders sit at the top of the sidebar (or the left of the
 tab bar); Spaces → New Folder and right-clicking a tab work too. Drag tabs onto a folder to keep them; drag them out to
@@ -120,7 +127,7 @@ in `src/app/mod.rs` takes them one at a time, with the right window swapped in.
 
 | Where | What |
 |---|---|
-| `src/app/` | the app's state and everything that changes it, a file per subject: `tabs`, `spaces`, `folders`, `window`, `session`, `navigation`, `downloads`, `extensions`, `blocking`, `ink_ui`… |
+| `src/app/` | the app's state and everything that changes it, a file per subject: `tabs`, `spaces`, `folders`, `split`, `window`, `session`, `navigation`, `downloads`, `extensions`, `blocking`, `ink_ui`… |
 | `src/app/layout.rs`, `motion.rs` | where things go in the window, and how they get there |
 | `src/handler.rs`, `views.rs`, `dialogs.rs` | the Objective-C side: delegates, views, sheets |
 | `src/store.rs` | files: saved in the background, replaced whole |

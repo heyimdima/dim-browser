@@ -130,13 +130,22 @@ fn filters_dir(dir: &Path) -> PathBuf {
     dir.join("filters")
 }
 
+/// How the names of the full lists start. Another number whenever `convert`
+/// makes other rules of the same lists: then nobody keeps the old ones.
+const FULL: &str = "dim-full2-";
+
+/// Whether these lists were made by this version of `convert`.
+pub fn current(ids: &[String]) -> bool {
+    ids.iter().all(|id| id.starts_with(FULL))
+}
+
 /// Identifiers of the rule lists WebKit compiled last time.
 pub fn active_ids(dir: &Path) -> Vec<String> {
     std::fs::read_to_string(filters_dir(dir).join("active.txt"))
         .unwrap_or_default()
         .lines()
         .map(str::to_string)
-        .filter(|l| l.starts_with("dim-full-"))
+        .filter(|l| l.starts_with("dim-full"))
         .collect()
 }
 
@@ -208,12 +217,25 @@ fn convert(fdir: &Path) -> Option<Vec<Chunk>> {
     use adblock::content_blocking::CbType;
     use adblock::lists::{FilterSet, ParseOptions};
 
-    let mut set = FilterSet::new(true);
+    // The library drops the "^" at the end of a pattern. So the lines that
+    // have one are converted apart from the rest, and get it back below.
+    let mut texts = [String::new(), String::new()];
     for path in LISTS.map(|name| fdir.join(name)).into_iter().filter(|p| is_list(p)) {
         let text = std::fs::read(&path).ok()?;
-        set.add_filter_list(String::from_utf8_lossy(&text).into_owned(), ParseOptions::default());
+        for line in String::from_utf8_lossy(&text).lines().filter(|l| !l.starts_with('[')) {
+            let text = &mut texts[usize::from(ends_at_separator(line))];
+            text.push_str(line);
+            text.push('\n');
+        }
     }
-    let (rules, _skipped) = set.into_content_blocking().ok()?;
+    let mut rules = Vec::new();
+    for (i, text) in texts.into_iter().enumerate() {
+        let mut set = FilterSet::new(true);
+        set.add_filter_list(text, ParseOptions::default());
+        for rule in set.into_content_blocking().ok()?.0 {
+            rules.extend(separated(rule, i == 1));
+        }
+    }
     // Exceptions only undo blocks from the same list, so every chunk
     // carries all of them at its end.
     let (exceptions, blocks): (Vec<_>, Vec<_>) = rules.iter().partition(|r| r.action.typ == CbType::IgnorePreviousRules);
@@ -226,10 +248,43 @@ fn convert(fdir: &Path) -> Option<Vec<Chunk>> {
     let chunk = |(i, part): (usize, &[String])| {
         let all: Vec<&str> = part.iter().chain(&exceptions).map(String::as_str).collect();
         let json = format!("[{}]", all.join(","));
-        let id = identifier(&json).replace("dim-block-", "dim-full-") + &format!("-{i}");
+        let id = identifier(&json).replace("dim-block-", FULL) + &format!("-{i}");
         Chunk { id, rules: all.len(), json }
     };
     Some(blocks.chunks(room).enumerate().map(chunk).collect())
+}
+
+/// What "^" stands for in a pattern: anything that ends a name, or the end of
+/// the address.
+const SEPARATOR: &str = "[^a-zA-Z0-9_.%-]";
+
+/// Whether this line of a list is about addresses, with a pattern that ends
+/// in "^".
+fn ends_at_separator(line: &str) -> bool {
+    let line = line.trim();
+    let hides = ["##", "#@#", "#?#", "#$#"].iter().any(|mark| line.contains(mark));
+    !line.starts_with('!') && !hides && line.split('$').next().is_some_and(|pattern| pattern.ends_with('^'))
+}
+
+/// Give a converted rule its separators back: `google.com/log^` is not about
+/// `google.com/logos`, nor `ads.co^` about `ads.com`.
+fn separated(mut rule: adblock::content_blocking::CbRule, at_end: bool) -> Vec<adblock::content_blocking::CbRule> {
+    let filter = &mut rule.trigger.url_filter;
+    *filter = filter.replace(r"\^", SEPARATOR);
+    // (The library adds one of its own that is about every address.)
+    if !at_end || filter == ".*" {
+        return vec![rule];
+    }
+    if filter.strip_prefix(r"^[^:]+:(//)?([^/]+\.)?").is_some_and(|host| !host.contains('/')) {
+        // After a host there always is a port or a path.
+        filter.push_str("[/:]");
+        return vec![rule];
+    }
+    // WebKit knows no "or".
+    let mut last = rule.clone();
+    last.trigger.url_filter.push('$');
+    rule.trigger.url_filter.push_str(SEPARATOR);
+    vec![rule, last]
 }
 
 /// One rule as JSON. The library keeps the kinds of request in a set, whose
@@ -283,6 +338,36 @@ mod tests {
             assert_eq!(build_full(&dir, false).chunks[0].id, first.chunks[0].id);
         }
         assert!(build_full(&dir, true).chunks.is_empty(), "nothing new to convert");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_ends_where_the_list_says() {
+        let dir = folder("ends");
+        let list = "[Adblock Plus 2.0]\n! ^\n||ads.example^\n||g.example/log^$image\n||dev.example^*/bb^\n||start.example/pre\n@@||ok.example^$image\nx.example##.ad\n";
+        std::fs::write(filters_dir(&dir).join(LISTS[0]), list).unwrap();
+        let chunks = convert(&filters_dir(&dir)).unwrap();
+        assert!(chunks[0].id.starts_with(FULL));
+        let rules: Vec<serde_json::Value> = serde_json::from_str(&chunks[0].json).unwrap();
+        let mut found: Vec<&str> = rules.iter().map(|r| r["trigger"]["url-filter"].as_str().unwrap()).filter(|f| f.contains("example")).collect();
+        found.sort();
+        let host = r"^[^:]+:(//)?([^/]+\.)?";
+        let mut wanted = [
+            format!(r"{host}ads\.example[/:]"),
+            format!(r"{host}g\.example/log{SEPARATOR}"),
+            format!(r"{host}g\.example/log$"),
+            format!(r"{host}dev\.example{SEPARATOR}.*/bb{SEPARATOR}"),
+            format!(r"{host}dev\.example{SEPARATOR}.*/bb$"),
+            format!(r"{host}start\.example/pre"),
+            format!(r"{host}ok\.example[/:]"),
+        ];
+        wanted.sort();
+        assert_eq!(found, wanted);
+        // What was made before that is made again, once.
+        set_active_ids(&dir, &["dim-full-0123-0".into()]);
+        assert!(!current(&active_ids(&dir)));
+        set_active_ids(&dir, &[chunks[0].id.clone()]);
+        assert!(current(&active_ids(&dir)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

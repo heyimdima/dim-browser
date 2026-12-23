@@ -66,20 +66,44 @@ pub fn extension_tab(url: Option<String>, active: bool, config: Option<Retained<
 /// What Dim follows of a web view, told as `Event::Web`.
 const WATCHED: [&str; 4] = ["title", "URL", "estimatedProgress", "loading"];
 
+/// The same with what only some versions of WebKit tell (it is not public):
+/// whether the page can be heard.
+fn watched(web: &WKWebView) -> impl Iterator<Item = &'static str> {
+    WATCHED.into_iter().chain(web.respondsToSelector(sel!(_isPlayingAudio)).then_some("_isPlayingAudio"))
+}
+
+/// Keep a page quiet, or let it be heard again. (Not public.)
+fn hush(web: &WKWebView, muted: bool) {
+    if web.respondsToSelector(sel!(_setPageMuted:)) {
+        // (`_WKMediaMutedState`: 1 is its sound, not its microphone.)
+        let _: () = unsafe { msg_send![web, _setPageMuted: isize::from(muted)] };
+    }
+}
+
 impl Tab {
     /// Is this its web view?
     pub(super) fn holds(&self, web: usize) -> bool {
         self.web.as_ref().is_some_and(|w| Retained::as_ptr(w) as usize == web)
     }
 
+    /// What is heard of it. A sleeping tab says nothing.
+    pub(super) fn sound(&self) -> Sound {
+        match (self.web.is_some(), self.muted, self.playing) {
+            (true, true, _) => Sound::Muted,
+            (true, false, true) => Sound::On,
+            _ => Sound::None,
+        }
+    }
+
     /// Let go of the page and all that WebKit keeps for it.
     pub(super) fn drop_web(&mut self, handler: &Handler) {
         self.ext.set_web(None);
         self.clear = false;
+        self.playing = false;
         let Some(web) = self.web.take() else { return };
         crate::dialogs::forget(Retained::as_ptr(&web) as usize);
         unsafe {
-            for key in WATCHED {
+            for key in watched(&web) {
                 web.removeObserver_forKeyPath(handler, &ns(key));
             }
             web.setNavigationDelegate(None);
@@ -105,6 +129,9 @@ impl App {
         let tab = &mut self.w.tabs[i];
         if tab.zoom != 1.0 {
             unsafe { web.setPageZoom(tab.zoom) };
+        }
+        if tab.muted {
+            hush(&web, true);
         }
         tab.ext.set_web(Some(&web));
         tab.web = Some(web.clone());
@@ -158,7 +185,7 @@ impl App {
             if web.respondsToSelector(sel!(_setBackgroundColor:)) {
                 let _: () = msg_send![&*web, _setBackgroundColor: &*rgb(BG, 1.0)];
             }
-            for key in WATCHED {
+            for key in watched(&web) {
                 web.addObserver_forKeyPath_options_context(&self.handler, &ns(key), NSKeyValueObservingOptions::New, id as usize as *mut c_void);
             }
         }
@@ -195,6 +222,13 @@ impl App {
         close_icon.setFrame(rect(0.0, 0.0, 18.0, 18.0));
         close.addSubview(&close_icon);
         close.setHidden(true);
+        let sound = DimView::new(mtm, Role::TabSound, id);
+        set_radius(&sound, 5.0);
+        let sound_icon = symbol(mtm, "speaker.wave.2.fill", 9.0, &self.tone(MUTED));
+        sound_icon.setFrame(rect(0.0, 0.0, 20.0, 18.0));
+        sound.addSubview(&sound_icon);
+        sound.setHidden(true);
+        pill.addSubview(&sound);
         pill.addSubview(&icon);
         pill.addSubview(&title);
         pill.addSubview(&hint);
@@ -223,12 +257,14 @@ impl App {
             nav: Nav::default(),
             clear: false,
             zoom: 1.0,
+            playing: false,
+            muted: false,
             blocked: 0,
             space: self.w.space,
             folder: None,
             home: None,
             home_title: None,
-            view: TabView { pill, icon, title, hint, close, close_icon, look: RefCell::new(None) },
+            view: TabView { pill, icon, title, hint, close, close_icon, sound, sound_icon, look: RefCell::new(None) },
         });
         self.sync_ext();
         unsafe { self.ext_controller.didOpenTab(&ExtTab::proto(&ext_tab)) };
@@ -291,27 +327,24 @@ impl App {
         if i >= self.w.tabs.len() {
             return;
         }
-        if let Some(old) = self.page().filter(|_| self.w.active != i) {
-            old.removeFromSuperview();
-        }
         let previous = self.w.tabs.get(self.w.active).filter(|_| self.w.active != i).map(|t| ExtTab::proto(&t.ext));
+        if let Some(old) = self.w.tabs.get(self.w.active).filter(|_| self.w.active != i) {
+            self.w.before = Some(old.id);
+        }
         self.w.active = i;
         self.w.space = self.w.tabs[i].space;
         self.w.space_last.insert(self.w.space, self.w.tabs[i].id);
         self.sync_ext();
         unsafe { self.ext_controller.didActivateTab_previousActiveTab(&ExtTab::proto(&self.w.tabs[i].ext), previous.as_deref()) };
-        if let Some(url) = self.w.tabs[i].pending.take() {
-            self.load(i, &url);
+        let other_cards = self.show_pages();
+        if let Some(web) = self.page().filter(|_| !self.w.palette.open) {
+            self.w.window.makeFirstResponder(Some(web));
         }
-        let web = self.wake(i);
-        web.setFrame(self.w.content.bounds());
-        if unsafe { web.superview() }.is_none() {
-            self.w.content.addSubview(&web);
+        if other_cards {
+            self.layout();
+        } else {
+            self.refresh();
         }
-        if !self.w.palette.open {
-            self.w.window.makeFirstResponder(Some(&web));
-        }
-        self.refresh();
     }
 
     /// Close a tab. One kept in a folder goes to sleep first and stays;
@@ -324,6 +357,16 @@ impl App {
         } else {
             self.remove_tab(i);
         }
+    }
+
+    /// Mute a tab, or let it be heard again.
+    pub(super) fn toggle_mute(&mut self, i: usize) {
+        let Some(tab) = self.w.tabs.get_mut(i) else { return };
+        tab.muted = !tab.muted;
+        if let Some(web) = &tab.web {
+            hush(web, tab.muted);
+        }
+        self.paint_tabs();
     }
 
     /// Put a tab to sleep: its page is dropped and it reloads its address
@@ -348,11 +391,15 @@ impl App {
     }
 
     pub(super) fn sleep_tab(&mut self, i: usize) {
+        let mate = self.mate(i);
+        if let Some(id) = self.w.tabs.get(i).map(|t| t.id) {
+            self.w.splits.retain(|s| s.left != id && s.right != id);
+        }
         self.unload(i);
         if i == self.w.active {
             let space = self.w.tabs[i].space;
             let awake = |t: &Tab| t.space == space && t.pending.is_none();
-            let next = (i + 1..self.w.tabs.len()).chain(0..i).find(|&t| awake(&self.w.tabs[t]));
+            let next = mate.or_else(|| (i + 1..self.w.tabs.len()).chain(0..i).find(|&t| awake(&self.w.tabs[t])));
             match next {
                 Some(t) => self.activate(t),
                 None => {
@@ -370,6 +417,7 @@ impl App {
         if i >= self.w.tabs.len() {
             return;
         }
+        let mate = self.mate(i).map(|m| self.w.tabs[m].id);
         let mut tab = self.w.tabs.remove(i);
         if !tab.url.is_empty() && !tab.url.starts_with("about:") {
             self.note_closed(tab.url.clone());
@@ -381,12 +429,13 @@ impl App {
         if self.w.hover_tab == Some(tab.id) {
             self.w.hover_tab = None;
         }
-        self.after_tab_left(i, tab.space);
+        self.after_tab_left(i, tab.space, mate);
     }
 
     /// The tab that was at index `i` (in `space`) has gone, closed or moved
     /// away: pick what to show now, or close the window if it was the last.
-    pub(super) fn after_tab_left(&mut self, i: usize, space: usize) {
+    /// `mate` was beside it in a split.
+    pub(super) fn after_tab_left(&mut self, i: usize, space: usize, mate: Option<u32>) {
         if self.w.tabs.is_empty() {
             if self.others.is_empty() && self.running_count() > 0 {
                 // Closing the window would quit Dim: that may be declined.
@@ -408,7 +457,8 @@ impl App {
         } else {
             // Stay in this space: the neighbour to the right, else the left.
             let here: Vec<usize> = (0..self.w.tabs.len()).filter(|&t| self.w.tabs[t].space == space).collect();
-            match here.iter().copied().find(|&t| t >= i).or(here.last().copied()) {
+            let mate = mate.and_then(|id| self.index_of(id));
+            match mate.or_else(|| here.iter().copied().find(|&t| t >= i)).or(here.last().copied()) {
                 Some(next) => self.activate(next),
                 None => {
                     // Last tab of the space: leave a fresh one in its place.
@@ -430,13 +480,17 @@ impl App {
         }
         let from = self.w.tabs[i].space;
         let name = self.w.spaces[space].name.clone();
-        let tab = &mut self.w.tabs[i];
-        tab.space = space;
-        tab.folder = None;
-        tab.home = None;
-        tab.home_title = None;
-        if let Some(web) = &tab.web {
-            web.removeFromSuperview();
+        // The two of a split go together.
+        let mate = self.mate(i);
+        if mate == Some(self.w.active) {
+            self.w.active = i;
+        }
+        for t in [Some(i), mate].into_iter().flatten() {
+            let tab = &mut self.w.tabs[t];
+            (tab.space, tab.folder, tab.home, tab.home_title) = (space, None, None, None);
+            if let Some(web) = &tab.web {
+                web.removeFromSuperview();
+            }
         }
         if i == self.w.active {
             // Something else in the space left behind takes its place.
@@ -479,6 +533,7 @@ impl App {
         }
         let space = self.w.tabs[i].space;
         let store = self.site_store();
+        let mate = self.mate(i).map(|m| self.w.tabs[m].id);
         let mut tab = self.w.tabs.remove(i);
         if let Some(web) = &tab.web {
             web.removeFromSuperview();
@@ -504,7 +559,7 @@ impl App {
             }
         };
         self.focus(source);
-        self.after_tab_left(i, space);
+        self.after_tab_left(i, space, mate);
         self.save_session();
         self.focus(dest);
         // A window made for this tab starts with a blank one: drop it.
@@ -561,6 +616,7 @@ impl App {
         }
         tab.loading = loading;
         tab.progress = progress;
+        tab.playing = web.respondsToSelector(sel!(_isPlayingAudio)) && unsafe { msg_send![&**web, _isPlayingAudio] };
         tab.update_address();
         if tab.title != title {
             tab.title = title;

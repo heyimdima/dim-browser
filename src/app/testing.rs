@@ -46,27 +46,38 @@ impl App {
         };
         let say = |r: NSRect| format!("[{:.0} {:.0} {:.0} {:.0}]", r.origin.x, r.origin.y, r.size.width, r.size.height);
         // The page: one, on screen, and as large as its card.
-        let subviews = w.content.subviews();
-        let pages: Vec<_> = subviews.iter().filter(|v| v.downcast_ref::<WKWebView>().is_some()).collect();
-        match self.page() {
+        let on_screen = self.on_screen();
+        for (k, card) in self.cards().into_iter().enumerate() {
+            let subviews = card.subviews();
+            let pages: Vec<_> = subviews.iter().filter(|v| v.downcast_ref::<WKWebView>().is_some()).collect();
+            let Some(&i) = on_screen.get(k) else {
+                if !pages.is_empty() || k == 0 {
+                    out.push(format!("{} pages in card {k}", pages.len()));
+                }
+                continue;
+            };
+            match &self.w.tabs[i].web {
             None => out.push("no page".into()),
             Some(web) => {
                 if pages.len() != 1 || !std::ptr::eq::<NSView>(&*pages[0], &***web) {
                     out.push(format!("{} pages on screen", pages.len()));
                 }
                 // (Web Inspector takes some of the card's height.)
-                if (web.frame().size.width - w.content.bounds().size.width).abs() > 1.0 || web.frame().origin.x.abs() > 1.0 {
-                    out.push(format!("page {} in card {}", say(web.frame()), say(w.content.bounds())));
+                if (web.frame().size.width - card.bounds().size.width).abs() > 1.0 || web.frame().origin.x.abs() > 1.0 {
+                    out.push(format!("page {} in card {}", say(web.frame()), say(card.bounds())));
                 }
                 if web.isHidden() || web.alphaValue() < 1.0 {
                     out.push("page not visible".into());
                 }
             }
+            }
         }
+        out.extend(self.split_faults());
         // The card and the sidebar share the width.
         let (docked, size) = (self.config.vertical_tabs && self.config.sidebar_visible, w.root.bounds().size);
         let left = if docked { w.sidebar.frame().size.width } else { PAGE_GAP };
-        let card = w.content.frame();
+        let (first, last) = (w.content.frame(), self.cards()[on_screen.len().clamp(1, 2) - 1].frame());
+        let card = rect(first.origin.x, first.origin.y, last.origin.x + last.size.width - first.origin.x, first.size.height);
         if (card.origin.x - left).abs() > 1.0 || (card.origin.x + card.size.width + PAGE_GAP - size.width).abs() > 1.0 {
             out.push(format!("card {} in a window {:.0} wide, sidebar {left:.0}", say(card), size.width));
         }
@@ -94,6 +105,10 @@ impl App {
         }
         for &i in &order {
             let f = w.tabs[i].view.pill.frame();
+            // (The two of a split are in one row.)
+            if self.config.vertical_tabs && self.half(i) == Some(Half::Right) {
+                continue;
+            }
             let (from, to) = if self.config.vertical_tabs { (f.origin.y, f.origin.y + f.size.height) } else { (f.origin.x, f.origin.x + f.size.width) };
             if from < end {
                 out.push(format!("tab {i} at {} over the one before", say(f)));
@@ -426,6 +441,7 @@ impl App {
                 let role = match rest.split(' ').next().unwrap_or("") {
                     "tab" => Some(Role::Tab),
                     "close" => Some(Role::TabClose),
+                    "sound" => Some(Role::TabSound),
                     "plus" => Some(Role::NewTab),
                     "back" => Some(Role::Back),
                     "forward" => Some(Role::Forward),
@@ -527,6 +543,10 @@ impl App {
                 self.handle(Event::Drag(x, true));
                 ok
             }
+            "drag-split" => {
+                self.handle(Event::SplitDrag(rest.parse().unwrap_or(0.0), true));
+                ok
+            }
             "title-double-click" => {
                 self.handle(Event::TitleDoubleClick);
                 ok
@@ -593,6 +613,10 @@ impl App {
                 let kinds = match what {
                     "left" => vec![(NSEventType::LeftMouseDown, at), (NSEventType::LeftMouseUp, at)],
                     "right" => vec![(NSEventType::RightMouseDown, at), (NSEventType::RightMouseUp, at)],
+                    // (Without letting go, or letting go only.)
+                    "hold" => vec![(NSEventType::LeftMouseDown, at), (NSEventType::LeftMouseDragged, half), (NSEventType::LeftMouseDragged, to)],
+                    "move" => vec![(NSEventType::LeftMouseDragged, at)],
+                    "drop" => vec![(NSEventType::LeftMouseUp, at)],
                     "drag" => vec![(NSEventType::LeftMouseDown, at), (NSEventType::LeftMouseDragged, half), (NSEventType::LeftMouseDragged, to), (NSEventType::LeftMouseUp, to)],
                     _ => vec![],
                 };
@@ -730,8 +754,10 @@ impl App {
             .enumerate()
             .map(|(i, t)| {
                 let f = t.view.pill.frame();
+                // (In the window, for `mouse`: where to take hold of it.)
+                let at = self.w.root.convertPoint_fromView(NSPoint::new(40.0, 12.0), Some(&t.view.pill));
                 format!(
-                    r#"{{"id":{},"title":{},"url":{},"active":{},"loading":{},"sleeping":{},"space":{},"folder":{},"shown":{},"blocked":{},"icon":{},"process":{},"x":{},"y":{},"w":{},"close_visible":{}}}"#,
+                    r#"{{"id":{},"title":{},"url":{},"active":{},"loading":{},"sleeping":{},"space":{},"folder":{},"shown":{},"blocked":{},"icon":{},"sound":{},"process":{},"x":{},"y":{},"w":{},"at":"{:.0} {:.0}","close_visible":{}}}"#,
                     t.id,
                     json(&t.title),
                     json(&t.url),
@@ -743,11 +769,14 @@ impl App {
                     !t.view.pill.isHidden(),
                     t.blocked,
                     self.icons.contains_key(&t.icon_url),
+                    match t.sound() { Sound::None => "null", Sound::On => r#""on""#, Sound::Muted => r#""muted""# },
                     // The process drawing the page, for tests of crashes.
                     t.web.as_ref().map_or(0, |web| -> i32 { unsafe { msg_send![&**web, _webProcessIdentifier] } }),
                     f.origin.x,
                     f.origin.y,
                     f.size.width,
+                    at.x,
+                    at.y,
                     !t.view.close.isHidden()
                 )
             })
@@ -757,7 +786,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"not_secure":{},"info":{}}},"dialog":{},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"space_panel":{},"dragging":{},"naming":{},"folders":{},"spaces":{{"active":{},"drop":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"ext_panel":{{"open":{},"rows":{}}},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"not_secure":{},"info":{}}},"dialog":{},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"space_panel":{},"dragging":{},"naming":{},"folders":{},"spaces":{{"active":{},"drop":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{},"split":{},"drop_side":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"ext_panel":{{"open":{},"rows":{}}},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.w.palette.open,
             json(&self.w.palette.count.stringValue().to_string()),
@@ -799,6 +828,12 @@ impl App {
             !self.w.sidebar.isHidden(),
             !self.w.side_peek.isHidden(),
             self.w.content.frame().origin.x,
+            // The two tabs side by side, and how wide each is.
+            match self.on_screen()[..] {
+                [l, r] => format!("[{l},{r},{},{}]", self.w.content.frame().size.width, self.w.aside.frame().size.width),
+                _ => "null".into(),
+            },
+            match self.w.drop_side { None => "null", Some(true) => r#""right""#, Some(false) => r#""left""# },
             serde_json::to_string(&self.running().iter().map(|k| &self.downloading[k]).map(|d| (d.name.clone(), d.progress())).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(self.past_downloads().1).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&perms::list()).unwrap_or_else(|_| "[]".into()),

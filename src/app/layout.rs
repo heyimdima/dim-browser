@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// How wide a tab's title may be: up to its key, and to the speaker if there
+/// is one. (Half a row has no room for the key, just for the × in its place.)
+fn title_w(pill_w: f64, sound: bool, half: bool) -> f64 {
+    pill_w - 30.0 - if half { 24.0 } else { 34.0 } - if sound { 20.0 } else { 0.0 }
+}
+
 /// Lay out one tab pill and its parts.
 pub(super) fn place_pill(v: &TabView, x: f64, y: f64, w: f64, h: f64, hint: &str) {
     v.pill.setHidden(false);
@@ -9,7 +15,8 @@ pub(super) fn place_pill(v: &TabView, x: f64, y: f64, w: f64, h: f64, hint: &str
     let compact = w < 72.0;
     v.icon.setFrame(rect(if compact { (w - 16.0) / 2.0 } else { 8.0 }, (h - 16.0) / 2.0, 16.0, 16.0));
     v.title.setHidden(compact);
-    place(&v.title, 30.0, h / 2.0, w - 30.0 - 34.0);
+    place(&v.title, 30.0, h / 2.0, title_w(w, !v.sound.isHidden(), v.look.borrow().as_ref().is_some_and(|l| l.half.is_some())));
+    v.sound.setFrame(rect(w - 34.0 - 19.0, (h - 18.0) / 2.0, 20.0, 18.0));
     place(&v.hint, w - 32.0, h / 2.0, 28.0);
     v.close.setFrame(rect(w - 23.0, (h - 18.0) / 2.0, 18.0, 18.0));
     set_text(&v.hint, hint);
@@ -83,15 +90,9 @@ impl App {
         // The page sits inside the window as a card. The bars and a docked
         // sidebar bring some of the margin with them; the status bar all of it.
         let page_x = if docked { side_w } else { PAGE_GAP };
-        // (The page is placed by itself, below.)
-        self.w.content.setAutoresizesSubviews(false);
-        let page_from = self.slide(&self.w.content, rect(page_x, content_y, w - page_x - PAGE_GAP, content_h));
-        self.w.content.setAutoresizesSubviews(true);
+        self.layout_pages(rect(page_x, content_y, w - page_x - PAGE_GAP, content_h));
         self.layout_sidebar(docked, floating, rect(0.0, content_y, panel_w, content_h));
         self.house_pills(vertical);
-        if let Some(web) = self.page() {
-            self.settle_page(web, page_from);
-        }
         self.w.status.setFrame(rect(0.0, h - STATUS_H, w, STATUS_H));
 
         self.w.rows.clear();
@@ -180,11 +181,43 @@ impl App {
         order
     }
 
+    /// A tab's row in the sidebar. The two of a split share one, placed with
+    /// the left one. Returns how much further down the next one goes.
+    fn side_row(&self, t: usize, x: f64, y: f64, w: f64, hint: &str) -> f64 {
+        let step = SIDE_ROW_H + 2.0;
+        match (self.half(t), self.mate(t)) {
+            (Some(Half::Right), _) => return 0.0,
+            (Some(Half::Left), Some(right)) => {
+                let half = ((w - 2.0) / 2.0).floor();
+                place_pill(&self.w.tabs[t].view, x, y, half, SIDE_ROW_H, "");
+                place_pill(&self.w.tabs[right].view, x + w - half, y, half, SIDE_ROW_H, "");
+            }
+            _ => place_pill(&self.w.tabs[t].view, x, y, w, SIDE_ROW_H, hint),
+        }
+        step
+    }
+
+    /// A tab in the top bar. The two of a split are next to each other, closer
+    /// than others. Returns how much further on the next one goes.
+    fn top_pill(&self, t: usize, x: f64, w: f64, hint: &str) -> f64 {
+        let mut step = w + 4.0;
+        match (self.half(t), self.mate(t)) {
+            (Some(Half::Right), _) => return 0.0,
+            (Some(Half::Left), Some(right)) => {
+                place_pill(&self.w.tabs[t].view, x, 0.0, w, PILL_H, "");
+                place_pill(&self.w.tabs[right].view, x + w + 2.0, 0.0, w, PILL_H, "");
+                step += w + 2.0;
+            }
+            _ => place_pill(&self.w.tabs[t].view, x, 0.0, w, PILL_H, hint),
+        }
+        step
+    }
+
     /// New Folder, the folders, a divider, New Tab and the loose tabs, from
     /// top to bottom. Returns where a row would start sideways.
     fn layout_side_tabs(&mut self, panel_w: f64, content_h: f64) -> f64 {
         let shown = self.shown_tabs();
-        let (pill_w, ph) = ((panel_w - 16.0).max(40.0), SIDE_ROW_H);
+        let pill_w = (panel_w - 16.0).max(40.0);
         let mut row_y = 8.0;
         self.w.folder_add.setFrame(rect(8.0, row_y, pill_w, 28.0));
         self.w.folder_add_icon.setFrame(rect(8.0, 6.0, 16.0, 16.0));
@@ -207,9 +240,11 @@ impl App {
             row_y += 30.0;
             if f.open {
                 for &t in shown.iter().filter(|&&t| self.w.tabs[t].folder == Some(f.id)) {
-                    place_pill(&self.w.tabs[t].view, 22.0, row_y, pill_w - 14.0, ph, &hint(&shown, t));
-                    self.w.rows.push((row_y, ph + 2.0, RowTarget::Tab(self.w.tabs[t].id)));
-                    row_y += ph + 2.0;
+                    let step = self.side_row(t, 22.0, row_y, pill_w - 14.0, &hint(&shown, t));
+                    if step > 0.0 {
+                        self.w.rows.push((row_y, step, RowTarget::Tab(self.w.tabs[t].id)));
+                    }
+                    row_y += step;
                 }
             }
         }
@@ -221,9 +256,11 @@ impl App {
         place(&self.w.side_new_text, 30.0, SIDE_ROW_H / 2.0, pill_w - 40.0);
         row_y += SIDE_ROW_H + 2.0;
         for &t in shown.iter().filter(|&&t| self.w.tabs[t].folder.is_none()) {
-            place_pill(&self.w.tabs[t].view, 8.0, row_y, pill_w, ph, &hint(&shown, t));
-            self.w.rows.push((row_y, ph + 2.0, RowTarget::Tab(self.w.tabs[t].id)));
-            row_y += ph + 2.0;
+            let step = self.side_row(t, 8.0, row_y, pill_w, &hint(&shown, t));
+            if step > 0.0 {
+                self.w.rows.push((row_y, step, RowTarget::Tab(self.w.tabs[t].id)));
+            }
+            row_y += step;
         }
         // macOS flashes the scroller as the sidebar appears, even with
         // nothing to scroll.
@@ -243,7 +280,7 @@ impl App {
         // (The new-folder button and the divider are always there.)
         let avail = w - 16.0 - 32.0 - chips - 30.0 - 9.0;
         let pill_w = ((avail - (n - 1.0) * 4.0) / n).clamp(36.0, TAB_MAX_W).floor();
-        let (mut x, y, ph) = (8.0, 0.0, PILL_H);
+        let (mut x, y) = (8.0, 0.0);
         self.w.folder_add.setFrame(rect(x, y, 26.0, PILL_H));
         self.w.folder_add_icon.setFrame(rect(0.0, 0.0, 26.0, PILL_H));
         self.w.folder_add_text.setHidden(true);
@@ -265,9 +302,11 @@ impl App {
             }
             if f.open {
                 for &t in shown.iter().filter(|&&t| self.w.tabs[t].folder == Some(f.id)) {
-                    place_pill(&self.w.tabs[t].view, x, y, pill_w, ph, &hint(&shown, t));
-                    self.w.rows.push((x, pill_w + 4.0, RowTarget::Tab(self.w.tabs[t].id)));
-                    x += pill_w + 4.0;
+                    let step = self.top_pill(t, x, pill_w, &hint(&shown, t));
+                    if step > 0.0 {
+                        self.w.rows.push((x, step, RowTarget::Tab(self.w.tabs[t].id)));
+                    }
+                    x += step;
                 }
             }
         }
@@ -275,9 +314,11 @@ impl App {
         self.w.folder_rule.setFrame(rect(x + 2.0, y + 6.0, 1.0, PILL_H - 12.0));
         x += 9.0;
         for &t in shown.iter().filter(|&&t| self.w.tabs[t].folder.is_none()) {
-            place_pill(&self.w.tabs[t].view, x, y, pill_w, ph, &hint(&shown, t));
-            self.w.rows.push((x, pill_w + 4.0, RowTarget::Tab(self.w.tabs[t].id)));
-            x += pill_w + 4.0;
+            let step = self.top_pill(t, x, pill_w, &hint(&shown, t));
+            if step > 0.0 {
+                self.w.rows.push((x, step, RowTarget::Tab(self.w.tabs[t].id)));
+            }
+            x += step;
         }
         x
     }
@@ -333,6 +374,8 @@ impl App {
                 active,
                 hover,
                 compact: v.title.isHidden(),
+                half: self.half(i),
+                sound: tab.sound(),
                 icon: icon.map_or(0, |i| Retained::as_ptr(i) as usize),
                 tone: self.w.ink.tone,
                 hue: self.w.ink.hue,
@@ -341,22 +384,45 @@ impl App {
                 continue;
             }
             v.pill.set_on(active);
-            set_bg(&v.pill, &self.tab_fill(active, hover));
+            // The two of a split look like one row in two parts.
+            set_bg(&v.pill, &*if look.half.is_some() && !active { self.wash(if hover { 0.09 } else { 0.05 }) } else { self.tab_fill(active, hover) });
+            set_ends(&v.pill, look.half != Some(Half::Right), look.half != Some(Half::Left));
             set_text(&v.title, &look.title);
             v.title.setTextColor(Some(&self.tab_tone(active, if active { TEXT } else { MUTED })));
             v.hint.setTextColor(Some(&self.tab_tone(active, FAINT)));
             v.close_icon.setContentTintColor(Some(&self.tab_tone(active, MUTED)));
-            // The ⌘N hint and the × share one slot.
-            v.close.setHidden(!hover);
-            v.hint.setHidden(hover || look.compact);
-            set_image(&v.icon, icon.or(self.globe.as_ref()).map(|i| &**i));
-            v.icon.setContentTintColor(icon.is_none().then(|| self.tab_tone(active, FAINT)).as_deref());
+            // The ⌘N hint and the × share one slot. On a tab that is only an
+            // icon the × takes its place, once that tab is the active one: a
+            // click meant to go there must not close it.
+            let closes = hover && (active || !look.compact);
+            v.close.setHidden(!closes);
+            v.icon.setHidden(closes && look.compact);
+            v.hint.setHidden(hover || look.compact || look.half.is_some());
+            // The speaker is before them. A tab with no room for it shows it in
+            // place of its icon, where a click still goes to the tab.
+            let speaker = match look.sound {
+                Sound::None => None,
+                Sound::On => Some("speaker.wave.2.fill"),
+                Sound::Muted => Some("speaker.slash.fill"),
+            };
+            v.sound.set_on(look.sound == Sound::Muted);
+            v.sound.setHidden(speaker.is_none() || look.compact);
+            let size = v.pill.frame().size;
+            place(&v.title, 30.0, size.height / 2.0, title_w(size.width, speaker.is_some(), look.half.is_some()));
+            if let Some(name) = speaker {
+                set_image(&v.sound_icon, symbol_image(name, 9.0).as_deref());
+                v.sound_icon.setContentTintColor(Some(&self.tab_tone(active, MUTED)));
+            }
+            let badge = speaker.filter(|_| look.compact).and_then(|name| symbol_image(name, 11.0));
+            set_image(&v.icon, badge.as_ref().or(icon).or(self.globe.as_ref()).map(|i| &**i));
+            v.icon.setContentTintColor((badge.is_some() || icon.is_none()).then(|| self.tab_tone(active, if badge.is_some() { MUTED } else { FAINT })).as_deref());
             *v.look.borrow_mut() = Some(look);
         }
     }
 
     pub(super) fn refresh(&mut self) {
         self.sync_clear();
+        self.mark_page();
         self.paint_tabs();
         self.refresh_status();
     }
@@ -435,7 +501,7 @@ impl App {
         let show = tab.loading && tab.progress < 1.0 && !matches!(self.w.drawer.open(), Some(Panel::Space(_)));
         self.w.progress.setHidden(!show);
         if show {
-            let f = self.w.content.frame();
+            let f = self.active_card().frame();
             self.w.progress.setFrame(rect(f.origin.x + PAGE_RADIUS, f.origin.y, ((f.size.width - 2.0 * PAGE_RADIUS) * tab.progress.max(0.08)).round(), 2.0));
         }
     }

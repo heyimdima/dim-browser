@@ -145,6 +145,7 @@ impl App {
             PaletteMode::Navigate => "Go to address or search",
             PaletteMode::NewTab => "Open in new tab",
             PaletteMode::Find => "Find in page",
+            PaletteMode::Split => "Open beside this page",
         };
         let color = self.tone(MUTED);
         let face = font(16.0, false, false);
@@ -184,7 +185,10 @@ impl App {
             self.find(&text, true, true);
         } else {
             // Tabs from every window, this one's first.
-            let infos: Vec<TabInfo> = std::iter::once(&self.w).chain(self.others.iter()).flat_map(|w| w.tabs.iter()).map(|t| TabInfo { id: t.id, title: &t.title, url: &t.url }).collect();
+            // Beside the page: this window's, and not what is on screen.
+            let (split, shown) = (self.w.palette.mode == PaletteMode::Split, self.on_screen());
+            let others = self.others.iter().filter(|_| !split).flat_map(|w| w.tabs.iter());
+            let infos: Vec<TabInfo> = self.w.tabs.iter().enumerate().filter(|(i, t)| !split || !shown.contains(i) && !t.url.is_empty()).map(|(_, t)| t).chain(others).map(|t| TabInfo { id: t.id, title: &t.title, url: &t.url }).collect();
             let active: Vec<(String, usize)> = self.running().into_iter().map(|k| (k, &self.downloading[&k])).map(|(k, d)| (format!("{} ({})", d.name, d.progress()), k)).collect();
             let src = Sources { tabs: &infos, history: self.history.entries(), downloads: self.past_downloads().1, active_downloads: &active };
             self.w.palette.items = palette::build(self.w.palette.mode, &text, &src, ROWS, now());
@@ -283,6 +287,12 @@ impl App {
                 self.close_palette();
                 match item.action {
                     palette::Action::Command(cmd) => self.run(cmd),
+                    palette::Action::SwitchTab(id) if mode == PaletteMode::Split => {
+                        if let Some(keep) = self.w.tabs.get(self.w.active).map(|t| t.id) {
+                            self.join(keep, id, true);
+                        }
+                    }
+                    palette::Action::Open(url) if mode == PaletteMode::Split => self.open_beside(&url),
                     palette::Action::SwitchTab(id) => {
                         // It may be in another window: go there.
                         if self.locate(|t| t.id == id) {

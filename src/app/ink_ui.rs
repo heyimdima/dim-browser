@@ -1005,10 +1005,12 @@ impl App {
             CGMutablePath::add_rect(Some(&whole), std::ptr::null(), all);
             CGMutablePath::add_rect(Some(&around), std::ptr::null(), all);
             // The layer's y runs up, the window's down.
-            let page = self.w.content.frame();
-            let hole = rect(page.origin.x, size.height - page.origin.y - page.size.height, page.size.width, page.size.height);
-            if hole.size.width > 2.0 * PAGE_RADIUS && hole.size.height > 2.0 * PAGE_RADIUS {
-                CGMutablePath::add_rounded_rect(Some(&around), std::ptr::null(), hole, PAGE_RADIUS, PAGE_RADIUS);
+            for card in self.cards().into_iter().filter(|c| !c.isHidden()) {
+                let page = card.frame();
+                let hole = rect(page.origin.x, size.height - page.origin.y - page.size.height, page.size.width, page.size.height);
+                if hole.size.width > 2.0 * PAGE_RADIUS && hole.size.height > 2.0 * PAGE_RADIUS {
+                    CGMutablePath::add_rounded_rect(Some(&around), std::ptr::null(), hole, PAGE_RADIUS, PAGE_RADIUS);
+                }
             }
             if let Some(drawer) = self.drawer_shape(|x, y| (x, size.height - y)) {
                 CGMutablePath::add_path(Some(&around), std::ptr::null(), Some(&drawer));
@@ -1211,7 +1213,7 @@ impl App {
             return true;
         }
         // The page steps aside: the whole window is the sheet.
-        self.animated(|a| a.w.content.setAlphaValue(0.0));
+        self.animated(|a| a.cards().into_iter().for_each(|c| c.setAlphaValue(0.0)));
         if let (true, Some(s)) = (motion, &self.ink) {
             Self::glide(&s.panel, 12.0, true);
             s.drop.wobble();
@@ -1326,7 +1328,7 @@ impl App {
         s.pad.removeFromSuperview();
         s.panel.removeFromSuperview();
         if !s.tour {
-            self.animated(|a| a.w.content.setAlphaValue(1.0));
+            self.animated(|a| a.cards().into_iter().for_each(|c| c.setAlphaValue(1.0)));
             if let Some(web) = self.page() {
                 self.w.window.makeFirstResponder(Some(web));
             }

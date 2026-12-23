@@ -60,6 +60,8 @@ pub mod pick {
     pub const TO_SPACE: isize = 23;
     pub const TO_WINDOW: isize = 24;
     pub const TO_NEW_WINDOW: isize = 25;
+    pub const MUTE_TAB: isize = 26;
+    pub const SPLIT_TAB: isize = 27;
     // About a folder.
     pub const RENAME_FOLDER: isize = 30;
     pub const DELETE_FOLDER: isize = 31;
@@ -169,7 +171,7 @@ impl App {
         self.layout();
         if self.motion() {
             let shift = if forward { 28.0 } else { -28.0 };
-            if let Some(web) = self.page() {
+            for web in self.on_screen().into_iter().filter_map(|i| self.w.tabs[i].web.as_ref()) {
                 Self::glide(web, shift, true);
             }
             let strip: &NSView = if self.config.vertical_tabs { &self.w.strip } else { &self.w.tabbar };
@@ -276,6 +278,14 @@ impl App {
                 let f = self.new_folder("");
                 self.start_naming(Named::Folder(f));
             }
+            (pick::SPLIT_TAB, Some(t)) if self.mate(t).is_some() => self.unsplit(t),
+            (pick::SPLIT_TAB, Some(t)) if t == self.w.active => self.run(Command::SplitView),
+            (pick::SPLIT_TAB, Some(_)) => {
+                if let Some(keep) = self.w.tabs.get(self.w.active).map(|t| t.id) {
+                    self.join(keep, id, true);
+                }
+            }
+            (pick::MUTE_TAB, Some(t)) => self.toggle_mute(t),
             (pick::CLOSE_TAB, Some(t)) => self.remove_tab(t),
             (pick::LEAVE_FOLDER, Some(t)) => {
                 self.set_folder(t, None);

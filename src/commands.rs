@@ -10,6 +10,8 @@ pub enum PaletteMode {
     NewTab,
     /// ⌘F: find in page.
     Find,
+    /// ⇧⌘D: open something beside the page.
+    Split,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +25,8 @@ pub enum Command {
     CloseOtherTabs,
     CloseTabsToRight,
     SleepOtherTabs,
+    ToggleMute,
+    SplitView,
     ToggleVerticalTabs,
     ToggleSidebar,
     NextTab,
@@ -88,6 +92,8 @@ impl Command {
         (Command::CloseOtherTabs, "Close Other Tabs", ""),
         (Command::CloseTabsToRight, "Close Tabs to the Right", ""),
         (Command::SleepOtherTabs, "Sleep Other Tabs (free memory)", ""),
+        (Command::ToggleMute, "Mute or Unmute Tab", ""),
+        (Command::SplitView, "Split View", "⇧⌘D"),
         (Command::ToggleVerticalTabs, "Tabs: Switch Between Sidebar and Top Bar", ""),
         (Command::ToggleSidebar, "Toggle Sidebar", "⇧⌘S"),
         (Command::NextTab, "Next Tab", "⌃⇥"),
@@ -132,6 +138,8 @@ impl Command {
             "close-other-tabs" => CloseOtherTabs,
             "close-tabs-to-right" => CloseTabsToRight,
             "sleep-other-tabs" => SleepOtherTabs,
+            "toggle-mute" => ToggleMute,
+            "split-view" => SplitView,
             "toggle-vertical-tabs" => ToggleVerticalTabs,
             "toggle-sidebar" => ToggleSidebar,
             "next-tab" => NextTab,

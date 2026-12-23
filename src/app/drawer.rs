@@ -22,7 +22,7 @@ pub(super) struct Drawer {
     view: Retained<DimView>,
     line: Retained<CAShapeLayer>,
     /// What cuts it out of the page and the sidebar.
-    cuts: [Retained<CAShapeLayer>; 2],
+    cuts: [Retained<CAShapeLayer>; 3],
     open: Cell<Option<Panel>>,
     size: Cell<NSSize>,
     /// How tall it may be; known from the last layout.
@@ -34,17 +34,13 @@ pub(super) struct Drawer {
 const ROUND: f64 = 12.0;
 
 thread_local! {
-    /// The windows with an open one, so that presses and keys are only looked
-    /// at then.
+    /// The windows with an open one, so that keys are only looked at then.
     static OPEN: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
 }
 
 /// See a press or a key before AppKit hands it out. True if it was Escape,
 /// closing a drawer, and nobody else's.
 pub(super) fn watch(ev: &NSEvent) -> bool {
-    if OPEN.with_borrow(|o| o.is_empty()) {
-        return false;
-    }
     let number = ev.windowNumber();
     if ev.r#type() != NSEventType::KeyDown {
         dispatch_to(Some(number), Event::Pressed(number, ev.locationInWindow()));
@@ -69,7 +65,7 @@ impl Drawer {
             l.addSublayer(&line);
         }
         root.addSubview(&view);
-        let cuts = [(); 2].map(|_| {
+        let cuts = [(); 3].map(|_| {
             let cut = CAShapeLayer::new();
             cut.setFillRule(unsafe { objc2_quartz_core::kCAFillRuleEvenOdd });
             cut
@@ -200,7 +196,7 @@ impl App {
             v.removeFromSuperview();
         }
         d.view.setHidden(true);
-        for v in [&*self.w.content as &NSView, &self.w.sidebar] {
+        for v in [&*self.w.content as &NSView, &self.w.aside, &self.w.sidebar] {
             if let Some(l) = v.layer() {
                 unsafe { l.setMask(None) };
             }
@@ -311,7 +307,7 @@ impl App {
         d.line.setStrokeColor(Some(&white(0.08).CGColor()));
         let name = unsafe { if self.w.ink.tone == Some(true) { NSAppearanceNameAqua } else { NSAppearanceNameDarkAqua } };
         d.view.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
-        for (v, cut) in [&*self.w.content as &NSView, &self.w.sidebar].into_iter().zip(&d.cuts) {
+        for (v, cut) in [&*self.w.content as &NSView, &self.w.aside, &self.w.sidebar].into_iter().zip(&d.cuts) {
             let f = v.frame();
             let flipped = v.isFlipped();
             let at = |px: f64, py: f64| (px - f.origin.x, if flipped { py - f.origin.y } else { f.size.height - (py - f.origin.y) });
@@ -327,7 +323,9 @@ impl App {
             }
         }
         CATransaction::commit();
-        heed_pointer(self.page().map(|w| &**w), false);
+        for i in self.on_screen() {
+            heed_pointer(self.w.tabs[i].web.as_deref(), false);
+        }
         self.veil_shape();
     }
 

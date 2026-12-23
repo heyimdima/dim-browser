@@ -4,15 +4,19 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.6.14</title>
-      <pubDate>Wed, 23 Dec 2026 07:56:09 +0000</pubDate>
-      <sparkle:version>0.6.14</sparkle:version>
-      <sparkle:shortVersionString>0.6.14</sparkle:shortVersionString>
+      <title>Dim 0.6.15</title>
+      <pubDate>Wed, 23 Dec 2026 09:55:03 +0000</pubDate>
+      <sparkle:version>0.6.15</sparkle:version>
+      <sparkle:shortVersionString>0.6.15</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul>
-<li><b>Spaces stay in full screen.</b> The bar with your spaces no longer disappears, so you can switch between them there too.</li>
+<li><b>Split view.</b> Two pages side by side: drag a tab onto the page, right-click a tab, or press ⇧⌘D. Drag the gap between them to share out the width.</li>
+<li><b>A speaker on tabs that make sound.</b> Click it to mute the tab, and again to hear it.</li>
+<li>The blocker no longer hides things it should not, such as Google's holiday logos. The filter lists are made anew once, after this update.</li>
+<li>In a full tab bar, a click on a small tab always goes to it. It could close it before.</li>
+<li>Looking for updates follows your choice in Settings again.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.14/Dim.dmg" sparkle:edSignature="bN1FjbnCJWI+zK+uLa42y5cjLFvzK9XJuMzBNaZve1GyDCTzpYk18dioHwIbwxhfUwDJZK1rBFc0hbp0Dct6CQ==" length="5480564" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.15/Dim.dmg" sparkle:edSignature="q4nzR95E2hdD9WqbXzRImkNtr71/0rf9+nIbkAhTTfXtyJC391BTABfLoYda43Rfzx8+Aa7LZrnwHE0UASpxAA==" length="5534074" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

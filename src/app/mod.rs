@@ -46,6 +46,7 @@ mod session;
 mod site_data;
 mod space_panel;
 mod spaces;
+mod split;
 mod tabs;
 mod testing;
 mod window;
@@ -63,6 +64,8 @@ use palette_ui::*;
 use drawer::{Drawer, Panel};
 use space_panel::SpacePanel;
 use spaces::*;
+use split::{Half, Split};
+use actions::swap_with;
 use folders::*;
 pub use downloads::download_target;
 pub use naming::NAMING;
@@ -135,6 +138,8 @@ pub enum Event {
     TabDrag { id: u32, x: f64, y: f64, done: bool },
     /// Sidebar resize: pointer x in the window, and whether the drag ended.
     Drag(f64, bool),
+    /// The same for the gap between two pages.
+    SplitDrag(f64, bool),
     Scroll { dx: f64, began: bool, gesture: bool, momentum: bool },
     /// An item of the Spaces menu or a right-click menu: what it does, and
     /// what it is about (see `pick`).
@@ -199,8 +204,7 @@ pub enum Event {
     Click(Role, u32),
     Middle(Role, u32),
     Hover(Role, u32, bool),
-    /// The mouse went down in the window with this number, at this point,
-    /// while a drawer was open somewhere.
+    /// The mouse went down in the window with this number, at this point.
     Pressed(isize, NSPoint),
     CloseDrawer,
     /// The slider in a space's panel is here; whether it was let go.
@@ -253,6 +257,9 @@ struct TabView {
     hint: Retained<NSTextField>,
     close: Retained<DimView>,
     close_icon: Retained<NSImageView>,
+    /// The speaker, while its page makes sound or is muted.
+    sound: Retained<DimView>,
+    sound_icon: Retained<NSImageView>,
     /// What it was last painted as.
     look: RefCell<Option<TabLook>>,
 }
@@ -265,9 +272,19 @@ struct TabLook {
     hover: bool,
     /// Too narrow for more than its icon.
     compact: bool,
+    half: Option<Half>,
+    sound: Sound,
     icon: usize,
     tone: Option<bool>,
     hue: [f64; 2],
+}
+
+/// What is heard of a tab.
+#[derive(Clone, Copy, PartialEq)]
+enum Sound {
+    None,
+    On,
+    Muted,
 }
 
 struct Tab {
@@ -293,6 +310,10 @@ struct Tab {
     /// Its page is see-through.
     clear: bool,
     zoom: f64,
+    /// Its page is making sound; and it was told to keep quiet, which lasts as
+    /// long as the tab.
+    playing: bool,
+    muted: bool,
     /// Requests the blocker stopped on the current page.
     blocked: u32,
     /// Index of the space this tab belongs to.
@@ -388,6 +409,23 @@ pub struct Win {
     /// Holds the active web view. Not flipped: WebKit docks its inspector
     /// at this view's bottom edge.
     content: Retained<NSView>,
+    /// The same for the right one of two pages side by side, and the gap
+    /// between them, which can be dragged.
+    aside: Retained<NSView>,
+    split_resize: Retained<DimView>,
+    splits: Vec<Split>,
+    /// The two tabs the cards were last laid out for.
+    paired: Option<(u32, u32)>,
+    /// The half of the page a dragged tab is held over (right?), lit up.
+    drop_side: Option<bool>,
+    /// The tab that was active before the one that is now.
+    before: Option<u32>,
+    /// The tab that was active when one was last pressed. (A press goes to
+    /// that tab at once, also when it turns out to be the start of a drag.)
+    pressed_from: Option<u32>,
+    /// A dragged tab whose own page made way for the one it may join.
+    lifted: Option<u32>,
+    drop_hint: Retained<DimView>,
     progress: Retained<NSView>,
     status: Retained<DimView>,
     back: (Retained<DimView>, Retained<NSImageView>),
@@ -602,6 +640,7 @@ impl App {
             }
             Event::Click(role, arg) => self.click(role, arg),
             Event::Drag(x, done) => self.drag_sidebar(x, done),
+            Event::SplitDrag(x, done) => self.drag_split(x, done),
             Event::Context(Role::Space, i) => self.toggle_space_panel(i as usize),
             Event::Context(role, id) => self.item_context_menu(role, id),
             Event::TabDrag { id, x, y, done } => self.tab_drag(id, x, y, done),
@@ -724,7 +763,12 @@ impl App {
             // (A dialog or another app's panel is not one of `each_win`.)
             Event::Pressed(id, at) => {
                 if std::iter::once(&self.w).chain(&self.others).any(|w| w.id == id) {
-                    self.each_win(|a| a.press_past_drawer((a.w.id == id).then_some(at)));
+                    self.each_win(|a| {
+                        a.press_past_drawer((a.w.id == id).then_some(at));
+                        if a.w.id == id {
+                            a.press_page(at);
+                        }
+                    });
                 }
             }
             Event::CloseDrawer => self.close_drawer(),

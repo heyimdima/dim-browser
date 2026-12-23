@@ -68,7 +68,8 @@ impl App {
     /// missing or old.
     pub(super) fn load_full_rules(&mut self) {
         if let Some(store) = rule_store(self.mtm).filter(|_| self.may_fetch()) {
-            let ids = blocker::active_ids(&self.data_dir);
+            // (Those an older Dim made are left, and made again below.)
+            let ids = Some(blocker::active_ids(&self.data_dir)).filter(|ids| blocker::current(ids)).unwrap_or_default();
             self.full_expected = ids.len();
             for id in ids {
                 let key = id.clone();

@@ -453,6 +453,94 @@ q unhover 0
 q cmd duplicate-tab; loaded
 check "duplicate tab" 4 "$(j "len(T)")"
 q cmd close-tab
+# a tab that makes sound
+N=$(j "len(T)"); q open "$W/sound.html"; loaded
+check "a quiet tab has no speaker" None "$(j "a['sound']")"
+press play; until_is "a['sound']" on 5
+check "a tab that makes sound shows a speaker" on "$(j "a['sound']")"
+q cmd select-tab-1; q click sound $N; until_is "T[$N]['sound']" muted 3
+check "a click on it mutes the tab, and stays where you are" "muted 0" "$(j "str(T[$N]['sound'])+' '+str([t['active'] for t in T].index(True))")"
+q cmd last-tab; q cmd reload; loaded; press play; sleep 0.5
+check "it stays muted on the next page" muted "$(j "a['sound']")"
+q cmd toggle-mute; until_is "a['sound']" on 5
+check "and can be heard again" on "$(j "a['sound']")"
+press play; until_is "a['sound']" None 5
+check "the speaker goes with the sound" None "$(j "a['sound']")"
+q cmd close-tab
+# two tabs side by side
+while [ "$(j "len(T)")" -gt 1 ]; do q cmd last-tab; q cmd close-tab; done
+q open "$W/links.html"; loaded; q cmd select-tab-1; q cmd close-tab; q open-bg "$W/two"; q open-bg "$W/"; sleep 0.6
+L="s['layout']['split']"; ORDER="' '.join(t['title']+('*' if t['active'] else '') for t in T)"
+q cmd split-view
+check "split view asks what goes beside the page" "Split two home" "$(j "s['palette']['mode']+' '+' '.join(i['title'] for i in s['palette']['items'][:2])")"
+q key down; q key enter; until_is "$L is not None" True 3
+check "the chosen tab is beside it, and the active one" "links home* two" "$(j "$ORDER")"
+check "both pages have the same width" "0 1 True" "$(j "'%d %d %s'%($L[0],$L[1],abs($L[2]-$L[3])<=1)")"
+check "each is laid out for its own" True "$([ "$(ev innerWidth)" = "$(j "int($L[3])")" ] && echo True)"
+q drag-split 400
+check "the gap between them can be dragged" True "$(j "abs($L[2]-388)<=8")"
+q drag-split 5
+check "but neither gets too narrow" 240 "$(j "int($L[2])")"
+q mouse left 100 300; until_is "a['title']" links 3
+check "a click on the other page makes it the active one" links "$(j "a['title']")"
+check "and both stay" "[0, 1]" "$(j "$L[:2]")"
+q cmd move-tab-right
+check "moving a tab first changes sides" "home links* two" "$(j "$ORDER")"
+q cmd move-tab-right
+check "and then moves both" "two home links*" "$(j "$ORDER")"
+q cmd select-tab-1
+check "another tab has the window to itself" None "$(j "$L")"
+q cmd sleep-other-tabs; q cmd select-tab-3; loaded
+check "going back to one of the two brings both, awake" "[1, 2] False" "$(j "str($L[:2])+' '+str(any(t['sleeping'] for t in T[1:]))")"
+q context tab 0; check "a tab can be put beside the page from its menu" True "$("$CTL" context tab 0 | grep -q 'Open in Split View' && echo True)"
+q pick "Open in Split View"
+check "it takes the other's place" "home links two*" "$(j "$ORDER")"
+q cmd split-view
+check "the same command ends it, and closes nothing" "None 3" "$(j "str($L)+' '+str(len(T))")"
+q drag-hold 0 900 300
+check "a tab held over the page is offered that half" right "$(j "s['layout']['drop_side']")"
+q drag-tab 0 900 300
+check "and dropped there, is beside it" "links two home*" "$(j "$ORDER")"
+q cmd close-tab
+check "closing one leaves the other" "links two*" "$(j "$ORDER")"
+check "alone" None "$(j "$L")"
+q cmd select-tab-1; q context tab 1; q pick "Open in Split View"
+q space new Else; q space switch 0
+check "a split waits in its space" "[0, 1]" "$(j "$L[:2]")"
+q tab move-space 0 1; q space switch 1
+check "and moves to another as one" "True 1" "$(j "str($L is not None)+' '+str(s['spaces']['active'])")"
+q cmd toggle-sidebar; sleep 0.3; q cmd toggle-vertical-tabs; sleep 0.3; q ink open; sleep 0.3; q ink close; sleep 0.8
+check "nothing is out of place" "[]" "$("$CTL" check | python3 -c 'import json,sys; print(json.load(sys.stdin)["faults"])')"
+q drag-split 500; sleep 1.5; cp "$DIM_DATA_DIR/spaces.json" "$TMP/split.json"
+check "it is saved" True "$(python3 -c "import json; b=json.load(open('$TMP/split.json'))['tab_beside']; print(any(b) and 0<max(filter(None,b))<1)")"
+q space delete 1
+# the same with the mouse: a press goes to the tab before the drag starts
+while [ "$(j "len(T)")" -gt 1 ]; do q cmd last-tab; q cmd close-tab; done
+q open "$W/two"; loaded; q cmd select-tab-1; q cmd close-tab; q open "$W/"; loaded; q open "$W/links.html"; loaded
+q cmd select-tab-1; sleep 0.4
+TAB1="$(j "T[1]['at']")"
+q mouse hold $TAB1 900 300; until_is "s['layout']['drop_side']" right 3
+check "a tab dragged over the page is offered a half of the page that was there" "right two* home links" "$(j "s['layout']['drop_side']+' '+$ORDER")"
+q mouse move $TAB1; until_is "a['title']" home 3
+check "taken back, it is the one on show again" "None home" "$(j "str(s['layout']['drop_side'])+' '+a['title']")"
+q mouse move 900 300; until_is "s['layout']['drop_side']" right 3; q mouse drop 900 300; until_is "$L is not None" True 3
+check "let go there, it is beside that page" "two home* links" "$(j "$ORDER")"
+GAP="$(j "int(s['layout']['content_x']+$L[2]+4)")"
+q mouse drag $GAP 300 $((GAP-120)) 300; sleep 0.5
+check "the mouse drags the gap" True "$(j "abs($L[3]-$L[2]-240)<=4")"
+q cmd split-view; sleep 0.4
+q mouse drag $(j "T[1]['at']") $(j "int(s['layout']['content_x']+80)") 300; until_is "$L is not None" True 3
+check "the tab on show can be dragged there too, beside the last one" "home* two links" "$(j "$ORDER")"
+q cmd split-view; q cmd toggle-vertical-tabs; sleep 0.6; q cmd select-tab-3
+q mouse drag $(j "T[0]['at']") 900 400; until_is "$L is not None" True 3
+check "and from tabs at the side" "two links home*" "$(j "$ORDER")"
+q cmd split-view; q cmd toggle-vertical-tabs; sleep 0.6
+check "nothing is out of place after that" "[]" "$("$CTL" check | python3 -c 'import json,sys; print(json.load(sys.stdin)["faults"])')"
+# (the sections after this one build on these tabs)
+while [ "$(j "len(T)")" -gt 1 ]; do q cmd last-tab; q cmd close-tab; done
+q open "$W/two"; loaded; q cmd select-tab-1; q cmd close-tab
+q open "$W/"; loaded; q open "$W/links.html"; loaded
+check "with one page again, as before" "two home links* None" "$(j "$ORDER+' '+str($L)")"
 fi
 
 if section extras; then
@@ -1094,13 +1182,14 @@ in_force() { until_is "str(s['blocker']['full_lists'])+' '+str(s['blocker']['bui
 # Lists on disk that are newer than the compiled ones, so the old go.
 fresh lists
 for f in easylist easyprivacy; do printf '[Adblock Plus 2.0]\n/old-%s^\n' $f > "$DIM_DATA_DIR/filters/$f.txt"; done
-echo "dim-full-old-0" > "$DIM_DATA_DIR/filters/active.txt"
+echo "dim-full2-old-0" > "$DIM_DATA_DIR/filters/active.txt"
 echo "127.0.0.1/mine # my own" > "$DIM_DATA_DIR/blocklist.txt"
 relaunch; in_force; loaded
 check "updated lists replace the old ones" "1 False" "$(j "str(s['blocker']['full_lists'])+' '+str(s['blocker']['building'])")"
 check "and Dim is still running" yes "$(kill -0 "$APP_PID" 2>/dev/null && echo yes || echo no)"
 q cmd reload; loaded
 check "what is on a list is blocked" "blocked blocked reached" "$(reach "$W/old-easylist") $(reach "$W/old-easyprivacy") $(reach "$W/two")"
+check "but not what only starts the same" reached "$(reach "$W/old-easylists")"
 check "and so are the hosts in blocklist.txt" blocked "$(reach "$W/mine")"
 ev "window.ws={},['mine','other'].forEach(n=>{const s=new WebSocket('ws://127.0.0.1:$PORT/'+n);s.onopen=()=>ws[n]='open';s.onerror=()=>ws[n]=ws[n]||'blocked'}),1" >/dev/null; until_ev "Object.keys(ws).length" 2 5
 check "web sockets too" '"blocked open"' "$(ev "ws.mine+' '+ws.other")"

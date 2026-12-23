@@ -16,6 +16,8 @@ pub enum Role {
     None,
     Tab,
     TabClose,
+    /// The speaker on a tab that makes sound: mutes it, or lets it sound.
+    TabSound,
     NewTab,
     Back,
     Forward,
@@ -37,6 +39,8 @@ pub enum Role {
     SpaceAdd,
     /// Drag handle on the sidebar's right edge.
     SideResize,
+    /// The gap between two pages side by side.
+    SplitResize,
     /// A folder row in the sidebar (folder id).
     Folder,
     FolderAdd,
@@ -142,6 +146,8 @@ define_class!(
         fn mouse_dragged(&self, event: &NSEvent) {
             if self.role() == Role::SideResize {
                 self.send(Event::Drag(event.locationInWindow().x, false));
+            } else if self.role() == Role::SplitResize {
+                self.send(Event::SplitDrag(event.locationInWindow().x, false));
             } else if self.role() == Role::Tab {
                 // Followed by the app-wide monitor.
             } else {
@@ -153,6 +159,8 @@ define_class!(
         fn mouse_up(&self, event: &NSEvent) {
             if self.role() == Role::SideResize {
                 self.send(Event::Drag(event.locationInWindow().x, true));
+            } else if self.role() == Role::SplitResize {
+                self.send(Event::SplitDrag(event.locationInWindow().x, true));
             } else if self.role() == Role::Tab {
                 // Ended by the app-wide monitor.
             } else {
@@ -160,10 +168,10 @@ define_class!(
             }
         }
 
-        // The resize handle shows the left-right resize cursor.
+        // The resize handles show the left-right resize cursor.
         #[unsafe(method(resetCursorRects))]
         fn reset_cursor_rects(&self) {
-            if self.role() == Role::SideResize {
+            if matches!(self.role(), Role::SideResize | Role::SplitResize) {
                 self.addCursorRect_cursor(self.bounds(), &resize_cursor());
             }
         }
@@ -375,7 +383,7 @@ impl DimView {
     fn ax_role(&self) -> Option<&'static NSString> {
         Some(unsafe {
             match self.role() {
-                Role::None | Role::Scrim | Role::SideEdge | Role::SidePeek | Role::SpaceBar | Role::SideResize => return None,
+                Role::None | Role::Scrim | Role::SideEdge | Role::SidePeek | Role::SpaceBar | Role::SideResize | Role::SplitResize => return None,
                 // As in Safari and Finder: one of a group, of which one is on.
                 Role::Tab | Role::Space | Role::SpaceColor | Role::SpaceInk => NSAccessibilityRadioButtonRole,
                 Role::Folder => NSAccessibilityDisclosureTriangleRole,
@@ -391,6 +399,7 @@ impl DimView {
         let mut texts = self.subviews().iter().filter_map(|v| v.downcast_ref::<NSTextField>().map(|t| t.stringValue().to_string())).filter(|t| !t.is_empty()).collect::<Vec<_>>();
         Some(match self.role() {
             Role::TabClose => "Close tab".into(),
+            Role::TabSound => if self.ivars().on.get() { "Unmute tab" } else { "Mute tab" }.into(),
             Role::NewTab => "New tab".into(),
             Role::Back => "Back".into(),
             Role::Forward => "Forward".into(),
@@ -447,6 +456,21 @@ pub fn set_border(view: &NSView, color: &NSColor, width: f64) {
     if let Some(layer) = view.layer() {
         layer.setBorderColor(Some(&color.CGColor()));
         layer.setBorderWidth(width);
+    }
+}
+
+/// Round only one end of a view, where another one continues it.
+pub fn set_ends(view: &NSView, left: bool, right: bool) {
+    use objc2_quartz_core::CACornerMask as C;
+    let mut ends = C::empty();
+    if left {
+        ends |= C::LayerMinXMinYCorner | C::LayerMinXMaxYCorner;
+    }
+    if right {
+        ends |= C::LayerMaxXMinYCorner | C::LayerMaxXMaxYCorner;
+    }
+    if let Some(layer) = view.layer() {
+        layer.setMaskedCorners(ends);
     }
 }
 

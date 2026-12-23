@@ -169,8 +169,8 @@ impl App {
     /// `from`. It is laid out once, not at every step, and stands still on
     /// screen: a page that takes its time would otherwise be carried along by
     /// the card's edge and catch up later.
-    pub(super) fn settle_page(&self, web: &WKWebView, from: NSRect) {
-        let (to, size) = (self.w.content.frame(), self.w.content.bounds());
+    pub(super) fn settle_page(&self, web: &WKWebView, card: &NSView, from: NSRect) {
+        let (to, size) = (card.frame(), card.bounds());
         if !self.in_motion || from.size.width == to.size.width {
             return web.setFrame(size);
         }
@@ -181,7 +181,7 @@ impl App {
         along.setAdditive(true);
         layer.addAnimation_forKey(&along, Some(ns_string!("dim-still")));
         // Where the page does not reach yet, the card has the page's color.
-        if let Some(card) = self.w.content.layer().filter(|_| !self.w.clear) {
+        if let Some(card) = card.layer().filter(|_| !self.w.clear) {
             let color = unsafe { web.underPageBackgroundColor() }.CGColor();
             let color: &AnyObject = (*color).as_ref();
             let fill = objc2_quartz_core::CABasicAnimation::animationWithKeyPath(Some(ns_string!("backgroundColor")));

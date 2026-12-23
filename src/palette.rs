@@ -118,14 +118,18 @@ pub fn build(mode: PaletteMode, text: &str, src: &Sources, limit: usize, now: u6
     });
     let direct_first = matches!(mode, PaletteMode::Navigate | PaletteMode::NewTab) || direct.as_ref().is_some_and(|d| d.title.starts_with("Go to"));
 
+    // (To put beside the page: open tabs, then pages known from before.)
+    if matches!(mode, PaletteMode::All | PaletteMode::Split) {
+        let first = if mode == PaletteMode::Split && query.is_empty() { 1000.0 } else { 40.0 };
+        scored.extend(tabs.iter().filter_map(|t| Some((query.score_two(t.title, t.url)? as f64 + first, Found::Tab(t)))));
+    }
     if mode == PaletteMode::All {
-        scored.extend(tabs.iter().filter_map(|t| Some((query.score_two(t.title, t.url)? as f64 + 40.0, Found::Tab(t)))));
         let bonus = if query.is_empty() { 0.0 } else { 30.0 };
         scored.extend(Command::LISTED.iter().filter_map(|c| Some((query.score(c.1)? as f64 + bonus, Found::Command(c)))));
     }
     if !query.is_empty() || mode != PaletteMode::All {
         // An open tab beats a history entry for the same page.
-        let open: std::collections::HashSet<&str> = if mode == PaletteMode::All { tabs.iter().map(|t| t.url).collect() } else { Default::default() };
+        let open: std::collections::HashSet<&str> = if matches!(mode, PaletteMode::All | PaletteMode::Split) { tabs.iter().map(|t| t.url).collect() } else { Default::default() };
         scored.extend(history.iter().filter_map(|v| {
             let s = query.score_two(&v.title, omnibox::short_url(&v.url))?;
             (!open.contains(v.url.as_str())).then(|| (s as f64 + v.rank(now).ln() * 6.0, Found::Visit(v)))
@@ -198,6 +202,19 @@ mod tests {
         let items = build(PaletteMode::All, "github", &src(&tabs, &h), 9, 0);
         assert_eq!(items.iter().filter(|i| i.title == "GitHub").count(), 1);
         assert_eq!(items[0].action, Action::SwitchTab(1));
+    }
+
+    #[test]
+    fn beside_the_page_go_tabs_and_pages_but_no_commands() {
+        let tabs = [TabInfo { id: 7, title: "Reload notes", url: "https://a.com/" }];
+        let h = vec![Visit { url: "https://b.com/".into(), title: "B".into(), visits: 900, last: 0 }];
+        let items = build(PaletteMode::Split, "", &src(&tabs, &h), 9, 0);
+        assert_eq!(items.iter().map(|i| i.action.clone()).collect::<Vec<_>>(), [Action::SwitchTab(7), Action::Open("https://b.com/".into())]);
+        let items = build(PaletteMode::Split, "reload", &src(&tabs, &h), 9, 0);
+        assert_eq!(items[0].action, Action::SwitchTab(7));
+        assert!(!items.iter().any(|i| matches!(i.action, Action::Command(_))));
+        let items = build(PaletteMode::Split, "news.ycombinator.com", &src(&tabs, &h), 9, 0);
+        assert_eq!(items[0].action, Action::Open("https://news.ycombinator.com".into()));
     }
 
     #[test]

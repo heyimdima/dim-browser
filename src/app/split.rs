@@ -1,0 +1,437 @@
+//! Split view: two tabs side by side. One of them is the active tab, as ever;
+//! the other is on screen too, and a click on its page makes it the active one.
+
+use super::*;
+
+/// Neither page gets narrower than this while the window has room for both.
+const LEAST_W: f64 = 240.0;
+
+/// Two tabs shown side by side. In the list of tabs the right one always
+/// comes straight after the left one (`tidy_splits`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Split {
+    pub(super) left: u32,
+    pub(super) right: u32,
+    /// How much of the width the left one has.
+    pub(super) share: f64,
+}
+
+impl Split {
+    fn has(&self, id: u32) -> bool {
+        self.left == id || self.right == id
+    }
+}
+
+/// Which side of a split a tab is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Half {
+    Left,
+    Right,
+}
+
+/// The two cards of a split in the room for one, with the margin between them.
+fn halves(area: NSRect, share: f64) -> (NSRect, NSRect) {
+    let room = (area.size.width - PAGE_GAP).max(0.0);
+    let left = (room * fit(share, room)).round();
+    let NSPoint { x, y } = area.origin;
+    (rect(x, y, left, area.size.height), rect(x + left + PAGE_GAP, y, room - left, area.size.height))
+}
+
+/// The nearest share that leaves both sides wide enough.
+fn fit(share: f64, room: f64) -> f64 {
+    let least = (LEAST_W / room.max(1.0)).min(0.5);
+    share.clamp(least, 1.0 - least)
+}
+
+impl App {
+    /// The other tab of the split that tab `i` is in.
+    pub(super) fn mate(&self, i: usize) -> Option<usize> {
+        let id = self.w.tabs.get(i)?.id;
+        let s = self.w.splits.iter().find(|s| s.has(id))?;
+        self.index_of(if s.left == id { s.right } else { s.left })
+    }
+
+    pub(super) fn half(&self, i: usize) -> Option<Half> {
+        let id = self.w.tabs.get(i)?.id;
+        self.w.splits.iter().find(|s| s.has(id)).map(|s| if s.left == id { Half::Left } else { Half::Right })
+    }
+
+    /// The tab that stands for `i` when it is moved: of a split, the left one.
+    pub(super) fn head(&self, i: usize) -> usize {
+        self.mate(i).filter(|_| self.half(i) == Some(Half::Right)).unwrap_or(i)
+    }
+
+    /// The tabs on screen, from left to right: one, or the two of a split.
+    pub(super) fn on_screen(&self) -> Vec<usize> {
+        let i = self.w.active;
+        if i >= self.w.tabs.len() {
+            return Vec::new();
+        }
+        match (self.mate(i), self.half(i)) {
+            (Some(mate), Some(Half::Left)) => vec![i, mate],
+            (Some(mate), _) => vec![mate, i],
+            _ => vec![i],
+        }
+    }
+
+    /// The split on screen, if there is one.
+    fn shown_split(&self) -> Option<Split> {
+        let id = self.w.tabs.get(self.w.active)?.id;
+        self.w.splits.iter().find(|s| s.has(id)).copied()
+    }
+
+    /// The cards the pages are in: a page alone and the left one of two are in
+    /// the first.
+    pub(super) fn cards(&self) -> [&NSView; 2] {
+        [&self.w.content, &self.w.aside]
+    }
+
+    /// The card with the active tab's page.
+    pub(super) fn active_card(&self) -> &NSView {
+        self.cards()[usize::from(self.half(self.w.active) == Some(Half::Right))]
+    }
+
+    /// Splits hold together only what is in one place: a tab that went to
+    /// another space, folder or window has left its split. What remains is put
+    /// side by side in the list too.
+    fn tidy_splits(&mut self) {
+        if self.w.splits.is_empty() {
+            return;
+        }
+        let mut splits = std::mem::take(&mut self.w.splits);
+        splits.retain(|s| {
+            let tab = |id| self.w.tabs.iter().find(|t| t.id == id);
+            let (Some(a), Some(b)) = (tab(s.left), tab(s.right)) else { return false };
+            // (The tour has the window to itself.)
+            a.space == b.space && a.folder == b.folder && [a, b].iter().all(|t| t.internal != Some("welcome"))
+        });
+        for s in &splits {
+            if let (Some(l), Some(r)) = (self.index_of(s.left), self.index_of(s.right))
+                && r != l + 1 {
+                    self.move_tab(r, if r < l { l } else { l + 1 });
+                }
+        }
+        self.w.splits = splits;
+    }
+
+    /// Put the pages of the tabs on screen into their cards, and take all
+    /// others out. True if there now are other cards than before, which then
+    /// have to be laid out.
+    pub(super) fn show_pages(&mut self) -> bool {
+        self.tidy_splits();
+        let shown = self.on_screen();
+        if shown.is_empty() {
+            return false;
+        }
+        for (i, tab) in self.w.tabs.iter().enumerate() {
+            if let Some(web) = tab.web.as_ref().filter(|_| !shown.contains(&i)) {
+                web.removeFromSuperview();
+            }
+        }
+        for (k, &i) in shown.iter().enumerate() {
+            if let Some(url) = self.w.tabs[i].pending.take() {
+                self.load(i, &url);
+            }
+            let web = self.wake(i);
+            let [card, other] = if k == 0 { self.cards() } else { [self.cards()[1], self.cards()[0]] };
+            // (A page showing a video full screen is elsewhere, and stays.)
+            let at = unsafe { web.superview() };
+            if at.is_none_or(|v| std::ptr::eq(&*v, other)) {
+                web.setFrame(card.bounds());
+                card.addSubview(&web);
+            }
+        }
+        let now = self.shown_split().map(|s| (s.left, s.right));
+        std::mem::replace(&mut self.w.paired, now) != now
+    }
+
+    /// Part of every layout: the pages in their cards, which share `area`.
+    pub(super) fn layout_pages(&mut self, area: NSRect) {
+        self.show_pages();
+        let (first, second) = match self.shown_split() {
+            Some(s) => {
+                let (a, b) = halves(area, s.share);
+                (a, Some(b))
+            }
+            None => (area, None),
+        };
+        // (Each page is placed by itself, below.)
+        let [content, aside] = self.cards();
+        let place = |card: &NSView, frame: NSRect| {
+            card.setAutoresizesSubviews(false);
+            let from = self.slide(card, frame);
+            card.setAutoresizesSubviews(true);
+            from
+        };
+        let mut from = vec![place(content, first)];
+        if let Some(frame) = second {
+            if aside.isHidden() {
+                // It appears where it stays, while the first makes room.
+                still(|| {
+                    place(aside, frame);
+                    aside.setHidden(false);
+                });
+                if self.in_motion {
+                    Self::glide(aside, 0.0, true);
+                }
+                from.push(frame);
+            } else {
+                from.push(place(aside, frame));
+            }
+        }
+        aside.setHidden(second.is_none());
+        self.w.split_resize.setHidden(second.is_none());
+        if let Some(f) = second {
+            self.w.split_resize.setFrame(rect(f.origin.x - PAGE_GAP - 1.0, f.origin.y, PAGE_GAP + 2.0, f.size.height));
+        }
+        for ((&i, card), from) in self.on_screen().iter().zip(self.cards()).zip(from) {
+            if let Some(web) = &self.w.tabs[i].web {
+                self.settle_page(web, card, from);
+            }
+        }
+    }
+
+    /// Of two pages, the one that is active has a line around it in its
+    /// space's color.
+    pub(super) fn mark_page(&self) {
+        let split = self.shown_split().is_some();
+        let active = self.active_card();
+        for card in self.cards() {
+            if split && std::ptr::eq(card, active) {
+                let color = self.w.spaces.get(self.w.space).map_or(ACCENT, |s| s.color);
+                set_border(card, &rgb(color, 1.0), 2.0);
+            } else {
+                set_border(card, &white(if self.w.clear { 0.0 } else { 0.08 }), 1.0);
+            }
+        }
+    }
+
+    /// Whether another tab can be shown beside the active one.
+    pub(super) fn can_split(&self) -> bool {
+        self.w.tabs.get(self.w.active).is_some_and(|t| t.internal != Some("welcome")) && self.ink.is_none()
+    }
+
+    /// Show the tab `with` beside the tab `keep`, on its right or its left,
+    /// and go there. It joins it in its space and folder.
+    pub(super) fn join(&mut self, keep: u32, with: u32, right: bool) {
+        let (Some(k), Some(w)) = (self.index_of(keep), self.index_of(with)) else { return };
+        if keep == with || !self.can_split() {
+            return;
+        }
+        self.w.splits.retain(|s| !s.has(keep) && !s.has(with));
+        let (space, folder) = (self.w.tabs[k].space, self.w.tabs[k].folder);
+        let tab = &mut self.w.tabs[w];
+        if tab.space != space {
+            (tab.space, tab.folder, tab.home, tab.home_title) = (space, None, None, None);
+        }
+        self.set_folder(w, folder);
+        let (left, right) = if right { (keep, with) } else { (with, keep) };
+        self.w.splits.push(Split { left, right, share: 0.5 });
+        self.animated(|a| a.activate(w));
+        self.save_session();
+    }
+
+    /// Go back to one page. Both tabs stay.
+    pub(super) fn unsplit(&mut self, i: usize) {
+        let Some(id) = self.w.tabs.get(i).map(|t| t.id) else { return };
+        self.w.splits.retain(|s| !s.has(id));
+        self.animated(|a| a.layout());
+        self.save_session();
+    }
+
+    /// Open a page beside the active one.
+    pub(super) fn open_beside(&mut self, url: &str) {
+        let Some(keep) = self.w.tabs.get(self.w.active).map(|t| t.id) else { return };
+        let i = self.add_tab(Some(url), None, true);
+        let id = self.w.tabs[i].id;
+        self.join(keep, id, true);
+        self.layout();
+    }
+
+    /// The gap between the two is dragged to `x`, or was (`done`).
+    pub(super) fn drag_split(&mut self, x: f64, done: bool) {
+        let Some(shown) = self.shown_split() else { return };
+        let room = self.w.content.frame().size.width + self.w.aside.frame().size.width;
+        let share = fit((x - PAGE_GAP / 2.0 - self.w.content.frame().origin.x) / room.max(1.0), room);
+        for s in self.w.splits.iter_mut().filter(|s| **s == shown) {
+            s.share = share;
+        }
+        self.layout();
+        if done {
+            self.save_session();
+        }
+    }
+
+    /// The mouse went down at a point of this window: if that was on the other
+    /// page of a split, that is the active one now, before it hears of it.
+    pub(super) fn press_page(&mut self, at: NSPoint) {
+        if self.shown_split().is_none() || self.w.palette.open {
+            return;
+        }
+        let hit = unsafe { self.w.root.superview() }.and_then(|v| v.hitTest(at));
+        let other = self.on_screen().into_iter().zip(self.cards()).find(|(i, card)| *i != self.w.active && hit.as_ref().is_some_and(|h| h.isDescendantOf(card))).map(|(i, _)| i);
+        if let Some(i) = other {
+            self.activate(i);
+        }
+    }
+
+    /// The room of the page, or of both.
+    fn page_area(&self) -> NSRect {
+        let first = self.w.content.frame();
+        let end = if self.shown_split().is_some() { self.w.aside.frame() } else { first };
+        rect(first.origin.x, first.origin.y, end.origin.x + end.size.width - first.origin.x, first.size.height)
+    }
+
+    /// Whether that is over the page, and not over a sidebar that slid out
+    /// over it. (Tabs put in order there may stray a little over the page.)
+    fn over_page(&self, at: NSPoint) -> bool {
+        let area = self.page_area();
+        let side = self.w.sidebar.frame();
+        let from = if self.w.sidebar.isHidden() { 0.0 } else { side.origin.x + side.size.width };
+        at.x > area.origin.x.max(from) + 24.0 && at.x < area.origin.x + area.size.width && at.y > area.origin.y + 12.0 && at.y < area.origin.y + area.size.height
+    }
+
+    /// The tab a dragged one would join when its own page is the one on
+    /// screen, as it is once it was pressed: the one that was there before.
+    fn beneath(&self, id: u32) -> Option<usize> {
+        let held = self.index_of(id)?;
+        let mate = self.mate(held).map(|m| self.w.tabs[m].id);
+        let from = self.w.pressed_from;
+        if mate.is_some() && (from == mate || from == Some(id)) {
+            return None; // Half of the split that was there already.
+        }
+        let fits = |i: &usize| *i != held && Some(self.w.tabs[*i].id) != mate && self.w.tabs[*i].space == self.w.space && !self.w.tabs[*i].url.is_empty();
+        let known = [from, self.w.before].into_iter().flatten().filter_map(|id| self.index_of(id)).find(fits);
+        // (Or else the nearest one in the list.)
+        known.or_else(|| self.visible().into_iter().filter(fits).min_by_key(|i| i.abs_diff(held)))
+    }
+
+    /// Where a tab dragged to `at` would go on the page: to its right or its
+    /// left, and which part of the window that is.
+    fn split_target(&self, id: u32, at: NSPoint) -> Option<(bool, NSRect)> {
+        if !self.can_split() || self.on_screen().iter().any(|&i| self.w.tabs[i].id == id) {
+            return None;
+        }
+        let (left, right) = if self.shown_split().is_some() { (self.w.content.frame(), self.w.aside.frame()) } else { halves(self.page_area(), 0.5) };
+        let on_right = at.x > right.origin.x - PAGE_GAP / 2.0;
+        Some((on_right, if on_right { right } else { left }))
+    }
+
+    /// A tab is held over the window at `at` (none: not over the page). Shows
+    /// the half of the page it would take. True if there is one.
+    pub(super) fn offer_split(&mut self, id: u32, at: Option<NSPoint>) -> bool {
+        let at = at.filter(|at| self.over_page(*at));
+        if at.is_none() {
+            self.put_back();
+        } else if self.can_split() && self.on_screen().iter().any(|&i| self.w.tabs[i].id == id)
+            && let Some(under) = self.beneath(id) {
+                self.w.lifted = Some(id);
+                self.activate(under);
+            }
+        let target = at.and_then(|at| self.split_target(id, at));
+        let side = target.map(|t| t.0);
+        if side != self.w.drop_side {
+            self.w.drop_side = side;
+            self.w.drop_hint.setHidden(side.is_none());
+            if side.is_some() {
+                self.tap(NSHapticFeedbackPattern::Alignment);
+            }
+        }
+        if let Some((_, frame)) = target {
+            let color = self.w.spaces.get(self.w.space).map_or(ACCENT, |s| s.color);
+            self.w.drop_hint.setFrame(frame);
+            set_bg(&self.w.drop_hint, &rgb(color, 0.28));
+            set_border(&self.w.drop_hint, &rgb(color, 1.0), 2.0);
+        }
+        side.is_some()
+    }
+
+    /// A tab whose page made way while it was dragged is the active one again.
+    fn put_back(&mut self) {
+        if let Some(i) = self.w.lifted.take().and_then(|id| self.index_of(id)).filter(|&i| self.w.tabs[i].space == self.w.space) {
+            self.activate(i);
+        }
+    }
+
+    /// It was let go. True if it was over the page, and is beside it now.
+    pub(super) fn drop_split(&mut self, id: u32) -> bool {
+        self.w.drop_hint.setHidden(true);
+        let Some(right) = self.w.drop_side.take() else {
+            self.put_back();
+            return false;
+        };
+        self.w.lifted = None;
+        // In a split it takes the place of the page it was dropped on.
+        let shown = self.on_screen();
+        let keep = if right { shown.first() } else { shown.last() }.map(|&i| self.w.tabs[i].id);
+        if let Some(keep) = keep {
+            self.join(keep, id, right);
+        }
+        true
+    }
+
+    /// Move the active tab one place to the left or right among its
+    /// neighbours. In a split it first changes sides; then both move.
+    pub(super) fn move_active(&mut self, left: bool) {
+        let i = self.w.active;
+        let toward = if left { Half::Right } else { Half::Left };
+        if self.half(i) == Some(toward) {
+            let id = self.w.tabs[i].id;
+            for s in self.w.splits.iter_mut().filter(|s| s.has(id)) {
+                *s = Split { left: s.right, right: s.left, share: 1.0 - s.share };
+            }
+        } else {
+            let Some(other) = swap_with(&self.visible(), i, left, |t| self.w.tabs[t].folder) else { return };
+            let (mine, other) = (self.head(i), self.head(other));
+            // (Their right halves follow, in `tidy_splits`.)
+            if left { self.move_tab(mine, other) } else { self.move_tab(other, mine) }
+        }
+        self.layout();
+        self.save_session();
+    }
+
+    /// For tests: what is wrong with the splits, if anything.
+    pub(super) fn split_faults(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for s in &self.w.splits {
+            let at = (self.index_of(s.left), self.index_of(s.right));
+            if !matches!(at, (Some(l), Some(r)) if r == l + 1) {
+                out.push(format!("split of tabs {at:?}"));
+            }
+        }
+        let shown = self.shown_split().is_some();
+        if self.w.aside.isHidden() == shown || self.w.split_resize.isHidden() == shown {
+            out.push(format!("second card hidden {}, split {shown}", self.w.aside.isHidden()));
+        }
+        if !self.w.drop_hint.isHidden() || self.w.drop_side.is_some() {
+            out.push("a place offered to a tab that is not dragged".into());
+        }
+        if shown {
+            let (a, b) = (self.w.content.frame(), self.w.aside.frame());
+            if (a.origin.x + a.size.width + PAGE_GAP - b.origin.x).abs() > 1.0 || a.size.height != b.size.height {
+                out.push("the two cards do not line up".into());
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_cards_share_the_room_of_one() {
+        let area = rect(280.0, 32.0, 1000.0, 700.0);
+        let (a, b) = halves(area, 0.5);
+        assert_eq!((a.origin.x, a.size.width, b.size.width), (280.0, 496.0, 496.0));
+        assert_eq!(a.origin.x + a.size.width + PAGE_GAP, b.origin.x);
+        assert_eq!(b.origin.x + b.size.width, 1280.0);
+        // Neither gets too narrow, and in a narrow window both are the same.
+        assert_eq!(halves(area, 0.01).0.size.width, LEAST_W);
+        assert_eq!(halves(area, 0.99).1.size.width, LEAST_W);
+        let (a, b) = halves(rect(0.0, 0.0, 308.0, 100.0), 0.9);
+        assert_eq!((a.size.width, b.size.width), (150.0, 150.0));
+        assert_eq!(halves(rect(0.0, 0.0, 0.0, 0.0), 0.3).0.size.width, 0.0);
+    }
+}

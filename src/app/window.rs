@@ -320,15 +320,27 @@ pub(super) fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, 
     set_bg(&folder_rule, &white(0.07));
     strip.addSubview(&folder_rule);
 
-    let content = NSView::new(mtm);
-    set_bg(&content, &rgb(BG, 1.0));
-    set_radius(&content, PAGE_RADIUS);
-    // Clips the page to the corners; the hairline draws on top of it.
-    if let Some(layer) = content.layer() {
-        layer.setMasksToBounds(true);
-    }
-    set_border(&content, &white(0.08), 1.0);
-    root.addSubview(&content);
+    let card = || {
+        let card = NSView::new(mtm);
+        set_bg(&card, &rgb(BG, 1.0));
+        set_radius(&card, PAGE_RADIUS);
+        // Clips the page to the corners; the hairline draws on top of it.
+        if let Some(layer) = card.layer() {
+            layer.setMasksToBounds(true);
+        }
+        set_border(&card, &white(0.08), 1.0);
+        root.addSubview(&card);
+        card
+    };
+    let (content, aside) = (card(), card());
+    aside.setHidden(true);
+    let split_resize = DimView::new(mtm, Role::SplitResize, 0);
+    split_resize.setHidden(true);
+    root.addSubview(&split_resize);
+    let drop_hint = DimView::new(mtm, Role::None, 0);
+    set_radius(&drop_hint, PAGE_RADIUS);
+    drop_hint.setHidden(true);
+    root.addSubview(&drop_hint);
     let progress = NSView::new(mtm);
     set_bg(&progress, &rgb(ACCENT, 1.0));
     progress.setHidden(true);
@@ -415,6 +427,15 @@ pub(super) fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, 
         drawer,
         dl,
         content,
+        aside,
+        split_resize,
+        splits: Vec::new(),
+        paired: None,
+        drop_side: None,
+        before: None,
+        pressed_from: None,
+        lifted: None,
+        drop_hint,
         progress,
         status,
         back,
@@ -793,6 +814,9 @@ impl App {
             if !saved.icon.is_empty() {
                 self.load_saved_icon(&saved.icon);
                 self.w.tabs[t].icon_url = saved.icon;
+            }
+            if let (Some(share), Some(before)) = (saved.beside, t.checked_sub(1)) {
+                self.w.splits.push(Split { left: self.w.tabs[before].id, right: self.w.tabs[t].id, share });
             }
         }
         self.w.folders = kept.folders;
