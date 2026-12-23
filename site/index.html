@@ -232,7 +232,7 @@
           <p class="lede">Dim is a small, fast browser for the Mac. Drop ink into it, swirl it around, and it dries into the background of your tabs.</p>
           <div class="get">
             <a class="button" href="https://github.com/heyimdima/dim-browser/releases/latest/download/Dim.dmg">Download for Mac</a>
-            <span class="needs">Free and open source. About 4 MB, for macOS 15.4 or later.</span>
+            <span class="needs">Free and open source. About 5 MB, for macOS 15.4 or later.</span>
           </div>
         </div>
         <div class="tray">
@@ -280,14 +280,14 @@
   <div class="wrap">
     <div class="say">
       <h2>Every space gets its own ink</h2>
-      <p class="body">Keep home, work and that one big project apart, each with its own tabs and color. Hold <kbd>⌘</kbd> and swipe, or turn a mouse wheel, to slide between them.</p>
+      <p class="body">Keep home, work and that one big project apart, each with its own tabs. Right-click a space and its panel grows out of the bar: pick a color and an ink, choose how much of it shows, or paint your own. Hold <kbd>⌘</kbd> and swipe, or turn a mouse wheel, to slide between spaces.</p>
     </div>
     <div class="chips" id="chips" role="group" aria-label="Spaces"></div>
     <div class="shots" id="shots">
-      <img src="/img/dim-home.webp" width="2000" height="1250" loading="lazy" alt="Dim with coral, violet and orange ink around an article about the blue hour." aria-hidden="true">
-      <img src="/img/dim-work.webp" width="2000" height="1250" loading="lazy" alt="Dim with dark orange and brown ink around the Rust book." aria-hidden="true">
-      <img src="/img/dim-garden.webp" width="2000" height="1250" loading="lazy" alt="Dim with pale green, aqua and cream ink and dark text, around an article about garlic." aria-hidden="true">
-      <img class="on" src="/img/dim-late.webp" width="2000" height="1250" loading="lazy" alt="Dim with teal, violet and midnight ink around an article about auroras.">
+      <img src="/img/dim-home.webp" width="2000" height="1250" loading="lazy" alt="Dim with coral, violet and orange ink around an article about the blue hour. The panel of the Home space hangs from the top bar, with colors, inks and an opacity slider." aria-hidden="true">
+      <img src="/img/dim-work.webp" width="2000" height="1250" loading="lazy" alt="Dim with dark orange and brown ink around the Rust book, and the panel of the Work space open." aria-hidden="true">
+      <img src="/img/dim-garden.webp" width="2000" height="1250" loading="lazy" alt="Dim with pale green, aqua and cream ink and dark text, around an article about garlic, and the panel of the Garden space open." aria-hidden="true">
+      <img class="on" src="/img/dim-late.webp" width="2000" height="1250" loading="lazy" alt="Dim with teal, violet and midnight ink around an article about the Milky Way, and the panel of the Late space open.">
     </div>
     <p class="note" id="note" aria-live="polite">Runny ink, low light. It curls as it spreads.</p>
   </div>
@@ -343,7 +343,7 @@
       <div><dt>Extensions</dt><dd>Dim runs web extensions, including ones you already have for Safari, and asks before giving them access.</dd></div>
       <div><dt>Your privacy</dt><dd>No telemetry. Dim checks for updates and refreshes its block lists each day, and you can switch both off.</dd></div>
       <div><dt>Private windows</dt><dd><kbd>⇧⌘N</kbd> opens a window that keeps no history and forgets its site data.</dd></div>
-      <div><dt>Downloads</dt><dd>See speed and progress in one small panel. Pause a download and pick it up later.</dd></div>
+      <div><dt>Downloads</dt><dd>A panel grows out of the bottom bar with speed and progress. Pause a download and pick it up later.</dd></div>
       <div><dt>Local work</dt><dd>Type <kbd>:3000</kbd> to open localhost. <kbd>⌥⌘I</kbd> opens the Web Inspector.</dd></div>
     </dl>
     <div id="keys">
@@ -364,7 +364,7 @@
   <div class="wrap">
     <h2>Go on, spill some</h2>
     <div class="steps">
-      <ol><li>Open Dim.dmg and drag Dim into Applications.</li><li>Right-click a space and choose Ink Theme.</li><li>Pour.</li></ol>
+      <ol><li>Open Dim.dmg and drag Dim into Applications.</li><li>Right-click a space and choose Paint Your Own.</li><li>Pour.</li></ol>
       <div><a class="button" href="https://github.com/heyimdima/dim-browser/releases/latest/download/Dim.dmg">Download for Mac</a></div>
     </div>
     <footer>
@@ -491,8 +491,8 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 
 // The palette.
 {
-  const all = [['New Tab', '⌘T'], ['New Window', '⌘N'], ['New Private Window', '⇧⌘N'], ['Reopen Closed Tab', '⇧⌘T'], ['Reload', '⌘R'], ['Find in Page', '⌘F'],
-    ['Next Space', '⌃⌘]'], ['Previous Space', '⌃⌘['], ['Close Tab', '⌘W'], ['Close Other Tabs', ''], ['Sleep Other Tabs (free memory)', ''], ['History', '⌘Y'], ['Web Inspector', '⌥⌘I'], ['Settings', '⌘,'], ['Ink Theme for This Space', ''], ['Welcome Tour', '']];
+  const all = [['New Tab', '⌘T'], ['New Window', '⌘N'], ['New Private Window', '⇧⌘N'], ['Reopen Closed Tab or Window', '⇧⌘T'], ['Reload', '⌘R'], ['Find in Page', '⌘F'],
+    ['Next Space', '⌃⌘]'], ['Previous Space', '⌃⌘['], ['Close Tab', '⌘W'], ['Close Other Tabs', ''], ['Sleep Other Tabs (free memory)', ''], ['Show History', '⌘Y'], ['Toggle Developer Tools', '⌥⌘I'], ['Settings…', '⌘,'], ['Ink Theme for This Space', ''], ['Welcome Tour', '']];
   const ask = $('#ask'), found = $('#found'); let hits = [], at = 0;
   // Letters in order, best when they sit together or start a word.
   const score = (name, q) => {
