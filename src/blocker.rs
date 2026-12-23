@@ -1,9 +1,13 @@
 //! Built-in tracker and ad blocking, compiled into WebKit's native content
 //! rule list: requests are dropped inside the engine before they are made.
 //!
-//! This is a curated list of the most common third-party ad and tracking
-//! hosts, not a full filter list. Add more hosts (one per line) to
-//! `blocklist.txt` in the data folder.
+//! `HOSTS` is a curated list of the most common third-party ad and tracking
+//! hosts. It covers the gap until the full filter lists (below) have been
+//! downloaded and compiled once. Hosts in `blocklist.txt` in the data folder
+//! (one per line) are always blocked as well.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 const HOSTS: &[&str] = &[
     // Google ads and analytics
@@ -36,36 +40,47 @@ const HOSTS: &[&str] = &[
     "statcounter.com", "histats.com", "addthis.com", "sharethis.com", "disqusads.com",
 ];
 
-fn escape(host: &str) -> String {
-    host.replace('.', "\\\\.")
+/// A rule for each host. Third-party only, so visiting one of these sites
+/// directly works.
+fn rules<'a>(hosts: impl Iterator<Item = &'a str>) -> String {
+    let rules: Vec<String> = hosts
+        .map(|host| {
+            // The host ends where it ends: a port or the path follows. The
+            // path of an entry that has one may go on.
+            let (host, path) = host.split_once('/').unwrap_or((host, ""));
+            let [host, path] = [host, path].map(|t| t.replace('.', r"\\."));
+            // Any scheme: web sockets (wss) too.
+            format!(r#"{{"trigger":{{"url-filter":"^[a-z]+://([^/:]+\\.)?{host}(:[0-9]+)?/{path}","load-type":["third-party"]}},"action":{{"type":"block"}}}}"#)
+        })
+        .collect();
+    format!("[{}]", rules.join(","))
 }
 
-/// WebKit content-blocker JSON for the built-in hosts plus `extra`.
-pub fn rules(extra: &[String]) -> String {
-    let mut out = String::from("[");
-    let hosts = HOSTS.iter().map(|h| h.to_string()).chain(extra.iter().cloned());
-    for (i, host) in hosts.enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        // Third-party only, so visiting one of these sites directly works.
-        out.push_str(&format!(
-            r#"{{"trigger":{{"url-filter":"^https?://([^/:]+\\.)?{}","load-type":["third-party"]}},"action":{{"type":"block"}}}}"#,
-            escape(&host)
-        ));
-    }
-    out.push(']');
-    out
+/// WebKit content-blocker JSON for the built-in hosts.
+pub fn built_in() -> String {
+    rules(HOSTS.iter().copied())
 }
 
-/// Hosts from `blocklist.txt`: one per line, `#` starts a comment.
-pub fn extra_hosts(dir: &std::path::Path) -> Vec<String> {
-    std::fs::read_to_string(dir.join("blocklist.txt"))
-        .unwrap_or_default()
+/// The same for the hosts in `blocklist.txt`, if there are any.
+pub fn own(dir: &Path) -> Option<String> {
+    let text = std::fs::read(dir.join("blocklist.txt")).ok()?;
+    let hosts = own_hosts(&String::from_utf8_lossy(&text));
+    (!hosts.is_empty()).then(|| rules(hosts.iter().map(String::as_str)))
+}
+
+/// One host per line, `#` starts a comment. A whole address, `*.host`,
+/// `||host^` and `0.0.0.0 host`, as other blockers write them, work too.
+fn own_hosts(text: &str) -> Vec<String> {
+    let mut hosts: Vec<String> = text
         .lines()
-        .map(|l| l.split('#').next().unwrap_or("").trim().to_ascii_lowercase())
-        .filter(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || ".-/_".contains(c)))
-        .collect()
+        .filter_map(|l| l.split('#').next()?.split_whitespace().last())
+        .map(|l| l.rsplit("://").next().unwrap_or("").trim_start_matches(['|', '*', '.']).trim_end_matches(['^', '/', '.']).to_ascii_lowercase())
+        // One rule WebKit does not understand would lose them all.
+        .filter(|l| l.contains('.') && l.chars().all(|c| c.is_ascii_alphanumeric() || ".-/_".contains(c)))
+        .collect();
+    hosts.sort();
+    hosts.dedup();
+    hosts
 }
 
 /// Changes whenever the rules change, so WebKit recompiles only then.
@@ -77,25 +92,17 @@ pub fn identifier(json: &str) -> String {
     format!("dim-block-{h:016x}")
 }
 
-pub fn host_count(extra: &[String]) -> usize {
-    HOSTS.len() + extra.len()
-}
-
 // ---- full filter lists ---------------------------------------------------
 //
 // EasyList and EasyPrivacy are downloaded into the data folder, converted to
 // WebKit's rule format with Brave's adblock library, and compiled by WebKit.
-// The curated hosts above only cover the gap until that has happened once.
 
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
-
-const LISTS: &[(&str, &str)] = &[
-    ("easylist.txt", "https://easylist.to/easylist/easylist.txt"),
-    ("easyprivacy.txt", "https://easylist.to/easylist/easyprivacy.txt"),
-];
+const LISTS: [&str; 2] = ["easylist.txt", "easyprivacy.txt"];
+const FROM: &str = "https://easylist.to/easylist";
 /// Refresh the lists this often.
 const MAX_AGE: Duration = Duration::from_secs(4 * 24 * 3600);
+/// Look this often whether they are that old.
+pub const LOOK_EVERY: Duration = Duration::from_secs(3600);
 /// WebKit refuses rule lists above 150,000 rules.
 const MAX_RULES: usize = 140_000;
 
@@ -103,6 +110,20 @@ pub struct Chunk {
     pub id: String,
     pub json: String,
     pub rules: usize,
+}
+
+/// What came of refreshing the lists.
+pub struct Built {
+    /// Rules to compile; none if those in force are still right.
+    pub chunks: Vec<Chunk>,
+    /// Every list is there and recent. If not, it is worth trying again.
+    pub complete: bool,
+}
+
+/// How long to wait after this many failures in a row: a minute, then four
+/// times longer each time, up to four hours.
+pub fn retry_after(failures: u32) -> Duration {
+    Duration::from_secs((60 * 4u64.pow(failures.saturating_sub(1).min(4))).min(4 * 3600))
 }
 
 fn filters_dir(dir: &Path) -> PathBuf {
@@ -123,71 +144,167 @@ pub fn set_active_ids(dir: &Path, ids: &[String]) {
     let _ = std::fs::write(filters_dir(dir).join("active.txt"), ids.join("\n"));
 }
 
-/// True when a list is missing or old enough to fetch again.
+/// A real list starts with an "[Adblock Plus ...]" header; an error page, or
+/// the sign-in page of a network, does not.
+fn is_list(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 8];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == *b"[Adblock"
+}
+
+/// A list that is missing, damaged or old enough to fetch again.
+fn old(path: &Path) -> bool {
+    let age = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok());
+    // No age: it is not there, or from the future (the clock was set back).
+    age.is_none_or(|a| a > MAX_AGE) || !is_list(path)
+}
+
 pub fn stale(dir: &Path) -> bool {
-    LISTS.iter().any(|(name, _)| {
-        std::fs::metadata(filters_dir(dir).join(name))
-            .and_then(|m| m.modified())
-            .map(|t| SystemTime::now().duration_since(t).unwrap_or_default() > MAX_AGE)
-            .unwrap_or(true)
-    })
+    LISTS.iter().any(|name| old(&filters_dir(dir).join(name)))
+}
+
+/// Where the lists are fetched from; tests name a place of their own.
+fn source() -> String {
+    std::env::var("DIM_FILTER_LISTS").ok().filter(|v| v.contains("://")).unwrap_or_else(|| FROM.into())
 }
 
 fn download(url: &str, to: &Path) -> bool {
     let tmp = to.with_extension("part");
     let ok = std::process::Command::new("/usr/bin/curl")
-        .args(["-fsSL", "--max-time", "90", "--compressed", "-o"])
+        .args(["-fsSL", "--max-time", "90", "--max-filesize", "50000000", "--proto-redir", "=https", "--compressed", "-o"])
         .arg(&tmp)
         .arg(url)
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    // A real list starts with an "[Adblock Plus ...]" header.
-    let valid = ok && std::fs::read(&tmp).map(|b| b.starts_with(b"[Adblock") && b.len() > 10_000).unwrap_or(false);
-    if valid {
-        std::fs::rename(&tmp, to).is_ok()
-    } else {
-        let _ = std::fs::remove_file(&tmp);
-        false
+        .is_ok_and(|s| s.success());
+    let whole = ok && is_list(&tmp) && std::fs::metadata(&tmp).is_ok_and(|m| m.len() > 10_000);
+    if whole && std::fs::rename(&tmp, to).is_ok() {
+        return true;
     }
+    let _ = std::fs::remove_file(&tmp);
+    false
 }
 
-/// Download what is stale, then convert. Runs on a background thread.
-/// `None` when no list is available (offline on first run).
-pub fn build_full(dir: &Path) -> Option<Vec<Chunk>> {
+/// Download the lists that are old, then convert all of them. With nothing
+/// new there is nothing to convert if the rules made from them are in force
+/// already (`have`). Runs on a background thread.
+pub fn build_full(dir: &Path, have: bool) -> Built {
+    let fdir = filters_dir(dir);
+    let _ = std::fs::create_dir_all(&fdir);
+    let (mut complete, mut news, from) = (true, false, source());
+    for name in LISTS {
+        let path = fdir.join(name);
+        if old(&path) {
+            let got = download(&format!("{from}/{name}"), &path);
+            complete &= got;
+            news |= got;
+        }
+    }
+    let chunks = if news || !have { convert(&fdir) } else { Some(Vec::new()) };
+    Built { complete: complete && chunks.is_some(), chunks: chunks.unwrap_or_default() }
+}
+
+/// The lists on disk as WebKit's rules. `None` when no list can be used.
+fn convert(fdir: &Path) -> Option<Vec<Chunk>> {
     use adblock::content_blocking::CbType;
     use adblock::lists::{FilterSet, ParseOptions};
 
-    let fdir = filters_dir(dir);
-    let _ = std::fs::create_dir_all(&fdir);
-    let fetch = stale(dir);
     let mut set = FilterSet::new(true);
-    let mut any = false;
-    for (name, url) in LISTS {
-        let path = fdir.join(name);
-        if fetch {
-            download(url, &path);
-        }
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            set.add_filter_list(text, ParseOptions::default());
-            any = true;
-        }
-    }
-    if !any {
-        return None;
+    for path in LISTS.map(|name| fdir.join(name)).into_iter().filter(|p| is_list(p)) {
+        let text = std::fs::read(&path).ok()?;
+        set.add_filter_list(String::from_utf8_lossy(&text).into_owned(), ParseOptions::default());
     }
     let (rules, _skipped) = set.into_content_blocking().ok()?;
     // Exceptions only undo blocks from the same list, so every chunk
     // carries all of them at its end.
-    let (exceptions, blocks): (Vec<_>, Vec<_>) = rules.into_iter().partition(|r| r.action.typ == CbType::IgnorePreviousRules);
-    let room = MAX_RULES.saturating_sub(exceptions.len()).max(10_000);
-    let mut chunks = Vec::new();
-    for (i, part) in blocks.chunks(room).enumerate() {
-        let mut all: Vec<_> = part.to_vec();
-        all.extend(exceptions.iter().cloned());
-        let json = serde_json::to_string(&all).ok()?;
-        let id = identifier(&json).replace("dim-block-", "dim-full-") + &format!("-{i}");
-        chunks.push(Chunk { id, rules: all.len(), json });
+    let (exceptions, blocks): (Vec<_>, Vec<_>) = rules.iter().partition(|r| r.action.typ == CbType::IgnorePreviousRules);
+    if blocks.is_empty() {
+        return None;
     }
-    Some(chunks)
+    let written = |rules: Vec<_>| rules.into_iter().map(rule_json).collect::<Option<Vec<String>>>();
+    let (exceptions, blocks) = (written(exceptions)?, written(blocks)?);
+    let room = MAX_RULES.saturating_sub(exceptions.len()).max(10_000);
+    let chunk = |(i, part): (usize, &[String])| {
+        let all: Vec<&str> = part.iter().chain(&exceptions).map(String::as_str).collect();
+        let json = format!("[{}]", all.join(","));
+        let id = identifier(&json).replace("dim-block-", "dim-full-") + &format!("-{i}");
+        Chunk { id, rules: all.len(), json }
+    };
+    Some(blocks.chunks(room).enumerate().map(chunk).collect())
+}
+
+/// One rule as JSON. The library keeps the kinds of request in a set, whose
+/// order changes from run to run. Sorted, the same lists always give the same
+/// text, and so the same identifier.
+fn rule_json(rule: &adblock::content_blocking::CbRule) -> Option<String> {
+    let mut rule = serde_json::to_value(rule).ok()?;
+    if let Some(kinds) = rule.pointer_mut("/trigger/resource-type").and_then(|k| k.as_array_mut()) {
+        kinds.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    }
+    Some(rule.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A data folder of its own for one test.
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dim-blocker-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(filters_dir(&dir)).unwrap();
+        dir
+    }
+
+    #[test]
+    fn hosts_end_where_they_end() {
+        let parsed: serde_json::Value = serde_json::from_str(&rules(["turn.com", "yandex.ru/metrika"].into_iter())).unwrap();
+        assert_eq!(parsed[0]["trigger"]["url-filter"], r"^[a-z]+://([^/:]+\.)?turn\.com(:[0-9]+)?/");
+        assert_eq!(parsed[1]["trigger"]["url-filter"], r"^[a-z]+://([^/:]+\.)?yandex\.ru(:[0-9]+)?/metrika");
+        assert_eq!(serde_json::from_str::<Vec<serde_json::Value>>(&built_in()).unwrap().len(), HOSTS.len());
+    }
+
+    #[test]
+    fn own_hosts_are_read_leniently() {
+        let text = "ads.example # mine\n\n# all of it\nhttps://Pixel.Example/\n*.wild.example\n||abp.example^\n0.0.0.0 hosts.example\nads.example\nnot a host\nco\n/\n";
+        assert_eq!(own_hosts(text), ["abp.example", "ads.example", "hosts.example", "pixel.example", "wild.example"]);
+        assert!(own(&folder("none")).is_none());
+    }
+
+    #[test]
+    fn the_same_lists_give_the_same_rules() {
+        let dir = folder("same");
+        let list = "[Adblock Plus 2.0]\n||a.example^$script,image,stylesheet,font,media,xmlhttprequest\n||b.example^$~image,~script\n@@||a.example/ok^$script,image,font\n";
+        for name in LISTS {
+            std::fs::write(filters_dir(&dir).join(name), list).unwrap();
+        }
+        let first = build_full(&dir, false);
+        assert!(first.complete && first.chunks.len() == 1);
+        for _ in 0..5 {
+            assert_eq!(build_full(&dir, false).chunks[0].id, first.chunks[0].id);
+        }
+        assert!(build_full(&dir, true).chunks.is_empty(), "nothing new to convert");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_list_is_fetched_again() {
+        let dir = folder("damaged");
+        let [one, two] = LISTS.map(|name| filters_dir(&dir).join(name));
+        std::fs::write(&one, "[Adblock Plus 2.0]\n||a.example^\n").unwrap();
+        assert!(stale(&dir), "one is missing");
+        std::fs::write(&two, "<html>Sign in to this network").unwrap();
+        assert!(old(&two) && !old(&one));
+        std::fs::write(&two, "[Adblock Plus 2.0]\n||b.example^\n").unwrap();
+        assert!(!stale(&dir));
+        // Written next year, or so it seems after the clock was set back.
+        std::fs::File::options().write(true).open(&two).unwrap().set_modified(SystemTime::now() + Duration::from_secs(365 * 86400)).unwrap();
+        assert!(stale(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn waits_longer_after_each_failure() {
+        let minutes: Vec<u64> = (1..=6).map(|n| retry_after(n).as_secs() / 60).collect();
+        assert_eq!(minutes, [1, 4, 16, 64, 240, 240]);
+    }
 }

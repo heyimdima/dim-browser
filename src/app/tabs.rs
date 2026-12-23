@@ -1,0 +1,647 @@
+//! Tabs: opening, loading, sleeping, closing and moving them.
+
+use super::*;
+
+/// "host" of a URL, without port (or, for IPv6, brackets).
+pub(super) fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map(|p| p.1).unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit_once('@').map(|p| p.1).unwrap_or(authority);
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next(),
+        None => host.split(':').next(),
+    };
+    host.unwrap_or("").to_ascii_lowercase()
+}
+
+/// The private window a page is in, if it is in one. `None` while a handler
+/// is running: then it cannot be told.
+pub fn private_window(web: usize) -> Option<Option<isize>> {
+    with_app(|app| {
+        let found = app.locate(|t| t.holds(web));
+        (found && app.w.private).then_some(app.w.id)
+    })
+}
+
+/// Show the tab with this page, so what it asks is seen to come from it.
+pub fn bring_to_front(web: usize) {
+    with_app(|app| {
+        app.locate(|t| t.holds(web));
+        if let Some(i) = app.index_of_web(web).filter(|&i| i != app.w.active) {
+            app.activate(i);
+            app.layout();
+        }
+    });
+}
+
+/// A page opened by `window.open` / target=_blank must use WebKit's config.
+pub fn popup_tab(opener: usize, config: &WKWebViewConfiguration) -> Option<Retained<WKWebView>> {
+    with_app(|app| {
+        // The new tab belongs to the window of the page that opened it.
+        app.locate(|t| t.holds(opener));
+        let i = app.insert_tab(Some(config));
+        app.w.tabs[i].nav.popup = true;
+        app.activate(i);
+        app.layout();
+        app.w.tabs[i].web.clone()
+    })
+    .flatten()
+}
+
+/// `tabs.create()` from an extension. `None` while a handler is running.
+pub fn extension_tab(url: Option<String>, active: bool, config: Option<Retained<WKWebViewConfiguration>>) -> Option<Retained<objc2::runtime::ProtocolObject<dyn WKWebExtensionTab>>> {
+    with_app(|app| {
+        let i = app.insert_tab(config.as_deref());
+        if let Some(url) = url.as_ref().filter(|u| !u.starts_with("dim:")) {
+            app.load(i, url);
+        }
+        if active {
+            app.activate(i);
+        }
+        app.layout();
+        ExtTab::proto(&app.w.tabs[i].ext)
+    })
+}
+
+/// What Dim follows of a web view, told as `Event::Web`.
+const WATCHED: [&str; 4] = ["title", "URL", "estimatedProgress", "loading"];
+
+impl Tab {
+    /// Is this its web view?
+    pub(super) fn holds(&self, web: usize) -> bool {
+        self.web.as_ref().is_some_and(|w| Retained::as_ptr(w) as usize == web)
+    }
+
+    /// Let go of the page and all that WebKit keeps for it.
+    pub(super) fn drop_web(&mut self, handler: &Handler) {
+        self.ext.set_web(None);
+        self.clear = false;
+        let Some(web) = self.web.take() else { return };
+        crate::dialogs::forget(Retained::as_ptr(&web) as usize);
+        unsafe {
+            for key in WATCHED {
+                web.removeObserver_forKeyPath(handler, &ns(key));
+            }
+            web.setNavigationDelegate(None);
+            web.setUIDelegate(None);
+            web.stopLoading();
+        }
+        web.removeFromSuperview();
+    }
+}
+
+impl App {
+    /// The page on screen.
+    pub(super) fn page(&self) -> Option<&Retained<WKWebView>> {
+        self.w.tabs.get(self.w.active)?.web.as_ref()
+    }
+
+    /// The web view of tab `i`, made now if it was asleep.
+    pub(super) fn wake(&mut self, i: usize) -> Retained<WKWebView> {
+        if let Some(web) = &self.w.tabs[i].web {
+            return web.clone();
+        }
+        let web = self.make_web(self.w.tabs[i].id, &self.configuration());
+        let tab = &mut self.w.tabs[i];
+        if tab.zoom != 1.0 {
+            unsafe { web.setPageZoom(tab.zoom) };
+        }
+        tab.ext.set_web(Some(&web));
+        tab.web = Some(web.clone());
+        web
+    }
+
+    pub(super) fn configuration(&self) -> Retained<WKWebViewConfiguration> {
+        let config = unsafe { WKWebViewConfiguration::new(self.mtm) };
+        unsafe {
+            config.setApplicationNameForUserAgent(Some(&ns(&self.user_agent_suffix)));
+            config.setWebsiteDataStore(&self.site_store());
+            config.setWebExtensionController(Some(&self.ext_controller));
+            let controller = config.userContentController();
+            for list in self.active_rules() {
+                controller.addContentRuleList(&list);
+            }
+            glide::listen(&controller, self.mtm);
+            let prefs = config.preferences();
+            prefs.setElementFullscreenEnabled(true);
+            // Web Inspector (right-click → Inspect Element, or ⌥⌘I).
+            let _: () = msg_send![&*prefs, setValue: &*NSNumber::new_bool(true), forKey: ns_string!("developerExtrasEnabled")];
+            full_frame_rate(&prefs);
+            // One pool for all tabs. Each would otherwise get its own, and
+            // could not use the process WebKit warms up for the next page.
+            thread_local! {
+                static POOL: std::cell::OnceCell<Retained<AnyObject>> = const { std::cell::OnceCell::new() };
+            }
+            POOL.with(|pool| {
+                let pool = pool.get_or_init(|| msg_send![&*config, processPool]);
+                let _: () = msg_send![&*config, setProcessPool: &**pool];
+            });
+        }
+        config
+    }
+
+    /// A web view for the tab `id`.
+    fn make_web(&self, id: u32, config: &WKWebViewConfiguration) -> Retained<WKWebView> {
+        let mtm = self.mtm;
+        let web = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), self.w.content.bounds(), config) };
+        unsafe {
+            web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*self.handler)));
+            web.setUIDelegate(Some(ProtocolObject::from_ref(&*self.handler)));
+            web.setAllowsBackForwardNavigationGestures(true);
+            web.setAllowsMagnification(true);
+            web.setInspectable(true);
+            if self.test && web.respondsToSelector(sel!(_setWindowOcclusionDetectionEnabled:)) {
+                let _: () = msg_send![&*web, _setWindowOcclusionDetectionEnabled: false];
+            }
+            web.setUnderPageBackgroundColor(Some(&rgb(BG, 1.0)));
+            for key in WATCHED {
+                web.addObserver_forKeyPath_options_context(&self.handler, &ns(key), NSKeyValueObservingOptions::New, id as usize as *mut c_void);
+            }
+        }
+        web.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        web
+    }
+
+    /// Create a tab at the end (not yet active). Returns its index.
+    pub(super) fn insert_tab(&mut self, config: Option<&WKWebViewConfiguration>) -> usize {
+        let web = match config {
+            Some(c) => self.make_web(self.next_id, c),
+            None => self.make_web(self.next_id, &self.configuration()),
+        };
+        self.insert(Some(web))
+    }
+
+    /// Create a tab, asleep if it is given no web view.
+    fn insert(&mut self, web: Option<Retained<WKWebView>>) -> usize {
+        let mtm = self.mtm;
+        let id = self.next_id;
+        self.next_id += 1;
+        let pill = DimView::new(mtm, Role::Tab, id);
+        set_radius(&pill, 7.0);
+        let icon = NSImageView::new(mtm);
+        icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        icon.setImage(self.globe.as_deref());
+        icon.setContentTintColor(Some(&self.tone(FAINT)));
+        let title = label(mtm, "New Tab", &font(12.0, false, false), &self.tone(MUTED));
+        let hint = label(mtm, "", &font(10.5, false, true), &self.tone(FAINT));
+        hint.setAlignment(NSTextAlignment::Center);
+        let close = DimView::new(mtm, Role::TabClose, id);
+        set_radius(&close, 5.0);
+        let close_icon = symbol(mtm, "xmark", 8.5, &self.tone(MUTED));
+        close_icon.setFrame(rect(0.0, 0.0, 18.0, 18.0));
+        close.addSubview(&close_icon);
+        close.setHidden(true);
+        pill.addSubview(&icon);
+        pill.addSubview(&title);
+        pill.addSubview(&hint);
+        pill.addSubview(&close);
+        if self.config.vertical_tabs {
+            self.w.strip.addSubview(&pill);
+        } else {
+            self.w.tabbar.addSubview(&pill);
+        }
+
+        let ext_tab = ExtTab::new(mtm, id, web.as_ref());
+        self.w.tabs.push(Tab {
+            id,
+            ext: ext_tab.clone(),
+            web,
+            title: String::new(),
+            url: String::new(),
+            loading: false,
+            progress: 0.0,
+            started: None,
+            load_ms: None,
+            icon_url: String::new(),
+            pending: None,
+            failed: None,
+            internal: None,
+            nav: Nav::default(),
+            clear: false,
+            zoom: 1.0,
+            blocked: 0,
+            space: self.w.space,
+            folder: None,
+            home: None,
+            home_title: None,
+            view: TabView { pill, icon, title, hint, close, close_icon, look: RefCell::new(None) },
+        });
+        self.sync_ext();
+        unsafe { self.ext_controller.didOpenTab(&ExtTab::proto(&ext_tab)) };
+        self.w.tabs.len() - 1
+    }
+
+    /// Open a tab. `restored` tabs keep their URL unloaded until shown.
+    pub(super) fn add_tab(&mut self, url: Option<&str>, restored: Option<(String, String)>, background: bool) -> usize {
+        if let Some((url, title)) = restored {
+            // Stays asleep until the user (or session restore) shows it.
+            let i = self.insert(None);
+            let tab = &mut self.w.tabs[i];
+            tab.ext.sleeps_at(&url, &title);
+            tab.title = title;
+            tab.url = url.clone();
+            tab.pending = Some(url);
+            return i;
+        }
+        let i = self.insert_tab(None);
+        if let Some(url) = url {
+            self.load(i, url);
+        }
+        if !background || self.w.tabs.len() == 1 {
+            self.activate(i);
+        }
+        i
+    }
+
+    pub(super) fn load(&mut self, i: usize, url: &str) {
+        if url == "dim://history" {
+            return self.show_history(i);
+        }
+        if url.starts_with("dim:") {
+            return; // Those are links on Dim's own pages, not places.
+        }
+        if self.w.tabs.get(i).and_then(|t| t.web.as_ref()).map(|web| leaves_extension(web, url)).unwrap_or(false) {
+            self.add_tab(Some(url), None, false);
+            return self.layout();
+        }
+        self.go_to(i, url);
+    }
+
+    /// A link on a page, opened in a new tab: in the page's own window, and
+    /// signed in to the same sites.
+    pub(super) fn open_from(&mut self, web: usize, url: &str, background: bool) {
+        let from = self.index_of_web(web).filter(|_| self.w.private);
+        let config = self.configuration();
+        if let Some(web) = from.and_then(|i| self.w.tabs[i].web.as_ref()) {
+            unsafe { config.setWebsiteDataStore(&web.configuration().websiteDataStore()) };
+        }
+        let i = self.insert_tab(Some(&config));
+        self.load(i, url);
+        if !background {
+            self.activate(i);
+        }
+        self.layout();
+    }
+
+    pub(super) fn activate(&mut self, i: usize) {
+        if i >= self.w.tabs.len() {
+            return;
+        }
+        if let Some(old) = self.page().filter(|_| self.w.active != i) {
+            old.removeFromSuperview();
+        }
+        let previous = self.w.tabs.get(self.w.active).filter(|_| self.w.active != i).map(|t| ExtTab::proto(&t.ext));
+        self.w.active = i;
+        self.w.space = self.w.tabs[i].space;
+        self.w.space_last.insert(self.w.space, self.w.tabs[i].id);
+        self.sync_ext();
+        unsafe { self.ext_controller.didActivateTab_previousActiveTab(&ExtTab::proto(&self.w.tabs[i].ext), previous.as_deref()) };
+        if let Some(url) = self.w.tabs[i].pending.take() {
+            self.load(i, &url);
+        }
+        let web = self.wake(i);
+        web.setFrame(self.w.content.bounds());
+        if unsafe { web.superview() }.is_none() {
+            self.w.content.addSubview(&web);
+        }
+        if !self.w.palette.open {
+            self.w.window.makeFirstResponder(Some(&web));
+        }
+        self.refresh();
+    }
+
+    /// Close a tab. One kept in a folder goes to sleep first and stays;
+    /// closing it again while it sleeps (or when it has no page to come back
+    /// to) takes it out for good.
+    pub(super) fn close_tab(&mut self, i: usize) {
+        let sleeps = |t: &Tab| t.folder.is_some() && t.pending.is_none() && !t.url.is_empty() && t.internal.is_none();
+        if self.w.tabs.get(i).map(sleeps).unwrap_or(false) {
+            self.sleep_tab(i);
+        } else {
+            self.remove_tab(i);
+        }
+    }
+
+    /// Put a tab to sleep: its page is dropped and it reloads its address
+    /// (a folder tab: the address it was kept at) when next shown.
+    pub(super) fn unload(&mut self, i: usize) {
+        let Some(tab) = self.w.tabs.get_mut(i) else { return };
+        if tab.pending.is_some() || tab.url.is_empty() || tab.internal.is_some() {
+            return;
+        }
+        let home = tab.home.clone().unwrap_or_else(|| tab.url.clone());
+        tab.pending = Some(home.clone());
+        tab.url = home;
+        if let Some(title) = &tab.home_title {
+            tab.title = title.clone();
+        }
+        tab.loading = false;
+        tab.progress = 0.0;
+        tab.blocked = 0;
+        tab.reset_nav();
+        tab.drop_web(&self.handler);
+        tab.ext.sleeps_at(&tab.url, &tab.title);
+    }
+
+    pub(super) fn sleep_tab(&mut self, i: usize) {
+        self.unload(i);
+        if i == self.w.active {
+            let space = self.w.tabs[i].space;
+            let awake = |t: &Tab| t.space == space && t.pending.is_none();
+            let next = (i + 1..self.w.tabs.len()).chain(0..i).find(|&t| awake(&self.w.tabs[t]));
+            match next {
+                Some(t) => self.activate(t),
+                None => {
+                    let t = self.insert_tab(None);
+                    self.activate(t);
+                    self.show_start_page();
+                }
+            }
+        }
+        self.layout();
+        self.save_session();
+    }
+
+    pub(super) fn remove_tab(&mut self, i: usize) {
+        if i >= self.w.tabs.len() {
+            return;
+        }
+        let mut tab = self.w.tabs.remove(i);
+        if !tab.url.is_empty() && !tab.url.starts_with("about:") {
+            self.note_closed(tab.url.clone());
+        }
+        tab.drop_web(&self.handler);
+        tab.view.pill.removeFromSuperview();
+        self.sync_ext();
+        unsafe { self.ext_controller.didCloseTab_windowIsClosing(&ExtTab::proto(&tab.ext), self.w.tabs.is_empty()) };
+        if self.w.hover_tab == Some(tab.id) {
+            self.w.hover_tab = None;
+        }
+        self.after_tab_left(i, tab.space);
+    }
+
+    /// The tab that was at index `i` (in `space`) has gone, closed or moved
+    /// away: pick what to show now, or close the window if it was the last.
+    pub(super) fn after_tab_left(&mut self, i: usize, space: usize) {
+        if self.w.tabs.is_empty() {
+            if self.others.is_empty() && self.running_count() > 0 {
+                // Closing the window would quit Dim: that may be declined.
+                let t = self.insert_tab(None);
+                self.activate(t);
+                self.show_start_page();
+                self.layout();
+                return request_quit(self.mtm);
+            }
+            self.w.window.close();
+            return;
+        }
+        let was_active = i == self.w.active;
+        let current = if i < self.w.active { self.w.active - 1 } else { self.w.active.min(self.w.tabs.len() - 1) };
+        // The old active view is gone or unchanged; force a clean activate.
+        self.w.active = usize::MAX;
+        if !was_active {
+            self.activate(current);
+        } else {
+            // Stay in this space: the neighbour to the right, else the left.
+            let here: Vec<usize> = (0..self.w.tabs.len()).filter(|&t| self.w.tabs[t].space == space).collect();
+            match here.iter().copied().find(|&t| t >= i).or(here.last().copied()) {
+                Some(next) => self.activate(next),
+                None => {
+                    // Last tab of the space: leave a fresh one in its place.
+                    self.w.space = space;
+                    let t = self.insert_tab(None);
+                    self.activate(t);
+                    self.show_start_page();
+                }
+            }
+        }
+        self.layout();
+        self.save_session();
+    }
+
+    /// Move a tab to another space of this window. You stay where you are.
+    pub(super) fn move_tab_to_space(&mut self, i: usize, space: usize) {
+        if i >= self.w.tabs.len() || space >= self.w.spaces.len() || self.w.tabs[i].space == space {
+            return;
+        }
+        let from = self.w.tabs[i].space;
+        let name = self.w.spaces[space].name.clone();
+        let tab = &mut self.w.tabs[i];
+        tab.space = space;
+        tab.folder = None;
+        tab.home = None;
+        tab.home_title = None;
+        if let Some(web) = &tab.web {
+            web.removeFromSuperview();
+        }
+        if i == self.w.active {
+            // Something else in the space left behind takes its place.
+            let here: Vec<usize> = (0..self.w.tabs.len()).filter(|&t| self.w.tabs[t].space == from).collect();
+            self.w.active = usize::MAX;
+            match here.iter().copied().find(|&t| t > i).or(here.last().copied()) {
+                Some(next) => self.activate(next),
+                None => {
+                    self.w.space = from;
+                    let t = self.insert_tab(None);
+                    self.activate(t);
+                    self.show_start_page();
+                }
+            }
+        }
+        self.w.space_last.insert(space, self.w.tabs[i].id);
+        self.animated(|a| a.layout());
+        self.set_notice(&format!("moved to {name}"));
+        self.save_session();
+    }
+
+    /// Move a tab to another window (`None`: a new one) and go there.
+    pub(super) fn move_tab_to_window(&mut self, i: usize, target: Option<isize>) {
+        if i >= self.w.tabs.len() || target == Some(self.w.id) {
+            return;
+        }
+        let source = self.w.id;
+        // A private tab must not surface in an ordinary window, or the
+        // other way round: their site data is kept apart.
+        let private = match target {
+            Some(id) => match self.others.iter().find(|w| w.id == id) {
+                Some(w) => w.private,
+                None => return,
+            },
+            None => self.w.private,
+        };
+        if private != self.w.private {
+            self.set_notice("tabs cannot move between private and ordinary windows");
+            return;
+        }
+        let space = self.w.tabs[i].space;
+        let store = self.site_store();
+        let mut tab = self.w.tabs.remove(i);
+        if let Some(web) = &tab.web {
+            web.removeFromSuperview();
+        }
+        tab.view.pill.removeFromSuperview();
+        tab.view.pill.setAlphaValue(1.0);
+        if self.w.hover_tab == Some(tab.id) {
+            self.w.hover_tab = None;
+        }
+        self.sync_ext();
+        unsafe { self.ext_controller.didCloseTab_windowIsClosing(&ExtTab::proto(&tab.ext), false) };
+        // Open the destination first if it is new, so the source is never
+        // the last window when it loses its last tab.
+        let dest = match target {
+            Some(id) => id,
+            None => {
+                self.open_window(None, private);
+                if private {
+                    // It stays signed in, and so do the tabs opened next to it.
+                    self.w.store = std::cell::OnceCell::from(store);
+                }
+                self.w.id
+            }
+        };
+        self.focus(source);
+        self.after_tab_left(i, space);
+        self.save_session();
+        self.focus(dest);
+        // A window made for this tab starts with a blank one: drop it.
+        let fresh = target.is_none();
+        tab.space = self.w.space;
+        tab.folder = None;
+        tab.home = None;
+        tab.home_title = None;
+        let id = tab.id;
+        let parent: &NSView = if self.config.vertical_tabs { &self.w.strip } else { &self.w.tabbar };
+        parent.addSubview(&tab.view.pill);
+        self.w.tabs.push(tab);
+        self.sync_ext();
+        if let Some(t) = self.index_of(id) {
+            unsafe { self.ext_controller.didOpenTab(&ExtTab::proto(&self.w.tabs[t].ext)) };
+            self.activate(t);
+        }
+        if fresh
+            && let Some(blank) = self.w.tabs.iter().position(|t| t.id != id && t.url.is_empty() && t.pending.is_none()) {
+                self.remove_tab(blank);
+            }
+        self.layout();
+        self.w.window.makeKeyAndOrderFront(None);
+        self.key = self.w.id;
+        self.save_session();
+    }
+
+    pub(super) fn index_of(&self, id: u32) -> Option<usize> {
+        self.w.tabs.iter().position(|t| t.id == id)
+    }
+
+    pub(super) fn index_of_web(&self, ptr: usize) -> Option<usize> {
+        self.w.tabs.iter().position(|t| t.holds(ptr))
+    }
+
+    pub(super) fn web_changed(&mut self, id: u32) {
+        let Some(i) = self.index_of(id) else { return };
+        let tab = &mut self.w.tabs[i];
+        let Some(web) = tab.web.as_ref().filter(|_| tab.pending.is_none()) else { return };
+        let (title, loading, progress) = unsafe {
+            (
+                web.title().map(|s| s.to_string()).unwrap_or_default(),
+                web.isLoading() && !tab.nav.stayed,
+                web.estimatedProgress(),
+            )
+        };
+        if loading && !tab.loading {
+            tab.started = Some(Instant::now());
+            tab.load_ms = None;
+            tab.blocked = 0;
+        }
+        if !loading && tab.loading {
+            tab.load_ms = tab.started.take().map(|t| t.elapsed().as_millis());
+        }
+        tab.loading = loading;
+        tab.progress = progress;
+        tab.update_address();
+        if tab.title != title {
+            tab.title = title;
+            if let (Some(at), false) = (tab.site_showing(), self.w.private) {
+                self.history.set_title(&at, &tab.title);
+            }
+        }
+        unsafe {
+            self.ext_controller.didChangeTabProperties_forTab(
+                WKWebExtensionTabChangedProperties::Title | WKWebExtensionTabChangedProperties::URL | WKWebExtensionTabChangedProperties::Loading,
+                &ExtTab::proto(&self.w.tabs[i].ext),
+            );
+        }
+        self.paint_tabs();
+        if i == self.w.active {
+            self.refresh_status();
+        }
+    }
+
+    pub(super) fn finished(&mut self, ptr: usize) {
+        let Some(i) = self.index_of_web(ptr) else { return };
+        let (id, title) = (self.w.tabs[i].id, self.w.tabs[i].title.clone());
+        // Not Dim's own pages.
+        let (Some(url), Some(web)) = (self.w.tabs[i].site_showing(), self.w.tabs[i].web.clone()) else { return self.save_session() };
+        if !self.w.private {
+            self.history.record(&url, &title);
+        }
+        // Ask the page for its icon; WebKit has no favicon API.
+        let js = "(()=>{const l=[...document.querySelectorAll('link[rel~=\"icon\"],link[rel=\"apple-touch-icon\"]')];\
+            const s=l.find(x=>/32|48|64/.test(x.sizes))||l[0];\
+            return s?s.href:(location.protocol.startsWith('http')?location.origin+'/favicon.ico':'')})()";
+        let block = RcBlock::new(move |value: *mut AnyObject, _err: *mut NSError| {
+            let url = unsafe { value.as_ref() }
+                .and_then(|v| v.downcast_ref::<NSString>())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            dispatch(Event::IconUrl(id, url));
+        });
+        unsafe { web.evaluateJavaScript_completionHandler(&ns(js), Some(&block)) };
+        self.save_session();
+    }
+
+    /// Indices of the tabs in the current space, in order.
+    pub(super) fn visible(&self) -> Vec<usize> {
+        self.display_order(false)
+    }
+
+    /// Tabs of the current space in the order they are shown: folder by
+    /// folder, then the loose ones. `all` includes collapsed folders.
+    pub(super) fn display_order(&self, all: bool) -> Vec<usize> {
+        let here = |t: &usize| self.w.tabs[*t].space == self.w.space;
+        let known = |f: u32| self.w.folders.iter().any(|d| d.id == f && d.space == self.w.space);
+        let mut out = Vec::new();
+        for f in self.w.folders.iter().filter(|f| f.space == self.w.space && (all || f.open)) {
+            out.extend((0..self.w.tabs.len()).filter(here).filter(|&t| self.w.tabs[t].folder == Some(f.id)));
+        }
+        out.extend((0..self.w.tabs.len()).filter(here).filter(|&t| self.w.tabs[t].folder.map(|f| !known(f)).unwrap_or(true)));
+        out
+    }
+
+    /// Move the tab at `from` so it sits where `to` is, keeping the active
+    /// tab active.
+    pub(super) fn move_tab(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.w.tabs.len() || to >= self.w.tabs.len() {
+            return;
+        }
+        let active = self.w.tabs.get(self.w.active).map(|t| t.id);
+        let tab = self.w.tabs.remove(from);
+        self.w.tabs.insert(to, tab);
+        if let Some(i) = active.and_then(|id| self.index_of(id)) {
+            self.w.active = i;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts() {
+        assert_eq!(host_of("https://me@A.example:8080/x?y"), "a.example");
+        assert_eq!(host_of("http://[::1]:8080/"), "::1");
+        assert_eq!(host_of("http://localhost"), "localhost");
+        assert_eq!(host_of("about:blank"), "about");
+        assert_eq!(host_of(""), "");
+    }
+}

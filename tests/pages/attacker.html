@@ -1,0 +1,15 @@
+<!doctype html><title>attacker</title>
+<script>
+// A page that opens others and then tries to drive what is shown there.
+// The tests call these; `later` runs one without a click or key press.
+let w;
+const pop = url => { w = window.open(url); document.title = w ? "opened" : "refused"; };
+const peek = () => { try { return "read: " + w.document.body.innerText; } catch { return "kept out"; } };
+const send = url => { w.location = url; document.title = "sent " + url.split("?")[0]; };
+const later = f => setTimeout(() => setTimeout(f, 1300), 10);
+// When the user comes back to it, it tries on its own tab.
+onpageshow = () => {
+  if (sessionStorage.seen) setTimeout(() => { location = "dim://cert-proceed"; document.title = "tried"; }, 200);
+  sessionStorage.seen = 1;
+};
+</script>

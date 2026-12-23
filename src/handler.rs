@@ -3,10 +3,11 @@
 
 use crate::app::{self, NAMING, Download, Event, Key, dispatch, dispatch_to};
 use objc2::runtime::ProtocolObject;
+use crate::dialogs::{self, Answer, Question};
 use crate::menu;
 use block2::DynBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Sel};
+use objc2::runtime::{AnyObject, Bool, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::*;
@@ -14,15 +15,38 @@ use objc2_web_kit::*;
 use objc2::class;
 use std::ffi::c_void;
 
-/// "https://example.com" (with the port when it is not the default).
+/// What identifies a certificate: the SHA-256 of the site's own one.
+pub type Leaf = [u8; 32];
+
+#[link(name = "Security", kind = "framework")]
+unsafe extern "C" {
+    fn SecTrustCopyCertificateChain(trust: *const AnyObject) -> *mut NSArray<AnyObject>;
+    fn SecCertificateCopyData(certificate: *const AnyObject) -> *mut NSData;
+}
+
+/// The site's certificate out of what it was judged by (a SecTrust).
+fn leaf_of(trust: *const AnyObject) -> Option<Leaf> {
+    if trust.is_null() {
+        return None;
+    }
+    let chain = unsafe { Retained::from_raw(SecTrustCopyCertificateChain(trust)) }?;
+    let data = unsafe { Retained::from_raw(SecCertificateCopyData(&*chain.firstObject()?)) }?;
+    Some(crate::host::sha256(&data.to_vec()))
+}
+
+/// Does it show an extension's own page?
+fn is_extension(web: &WKWebView) -> bool {
+    unsafe { web.URL() }.and_then(|u| u.scheme()).map(|s| s.to_string() == "webkit-extension").unwrap_or(false)
+}
+
 /// Whether `web` shows an extension's own page and `target` is a website. A
 /// web view set up for an extension can only ever show that extension's
 /// pages, so the site needs an ordinary tab.
 pub fn leaves_extension(web: &WKWebView, target: &str) -> bool {
-    let own = unsafe { web.URL() }.and_then(|u| u.scheme()).map(|s| s.to_string() == "webkit-extension").unwrap_or(false);
-    own && (target.starts_with("https://") || target.starts_with("http://"))
+    is_extension(web) && (target.starts_with("https://") || target.starts_with("http://"))
 }
 
+/// "https://example.com" (with the port when it is not the default).
 fn origin_text(origin: &WKSecurityOrigin) -> String {
     unsafe {
         let port = origin.port();
@@ -32,8 +56,12 @@ fn origin_text(origin: &WKSecurityOrigin) -> String {
 
 /// Answer a site's request to use `what` ("camera", "microphone",
 /// "location"): from memory if it was answered before, otherwise by asking.
-fn site_permission(mtm: MainThreadMarker, origin: &str, what: &[&str]) -> bool {
-    let known: Vec<Option<bool>> = what.iter().map(|w| crate::perms::decision(origin, w)).collect();
+fn site_permission(web: &WKWebView, origin: &str, what: &[&str]) -> bool {
+    let mtm = web.mtm();
+    // `None` when that cannot be told right now: then nothing is kept.
+    let window = app::private_window(ptr(web));
+    let private = window.flatten();
+    let known: Vec<Option<bool>> = what.iter().map(|w| crate::perms::decision(origin, w, private)).collect();
     if known.iter().all(|k| k.is_some()) {
         return known.iter().all(|k| *k == Some(true));
     }
@@ -44,12 +72,14 @@ fn site_permission(mtm: MainThreadMarker, origin: &str, what: &[&str]) -> bool {
             let host = origin.split("://").nth(1).unwrap_or(origin);
             let alert = NSAlert::new(mtm);
             alert.setMessageText(&NSString::from_str(&format!("Allow “{host}” to use your {}?", what.join(" and "))));
-            alert.setInformativeText(ns_string!("You can change this later in Settings, under Site Permissions."));
+            if private.is_none() {
+                alert.setInformativeText(ns_string!("You can change this later in Settings, under Site Permissions."));
+            }
             alert.addButtonWithTitle(ns_string!("Allow"));
             alert.addButtonWithTitle(ns_string!("Don’t Allow"));
             alert.setShowsSuppressionButton(true);
             if let Some(remember) = alert.suppressionButton() {
-                remember.setTitle(ns_string!("Remember for this site"));
+                remember.setTitle(if private.is_some() { ns_string!("Remember until this window closes") } else { ns_string!("Remember for this site") });
                 remember.setState(NSControlStateValueOn);
             }
             let allowed = alert.runModal() == NSAlertFirstButtonReturn;
@@ -57,9 +87,9 @@ fn site_permission(mtm: MainThreadMarker, origin: &str, what: &[&str]) -> bool {
             (allowed, keep)
         }
     };
-    if keep {
+    if keep && window.is_some() {
         for w in what {
-            crate::perms::remember(origin, w, allowed);
+            crate::perms::remember(origin, w, allowed, private);
         }
         dispatch(Event::PermissionsChanged);
     }
@@ -73,6 +103,68 @@ fn window_of(n: &NSNotification) -> Option<isize> {
 
 fn ptr(web: &WKWebView) -> usize {
     web as *const WKWebView as usize
+}
+
+fn nav_ptr(nav: Option<&WKNavigation>) -> usize {
+    nav.map_or(0, |n| n as *const WKNavigation as usize)
+}
+
+fn target_of(action: &WKNavigationAction) -> String {
+    unsafe { action.request().URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default()
+}
+
+/// Did the user's own click or key press lead to this? Each counts once, so
+/// one click cannot open a dozen tabs. Not public API: without it every
+/// page may open tabs, as before.
+fn by_user(action: &WKNavigationAction) -> bool {
+    unsafe {
+        if !action.respondsToSelector(sel!(_userInitiatedAction)) {
+            return true;
+        }
+        let gesture: Option<Retained<AnyObject>> = msg_send![action, _userInitiatedAction];
+        let Some(gesture) = gesture else { return false };
+        let used: bool = msg_send![&*gesture, isConsumed];
+        if !used {
+            let _: () = msg_send![&*gesture, consume];
+        }
+        !used
+    }
+}
+
+/// The address of Dim's own page that a link is on, if it is on one: the
+/// page itself asked, not one that opened it or sits elsewhere.
+fn own_page_of(web: &WKWebView, action: &WKNavigationAction) -> Option<String> {
+    let msg: Option<Retained<WKFrameInfo>> = unsafe { action.sourceFrame() };
+    let frame = msg?;
+    let origin = unsafe { frame.securityOrigin() };
+    let same = unsafe { frame.webView() }.is_some_and(|w| ptr(&w) == ptr(web));
+    (same && unsafe { frame.isMainFrame() } && unsafe { origin.protocol() }.to_string() == "dim").then(|| format!("dim://{}/", unsafe { origin.host() }))
+}
+
+/// The host a frame shows, and how a dialog from there introduces itself.
+fn says(web: &WKWebView, frame: &WKFrameInfo) -> (String, String) {
+    let origin = unsafe { frame.securityOrigin() };
+    let (kind, host, port) = unsafe { (origin.protocol().to_string(), origin.host().to_string(), origin.port()) };
+    let name = match kind.as_str() {
+        "http" | "https" if !host.is_empty() => format!("{host}{}", if port > 0 { format!(":{port}") } else { String::new() }),
+        "webkit-extension" => "This extension".to_string(),
+        _ => "This page".to_string(),
+    };
+    let around = app::page_host(web);
+    let inside = !unsafe { frame.isMainFrame() } && !around.is_empty() && around != host;
+    (host, if inside { format!("{name}, inside {around}, says") } else { format!("{name} says") })
+}
+
+/// Ask what a page wants to know, on its own window with its tab in front.
+/// A page that has been stopped gets the last button.
+fn page_dialog(web: &WKWebView, frame: &WKFrameInfo, text: &NSString, field: Option<String>, buttons: &'static [&'static str], done: impl FnOnce(Answer) + 'static) {
+    let id = ptr(web);
+    let Some(mute) = dialogs::turn(id) else {
+        return done(Answer { button: buttons.len() - 1, text: String::new() });
+    };
+    app::bring_to_front(id);
+    let (host, title) = says(web, frame);
+    dialogs::ask(web.mtm(), id, &host, web.window(), Question { title, text: text.to_string(), buttons, field, mute }, done);
 }
 
 /// The window and folder of the field a notification is about, if that is
@@ -119,7 +211,11 @@ define_class!(
 
         #[unsafe(method(spaceMenu:))]
         fn space_menu(&self, sender: &NSMenuItem) {
-            dispatch(Event::SpaceMenu(sender.tag()));
+            // Right-click menus say which window they are about, and what in it.
+            let about = sender.representedObject().and_then(|o| o.downcast::<NSString>().ok()).map(|s| s.to_string()).unwrap_or_default();
+            let mut about = about.split(' ').filter_map(|n| n.parse::<isize>().ok());
+            let (window, id, arg) = (about.next(), about.next().unwrap_or(0), about.next().unwrap_or(0));
+            dispatch_to(window, Event::SpaceMenu { code: sender.tag(), id: id as u32, arg });
         }
 
         // Sparkle found a newer release (SPUUpdaterDelegate).
@@ -159,9 +255,16 @@ define_class!(
         // Not public API: WebKit reports each request a rule list acted on.
         // If WebKit stops calling it, only the blocked counter is lost.
         #[unsafe(method(_webView:contentRuleListWithIdentifier:performedAction:forURL:))]
-        fn rule_list_action(&self, web: &WKWebView, _identifier: &NSString, action: &AnyObject, _url: &NSURL) {
+        fn rule_list_action(&self, web: &WKWebView, identifier: &NSString, action: &AnyObject, url: &NSURL) {
+            thread_local!(static LAST: std::cell::RefCell<(String, String)> = Default::default());
             let blocked: bool = unsafe { msg_send![action, blockedLoad] };
-            if blocked {
+            if !blocked {
+                return;
+            }
+            // One request that several lists block is reported for each.
+            let now = (identifier.to_string(), url.absoluteString().map(|u| u.to_string()).unwrap_or_default());
+            let last = LAST.replace(now.clone());
+            if last.1 != now.1 || last.0 == now.0 {
                 dispatch(Event::Blocked(ptr(web)));
             }
         }
@@ -180,6 +283,24 @@ define_class!(
         #[unsafe(method(applicationDidBecomeActive:))]
         fn did_become_active(&self, _n: &NSNotification) {
             dispatch(Event::Active);
+        }
+
+        #[unsafe(method(applicationDidResignActive:))]
+        fn did_resign_active(&self, _n: &NSNotification) {
+            dispatch(Event::Inactive);
+        }
+
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
+            app::should_quit(self.mtm())
+        }
+
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn should_reopen(&self, _app: &NSApplication, visible: bool) -> bool {
+            if !visible {
+                dispatch(Event::Reopen);
+            }
+            true
         }
 
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
@@ -212,6 +333,11 @@ define_class!(
         #[unsafe(method(windowDidBecomeKey:))]
         fn did_become_key(&self, n: &NSNotification) {
             dispatch_to(window_of(n), Event::Focused);
+        }
+
+        #[unsafe(method(windowShouldClose:))]
+        fn should_close(&self, _window: &NSWindow) -> bool {
+            app::should_close(self.mtm())
         }
 
         #[unsafe(method(windowWillClose:))]
@@ -283,20 +409,35 @@ define_class!(
     unsafe impl NSTextFieldDelegate for Handler {}
 
     unsafe impl WKNavigationDelegate for Handler {
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn did_start(&self, web: &WKWebView, nav: Option<&WKNavigation>) {
+            dispatch(Event::NavStarted(ptr(web), nav_ptr(nav)));
+        }
+
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn did_commit(&self, web: &WKWebView, nav: Option<&WKNavigation>) {
+            dispatch(Event::NavCommitted(ptr(web), nav_ptr(nav)));
+        }
+
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web: &WKWebView, _nav: Option<&WKNavigation>) {
             dispatch(Event::Finished(ptr(web)));
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
-        fn did_fail_provisional(&self, web: &WKWebView, _nav: Option<&WKNavigation>, error: &NSError) {
-            let url = error
-                .userInfo()
-                .objectForKey(ns_string!("NSErrorFailingURLStringKey"))
-                .and_then(|o| o.downcast::<NSString>().ok())
+        fn did_fail_provisional(&self, web: &WKWebView, nav: Option<&WKNavigation>, error: &NSError) {
+            let info = error.userInfo();
+            let trust = info.objectForKey(ns_string!("NSURLErrorFailingURLPeerTrustErrorKey"));
+            let leaf = leaf_of(trust.as_deref().map_or(std::ptr::null(), |t| t));
+            // The first key is the documented one; older systems also gave text.
+            let url = info
+                .objectForKey(ns_string!("NSErrorFailingURLKey"))
+                .and_then(|o| o.downcast::<NSURL>().ok())
+                .and_then(|u| u.absoluteString())
+                .or_else(|| info.objectForKey(ns_string!("NSErrorFailingURLStringKey")).and_then(|o| o.downcast::<NSString>().ok()))
                 .map(|s| s.to_string())
                 .unwrap_or_default();
-            dispatch(Event::Failed(ptr(web), url, error.localizedDescription().to_string(), error.code() as i64));
+            dispatch(Event::Failed { web: ptr(web), nav: nav_ptr(nav), url, message: error.localizedDescription().to_string(), code: error.code() as i64, leaf });
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
@@ -311,43 +452,39 @@ define_class!(
 
         // ⌘-click and middle-click open links in a background tab.
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
-        fn decide_action(&self, _web: &WKWebView, action: &WKNavigationAction, decision: &DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
+        fn decide_action(&self, web: &WKWebView, action: &WKNavigationAction, decision: &DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
             let (flags, button, kind) = unsafe { (action.modifierFlags(), action.buttonNumber(), action.navigationType()) };
-            let wants_tab = kind == WKNavigationType::LinkActivated
-                && (flags.contains(NSEventModifierFlags::Command) || button == 2);
-            let target = unsafe { action.request().URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
-            // The "proceed anyway" link on Dim's own certificate error page.
-            let proceed = target.starts_with("dim://");
-            if target.starts_with("dim://cert-proceed") {
-                dispatch(Event::CertProceed(ptr(_web)));
-            } else if proceed {
-                // Links on Dim's own pages (history). The app checks that
-                // the tab really is showing one before acting.
-                dispatch(Event::Internal(ptr(_web), target.clone()));
-            }
-            let mut opened = proceed;
-            // An extension's own page is going to a website (1Password's
-            // Sign in): WebKit would drop that without a word.
+            let link = kind == WKNavigationType::LinkActivated;
+            let wants_tab = link && (flags.contains(NSEventModifierFlags::Command) || button == 2);
             let main = unsafe { action.targetFrame() }.map(|f| unsafe { f.isMainFrame() }).unwrap_or(false);
-            if main && !wants_tab && leaves_extension(_web, &target) {
-                dispatch(Event::Open { url: target.clone(), background: false });
-                opened = true;
-            }
-            if wants_tab {
-                if let Some(url) = unsafe { action.request().URL() }.and_then(|u| u.absoluteString()) {
-                    dispatch(Event::Open { url: url.to_string(), background: !flags.contains(NSEventModifierFlags::Shift) });
-                    opened = true;
+            let target = target_of(action);
+            let mut policy = WKNavigationActionPolicy::Cancel;
+            if target.starts_with("dim:") {
+                // Dim's own pages and the links on them. Anything else that
+                // leads here, a web page's doing, goes nowhere.
+                if app::own_page_expected(&target) {
+                    policy = WKNavigationActionPolicy::Allow;
+                } else if let Some(page) = own_page_of(web, action) {
+                    dispatch(Event::Internal { web: ptr(web), page, link: target, clicked: link });
                 }
-            }
-            if opened {
-                decision.call((WKNavigationActionPolicy::Cancel,));
-            } else
-            // Links with a `download` attribute.
-            if unsafe { action.shouldPerformDownload() } {
-                decision.call((WKNavigationActionPolicy::Download,));
+            } else if main && !wants_tab && leaves_extension(web, &target) {
+                // An extension's own page is going to a website (1Password's
+                // Sign in): WebKit would drop that without a word.
+                dispatch(Event::Open { url: target, background: false });
+            } else if wants_tab && !target.is_empty() {
+                // (A script can make up a ⌘-click too.)
+                dispatch(if by_user(action) {
+                    Event::OpenFrom { web: ptr(web), url: target, background: !flags.contains(NSEventModifierFlags::Shift) }
+                } else {
+                    Event::PopupBlocked(ptr(web), target)
+                });
+            } else if unsafe { action.shouldPerformDownload() } {
+                // Links with a `download` attribute.
+                policy = WKNavigationActionPolicy::Download;
             } else {
-                decision.call((WKNavigationActionPolicy::Allow,));
+                policy = WKNavigationActionPolicy::Allow;
             }
+            decision.call((policy,));
         }
 
         // Anything WebKit cannot show, or the server marks as an
@@ -357,7 +494,7 @@ define_class!(
             let attachment = unsafe { response.response() }
                 .downcast::<NSHTTPURLResponse>()
                 .ok()
-                .and_then(|r| unsafe { r.valueForHTTPHeaderField(ns_string!("Content-Disposition")) })
+                .and_then(|r| r.valueForHTTPHeaderField(ns_string!("Content-Disposition")))
                 .map(|v| v.to_string().to_ascii_lowercase().starts_with("attachment"))
                 .unwrap_or(false);
             let download = attachment || !unsafe { response.canShowMIMEType() };
@@ -372,15 +509,11 @@ define_class!(
             let method = space.authenticationMethod().to_string();
             let host = space.host().to_string();
             if method == "NSURLAuthenticationMethodServerTrust" {
-                if app::cert_allowed(&host) {
-                    unsafe {
-                        let trust: *mut AnyObject = msg_send![&*space, serverTrust];
-                        if !trust.is_null() {
-                            let cred: Retained<NSURLCredential> = msg_send![class!(NSURLCredential), credentialForTrust: trust];
-                            done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&cred) as *mut _));
-                            return;
-                        }
-                    }
+                let trust: *mut AnyObject = unsafe { msg_send![&*space, serverTrust] };
+                if app::cert_accepted_for(&host) && leaf_of(trust).is_some_and(|leaf| app::cert_allowed(&host, space.port(), leaf)) {
+                    let cred: Retained<NSURLCredential> = unsafe { msg_send![class!(NSURLCredential), credentialForTrust: trust] };
+                    done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&cred) as *mut _));
+                    return;
                 }
                 done.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
                 return;
@@ -402,7 +535,7 @@ define_class!(
                     let alert = NSAlert::new(mtm);
                     alert.setMessageText(&NSString::from_str(&format!("Sign in to {host}")));
                     if let Some(realm) = space.realm() {
-                        alert.setInformativeText(&realm);
+                        alert.setInformativeText(&NSString::from_str(&format!("The site says: “{}”", crate::palette::truncate(&realm.to_string(), 200))));
                     }
                     alert.addButtonWithTitle(ns_string!("Sign In"));
                     alert.addButtonWithTitle(ns_string!("Cancel"));
@@ -542,9 +675,12 @@ define_class!(
         // target=_blank and window.open become tabs.
         #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
         fn create_web_view(&self, web: &WKWebView, config: &WKWebViewConfiguration, action: &WKNavigationAction, _features: &WKWindowFeatures) -> Option<Retained<WKWebView>> {
-            let target = unsafe { action.request().URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
+            let target = target_of(action);
             if leaves_extension(web, &target) {
                 dispatch(Event::Open { url: target, background: false });
+                None
+            } else if !by_user(action) && !is_extension(web) {
+                dispatch(Event::PopupBlocked(ptr(web), target));
                 None
             } else {
                 app::popup_tab(ptr(web), config)
@@ -557,16 +693,53 @@ define_class!(
         }
 
         #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
-        fn js_alert(&self, _web: &WKWebView, message: &NSString, _frame: &WKFrameInfo, done: &DynBlock<dyn Fn()>) {
-            let alert = NSAlert::new(self.mtm());
-            alert.setMessageText(message);
-            alert.runModal();
-            done.call(());
+        fn js_alert(&self, web: &WKWebView, message: &NSString, frame: &WKFrameInfo, done: &DynBlock<dyn Fn()>) {
+            let done = done.copy();
+            page_dialog(web, frame, message, None, &["OK"], move |_| done.call(()));
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn js_confirm(&self, web: &WKWebView, message: &NSString, frame: &WKFrameInfo, done: &DynBlock<dyn Fn(Bool)>) {
+            let done = done.copy();
+            page_dialog(web, frame, message, None, &["OK", "Cancel"], move |a| done.call((Bool::new(a.button == 0),)));
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn js_prompt(&self, web: &WKWebView, message: &NSString, default_text: Option<&NSString>, frame: &WKFrameInfo, done: &DynBlock<dyn Fn(*mut NSString)>) {
+            // Tests answer without a dialog.
+            if let Ok(v) = std::env::var("DIM_TEST_PROMPT") {
+                return done.call((Retained::as_ptr(&NSString::from_str(&v)) as *mut _,));
+            }
+            let done = done.copy();
+            let field = Some(default_text.map(|t| t.to_string()).unwrap_or_default());
+            page_dialog(web, frame, message, field, &["OK", "Cancel"], move |a| {
+                let text = NSString::from_str(&a.text);
+                done.call((if a.button == 0 { Retained::as_ptr(&text) as *mut _ } else { std::ptr::null_mut() },))
+            });
+        }
+
+        // onbeforeunload. Not public on the Mac: without it, pages with
+        // unsaved changes are left without a question.
+        #[unsafe(method(_webView:runBeforeUnloadConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn js_leave(&self, web: &WKWebView, _message: &NSString, frame: &WKFrameInfo, done: &DynBlock<dyn Fn(Bool)>) {
+            let done = done.copy();
+            let (host, _) = says(web, frame);
+            app::bring_to_front(ptr(web));
+            // Always asked and always the same words: a page cannot use it
+            // to say something, and the user can always leave.
+            let q = Question { title: "Leave this page?".into(), text: "What you typed here may not be saved.".into(), buttons: &["Leave", "Stay"], field: None, mute: false };
+            let id = ptr(web);
+            dialogs::ask(self.mtm(), id, &host, web.window(), q, move |a| {
+                done.call((Bool::new(a.button == 0),));
+                if a.button > 0 {
+                    dispatch(Event::Stayed(id));
+                }
+            });
         }
 
         // Camera and microphone.
         #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
-        fn media_permission(&self, _web: &WKWebView, origin: &WKSecurityOrigin, _frame: &WKFrameInfo, kind: WKMediaCaptureType, decide: &DynBlock<dyn Fn(WKPermissionDecision)>) {
+        fn media_permission(&self, web: &WKWebView, origin: &WKSecurityOrigin, _frame: &WKFrameInfo, kind: WKMediaCaptureType, decide: &DynBlock<dyn Fn(WKPermissionDecision)>) {
             let what: &[&str] = if kind == WKMediaCaptureType::Camera {
                 &["camera"]
             } else if kind == WKMediaCaptureType::Microphone {
@@ -574,40 +747,15 @@ define_class!(
             } else {
                 &["camera", "microphone"]
             };
-            let allowed = site_permission(self.mtm(), &origin_text(origin), what);
+            let allowed = site_permission(web, &origin_text(origin), what);
             decide.call((if allowed { WKPermissionDecision::Grant } else { WKPermissionDecision::Deny },));
         }
 
         // Location. WebKit has no public hook for this one on the Mac.
         #[unsafe(method(_webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:))]
-        fn location_permission(&self, _web: &WKWebView, origin: &WKSecurityOrigin, _frame: &WKFrameInfo, decide: &DynBlock<dyn Fn(WKPermissionDecision)>) {
-            let allowed = site_permission(self.mtm(), &origin_text(origin), &["location"]);
+        fn location_permission(&self, web: &WKWebView, origin: &WKSecurityOrigin, _frame: &WKFrameInfo, decide: &DynBlock<dyn Fn(WKPermissionDecision)>) {
+            let allowed = site_permission(web, &origin_text(origin), &["location"]);
             decide.call((if allowed { WKPermissionDecision::Grant } else { WKPermissionDecision::Deny },));
-        }
-
-        // prompt()
-        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
-        fn js_prompt(&self, _web: &WKWebView, message: &NSString, default_text: Option<&NSString>, _frame: &WKFrameInfo, done: &DynBlock<dyn Fn(*mut NSString)>) {
-            if let Ok(v) = std::env::var("DIM_TEST_PROMPT") {
-                let s = NSString::from_str(&v);
-                done.call((Retained::as_ptr(&s) as *mut _,));
-                return;
-            }
-            let mtm = self.mtm();
-            let alert = NSAlert::new(mtm);
-            alert.setMessageText(message);
-            alert.addButtonWithTitle(ns_string!("OK"));
-            alert.addButtonWithTitle(ns_string!("Cancel"));
-            let field = NSTextField::textFieldWithString(default_text.unwrap_or(ns_string!("")), mtm);
-            field.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(260.0, 24.0)));
-            alert.setAccessoryView(Some(&field));
-            alert.window().setInitialFirstResponder(Some(&field));
-            if alert.runModal() == NSAlertFirstButtonReturn {
-                let s = field.stringValue();
-                done.call((Retained::as_ptr(&s) as *mut _,));
-            } else {
-                done.call((std::ptr::null_mut(),));
-            }
         }
 
         // <input type="file">
@@ -630,16 +778,6 @@ define_class!(
             } else {
                 done.call((std::ptr::null_mut(),));
             }
-        }
-
-        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
-        fn js_confirm(&self, _web: &WKWebView, message: &NSString, _frame: &WKFrameInfo, done: &DynBlock<dyn Fn(objc2::runtime::Bool)>) {
-            let alert = NSAlert::new(self.mtm());
-            alert.setMessageText(message);
-            alert.addButtonWithTitle(ns_string!("OK"));
-            alert.addButtonWithTitle(ns_string!("Cancel"));
-            let ok = alert.runModal() == NSAlertFirstButtonReturn;
-            done.call((objc2::runtime::Bool::new(ok),));
         }
     }
 );

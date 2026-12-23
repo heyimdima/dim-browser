@@ -50,7 +50,9 @@ pub fn set_focused(window: &Retained<ExtWindow>) {
 
 pub struct TabIvars {
     id: u32,
-    web: Retained<WKWebView>,
+    /// None while the tab sleeps; then it says where, and by what title.
+    web: RefCell<Option<Retained<WKWebView>>>,
+    asleep: RefCell<(String, String)>,
     index: Cell<usize>,
     selected: Cell<bool>,
 }
@@ -80,22 +82,22 @@ define_class!(
 
         #[unsafe(method_id(webViewForWebExtensionContext:))]
         fn web_view(&self, _ctx: &WKWebExtensionContext) -> Option<Retained<WKWebView>> {
-            Some(self.ivars().web.clone())
+            self.web()
         }
 
         #[unsafe(method_id(titleForWebExtensionContext:))]
         fn title(&self, _ctx: &WKWebExtensionContext) -> Option<Retained<NSString>> {
-            unsafe { self.ivars().web.title() }
+            self.web().map_or_else(|| Some(NSString::from_str(&self.ivars().asleep.borrow().1)), |web| unsafe { web.title() })
         }
 
         #[unsafe(method_id(urlForWebExtensionContext:))]
         fn url(&self, _ctx: &WKWebExtensionContext) -> Option<Retained<NSURL>> {
-            unsafe { self.ivars().web.URL() }
+            self.web().map_or_else(|| NSURL::URLWithString(&NSString::from_str(&self.ivars().asleep.borrow().0)), |web| unsafe { web.URL() })
         }
 
         #[unsafe(method(isLoadingCompleteForWebExtensionContext:))]
         fn loading_complete(&self, _ctx: &WKWebExtensionContext) -> bool {
-            !unsafe { self.ivars().web.isLoading() }
+            !self.web().is_some_and(|web| unsafe { web.isLoading() })
         }
 
         #[unsafe(method(isSelectedForWebExtensionContext:))]
@@ -105,27 +107,37 @@ define_class!(
 
         #[unsafe(method(loadURL:forWebExtensionContext:completionHandler:))]
         fn load_url(&self, url: &NSURL, _ctx: &WKWebExtensionContext, done: &DynBlock<dyn Fn(*mut NSError)>) {
-            unsafe { self.ivars().web.loadRequest(&NSURLRequest::requestWithURL(url)) };
+            // Dim's own links are for its own pages.
+            if url.scheme().is_none_or(|s| s.to_string() != "dim") {
+                match self.web() {
+                    Some(web) => drop(unsafe { web.loadRequest(&NSURLRequest::requestWithURL(url)) }),
+                    None => dispatch(Event::ExtLoad(self.ivars().id, url.absoluteString().map(|s| s.to_string()).unwrap_or_default())),
+                }
+            }
             done.call((std::ptr::null_mut(),));
         }
 
         #[unsafe(method(reloadFromOrigin:forWebExtensionContext:completionHandler:))]
         fn reload(&self, from_origin: bool, _ctx: &WKWebExtensionContext, done: &DynBlock<dyn Fn(*mut NSError)>) {
-            unsafe {
-                if from_origin { self.ivars().web.reloadFromOrigin() } else { self.ivars().web.reload() };
+            if let Some(web) = self.web() {
+                unsafe { if from_origin { web.reloadFromOrigin() } else { web.reload() } };
             }
             done.call((std::ptr::null_mut(),));
         }
 
         #[unsafe(method(goBackForWebExtensionContext:completionHandler:))]
         fn go_back(&self, _ctx: &WKWebExtensionContext, done: &DynBlock<dyn Fn(*mut NSError)>) {
-            unsafe { self.ivars().web.goBack() };
+            if let Some(web) = self.web() {
+                unsafe { web.goBack() };
+            }
             done.call((std::ptr::null_mut(),));
         }
 
         #[unsafe(method(goForwardForWebExtensionContext:completionHandler:))]
         fn go_forward(&self, _ctx: &WKWebExtensionContext, done: &DynBlock<dyn Fn(*mut NSError)>) {
-            unsafe { self.ivars().web.goForward() };
+            if let Some(web) = self.web() {
+                unsafe { web.goForward() };
+            }
             done.call((std::ptr::null_mut(),));
         }
 
@@ -144,13 +156,21 @@ define_class!(
 );
 
 impl ExtTab {
-    pub fn new(mtm: MainThreadMarker, id: u32, web: &Retained<WKWebView>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(TabIvars { id, web: web.clone(), index: Cell::new(0), selected: Cell::new(false) });
+    pub fn new(mtm: MainThreadMarker, id: u32, web: Option<&Retained<WKWebView>>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(TabIvars { id, web: RefCell::new(web.cloned()), asleep: RefCell::default(), index: Cell::new(0), selected: Cell::new(false) });
         unsafe { msg_send![super(this), init] }
     }
 
-    pub fn id(&self) -> u32 {
-        self.ivars().id
+    fn web(&self) -> Option<Retained<WKWebView>> {
+        self.ivars().web.borrow().clone()
+    }
+
+    pub fn set_web(&self, web: Option<&Retained<WKWebView>>) {
+        *self.ivars().web.borrow_mut() = web.cloned();
+    }
+
+    pub fn sleeps_at(&self, url: &str, title: &str) {
+        *self.ivars().asleep.borrow_mut() = (url.into(), title.into());
     }
 
     pub fn proto(this: &Retained<Self>) -> Retained<ProtocolObject<dyn WKWebExtensionTab>> {

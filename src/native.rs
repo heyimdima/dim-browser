@@ -135,7 +135,7 @@ pub fn message(message: &AnyObject, app: Option<&NSString>, ctx: &WKWebExtension
         }
         if parsed["name"] == "background-ready" || parsed["name"] == "background-failed" {
             // Later: this may stop the extension that is asking.
-            if unsafe { ctx.uniqueIdentifier() }.to_string() == format!("dim-{}", crate::bridge::FOLDER) {
+            if crate::host::trusted(ctx) {
                 let ready = parsed["name"] == "background-ready";
                 dispatch2::DispatchQueue::main().exec_async(move || crate::app::dispatch(crate::app::Event::BridgeRan(ready)));
             }
@@ -154,11 +154,10 @@ pub fn connect(port: &WKWebExtensionMessagePort, ctx: &WKWebExtensionContext, do
     let app = unsafe { port.applicationIdentifier() };
     if let Err(e) = companion(app.as_deref()) {
         let kept = unsafe { Retained::retain(port as *const _ as *mut WKWebExtensionMessagePort) };
-        if let (Some(app), Some(port)) = (app, kept) {
-            if crate::host::connect(&app.to_string(), port, ctx) {
+        if let (Some(app), Some(port)) = (app, kept)
+            && crate::host::connect(&app.to_string(), port, ctx) {
                 return done.call((std::ptr::null_mut(),));
             }
-        }
         return done.call((Retained::as_ptr(&e) as *mut NSError,));
     }
     if let Some(port) = unsafe { Retained::retain(port as *const _ as *mut WKWebExtensionMessagePort) } {
@@ -178,7 +177,7 @@ pub fn lock(reason: &str) -> usize {
     });
     let text = json!({"name": "lockMonitorNotification", "userInfo": {"message": {"type": reason}}}).to_string();
     let data = NSData::with_bytes(text.as_bytes());
-    let Ok(message) = (unsafe { NSJSONSerialization::JSONObjectWithData_options_error(&data, NSJSONReadingOptions(0)) }) else { return 0 };
+    let Ok(message) = NSJSONSerialization::JSONObjectWithData_options_error(&data, NSJSONReadingOptions(0)) else { return 0 };
     for port in &ports {
         unsafe { port.sendMessage_completionHandler(Some(&message), None) };
     }

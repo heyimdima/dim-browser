@@ -4,16 +4,21 @@
 //! chip (`Studio`). When it dries the result is an ordinary picture, and the
 //! simulation is gone: a dry theme costs nothing.
 
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2_core_foundation::{CFData, CFRetained, CGSize};
+use block2::RcBlock;
+use dispatch2::{DispatchQoS, DispatchQueue, DispatchTime, GlobalQueueIdentifier};
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2_core_foundation::{CFData, CFDictionary, CFNumber, CFRetained, CFType, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::*;
 use objc2_foundation::NSString;
+use objc2_io_surface::*;
 use objc2_metal::*;
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// The ink picture's size. Its shape is fixed; windows show the middle of it.
 pub const W: usize = 1920;
@@ -30,6 +35,11 @@ pub const TEXTURES: usize = 4;
 /// text, `[true]` the reverse: a veil over the ink (white or black, and how
 /// strong), then the strength of the text for names, labels, hints.
 pub const VEIL: [(f64, f64); 2] = [(0.0, 0.2), (1.0, 0.2)];
+/// The veil with the system's Increase Contrast.
+const STRONG_VEIL: f64 = 0.6;
+/// How much more veil the specks of the grain call for: they are the lightest
+/// and darkest spots there are.
+const GRAIN_VEIL: f64 = 0.3;
 pub const TEXT: [f64; 3] = [1.0, 0.9, 0.76];
 
 /// Text on ink of this average hue (OKLab a and b): a deep or a pale shade of
@@ -55,9 +65,8 @@ fn shade(l: f64, most: f64, [a, b]: [f64; 2]) -> [f64; 3] {
 /// The average hue of a picture where the chrome is: its left and its top.
 pub fn hue(picture: &CGImage) -> [f64; 2] {
     let mut px = [0u8; 16 * 10 * 4];
-    let info = CGBitmapInfo(CGImageAlphaInfo::NoneSkipFirst.0 | CGImageByteOrderInfo::Order32Little.0);
-    let ctx = unsafe { objc2_core_graphics::CGBitmapContextCreate(px.as_mut_ptr() as *mut c_void, 16, 10, 8, 64, srgb().as_deref(), info.0) };
-    objc2_core_graphics::CGContext::draw_image(ctx.as_deref(), objc2_core_foundation::CGRect::new(objc2_core_foundation::CGPoint::new(0.0, 0.0), objc2_core_foundation::CGSize::new(16.0, 10.0)), Some(picture));
+    let ctx = unsafe { CGBitmapContextCreate(px.as_mut_ptr() as *mut c_void, 16, 10, 8, 64, srgb().as_deref(), bgr().0) };
+    CGContext::draw_image(ctx.as_deref(), whole_rect(16, 10), Some(picture));
     drop(ctx);
     let (mut a, mut b, mut n) = (0.0, 0.0, 0.0);
     for (_, p) in px.chunks(4).enumerate().filter(|(i, _)| i % 16 < 3 || *i < 16) {
@@ -150,8 +159,9 @@ impl Default for Uniforms {
 
 /// What lies over the ink behind the chrome (a shade and its strength): the
 /// veil that calms it for text and, below full `opacity`, plain chrome.
-pub fn cover(opacity: f64, day: bool) -> (f64, f64) {
+pub fn cover(opacity: f64, grain: f64, day: bool, strong: bool) -> (f64, f64) {
     let ((shade, veil), plain) = (VEIL[day as usize], if day { 0.95 } else { 0.06 });
+    let veil = if strong { STRONG_VEIL } else { veil + GRAIN_VEIL * grain_strength(grain) * opacity };
     // At the least there is still a trace of it.
     let ink = 0.04 + 0.96 * opacity.clamp(0.0, 1.0);
     let strength = 1.0 - ink * (1.0 - veil);
@@ -167,7 +177,10 @@ fn lit(l: f32, light: f32) -> f32 {
 
 type Tex = Retained<ProtocolObject<dyn MTLTexture>>;
 type Pipe = Retained<ProtocolObject<dyn MTLRenderPipelineState>>;
-type Buf = Retained<ProtocolObject<dyn MTLCommandBuffer>>;
+type Cmd = ProtocolObject<dyn MTLCommandBuffer>;
+type Buf = Retained<Cmd>;
+/// Called once a command has run.
+type Watch = dyn Fn(NonNull<Cmd>);
 
 /// A picture that is redrawn from itself: read `a`, write `b`, swap.
 struct Pair {
@@ -183,7 +196,6 @@ impl Pair {
 struct Pipes {
     fill: Pipe,
     fill_flow: Pipe,
-    copy: Pipe,
     level: Pipe,
     flow: Pipe,
     push: Pipe,
@@ -201,6 +213,41 @@ struct Pipes {
     peek: Pipe,
 }
 
+impl Pipes {
+    fn new(device: &ProtocolObject<dyn MTLDevice>) -> Result<Pipes, String> {
+        let lib = device.newLibraryWithSource_options_error(&NSString::from_str(include_str!("ink.metal")), None).map_err(|e| e.localizedDescription().to_string())?;
+        let full = lib.newFunctionWithName(&NSString::from_str("full")).ok_or("no vertex function")?;
+        let pipe = |name: &str, format: MTLPixelFormat| -> Result<Pipe, String> {
+            let f = lib.newFunctionWithName(&NSString::from_str(name)).ok_or(format!("no function {name}"))?;
+            let d = MTLRenderPipelineDescriptor::new();
+            d.setVertexFunction(Some(&full));
+            d.setFragmentFunction(Some(&f));
+            unsafe { d.colorAttachments().objectAtIndexedSubscript(0) }.setPixelFormat(format);
+            device.newRenderPipelineStateWithDescriptor_error(&d).map_err(|e| e.localizedDescription().to_string())
+        };
+        use MTLPixelFormat as F;
+        Ok(Pipes {
+            fill: pipe("fill", F::RGBA16Float)?,
+            fill_flow: pipe("fill", F::RG16Float)?,
+            level: pipe("level", F::RGBA16Float)?,
+            flow: pipe("flow", F::RG16Float)?,
+            push: pipe("push", F::RG16Float)?,
+            spin: pipe("spin", F::R16Float)?,
+            eddy: pipe("eddy", F::RG16Float)?,
+            gap: pipe("gap", F::R16Float)?,
+            press: pipe("press", F::R16Float)?,
+            even: pipe("even", F::RG16Float)?,
+            well: pipe("well", F::RGBA16Float)?,
+            wet: pipe("wet", F::RGBA16Float)?,
+            carry: pipe("carry", F::RGBA16Float)?,
+            show: pipe("show", F::BGRA8Unorm)?,
+            pack: pipe("pack", F::BGRA8Unorm)?,
+            unpack: pipe("unpack", F::RGBA16Float)?,
+            peek: pipe("peek", F::BGRA8Unorm)?,
+        })
+    }
+}
+
 struct Drop {
     at: [f32; 2],
     c: [f32; 3],
@@ -209,17 +256,159 @@ struct Drop {
     held: bool,
 }
 
-/// The finished picture: as seen, and the ink itself so it can be wetted
-/// again later. Both `W` x `H`, four bytes a pixel.
-pub struct Dry {
-    pub seen: Vec<u8>,
-    pub ink: Vec<u8>,
+/// A picture of `W` x `H`, blue first with four bytes a pixel, in memory that
+/// the graphics chip draws into and the screen shows as it is: nothing is
+/// copied on the way.
+#[derive(Clone)]
+pub struct Sheet(CFRetained<IOSurfaceRef>);
+// SAFETY: a surface may be used from any thread; who writes it does so before
+// it is handed on, and nobody after.
+unsafe impl Send for Sheet {}
+unsafe impl Sync for Sheet {}
+
+impl Sheet {
+    pub fn new() -> Option<Sheet> {
+        let bgra = i32::from_be_bytes(*b"BGRA");
+        let n = |v: usize| CFNumber::new_i32(v as i32);
+        let (w, h, four, format) = (n(W), n(H), n(4), CFNumber::new_i32(bgra));
+        let about = unsafe {
+            CFDictionary::<CFType, CFType>::from_slices(
+                &[kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement, kIOSurfacePixelFormat],
+                &[&w, &h, &four, &format],
+            )
+        };
+        let surface = unsafe { IOSurfaceRef::new(about.as_opaque())? };
+        // Untagged, it would be shown in the colors of the display.
+        let colors = srgb()?.property_list()?;
+        unsafe { surface.set_value(kIOSurfaceColorSpace, &colors) };
+        Some(Sheet(surface))
+    }
+
+    /// Unpack a picture into a sheet. False if it has another size.
+    pub fn of(picture: &CGImage) -> Option<Sheet> {
+        if CGImage::width(Some(picture)) != W || CGImage::height(Some(picture)) != H {
+            return None;
+        }
+        let sheet = Sheet::new()?;
+        sheet.with(false, |ctx| CGContext::draw_image(Some(ctx), whole_rect(W, H), Some(picture)))?;
+        Some(sheet)
+    }
+
+    /// Use its pixels as something to draw in.
+    fn with<R>(&self, reading: bool, f: impl FnOnce(&CGContext) -> R) -> Option<R> {
+        let how = if reading { IOSurfaceLockOptions::ReadOnly } else { IOSurfaceLockOptions::empty() };
+        if unsafe { self.0.lock(how, std::ptr::null_mut()) } != 0 {
+            return None;
+        }
+        let ctx = unsafe { CGBitmapContextCreate(self.0.base_address().as_ptr(), W, H, 8, self.0.bytes_per_row(), srgb().as_deref(), bgr().0) };
+        let out = ctx.as_deref().map(f);
+        drop(ctx);
+        unsafe { self.0.unlock(how, std::ptr::null_mut()) };
+        out
+    }
+
+    /// A copy to encode.
+    pub fn picture(&self) -> Option<CFRetained<CGImage>> {
+        self.with(true, |ctx| CGBitmapContextCreateImage(Some(ctx)))?
+    }
+
+    #[cfg(test)]
+    pub fn pixels(&self) -> Vec<u8> {
+        self.with(true, |ctx| {
+            let (from, row) = (CGBitmapContextGetData(Some(ctx)) as *const u8, CGBitmapContextGetBytesPerRow(Some(ctx)));
+            (0..H).flat_map(|y| unsafe { std::slice::from_raw_parts(from.add(y * row), W * 4) }.to_vec()).collect()
+        }).unwrap()
+    }
+
+    /// What a layer shows.
+    pub fn contents(&self) -> &AnyObject {
+        self.0.as_ref()
+    }
 }
 
-pub struct Studio {
+/// The finished picture: as seen, and the ink itself so it can be wetted
+/// again later.
+#[derive(Clone)]
+pub struct Dry {
+    pub seen: Sheet,
+    pub ink: Sheet,
+}
+
+/// The graphics chip and the ink's programs for it. Making them takes a good
+/// part of a second the first time, so they are kept.
+struct Chip {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     pipes: Pipes,
+    /// For pictures the processor reads too.
+    shared: MTLStorageMode,
+}
+
+static CHIP: Mutex<Option<Arc<Chip>>> = Mutex::new(None);
+
+/// The chip, made ready now if it is not yet (or once a `warm` under way is
+/// done).
+fn chip() -> Result<Arc<Chip>, String> {
+    let mut kept = CHIP.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(chip) = &*kept {
+        return Ok(chip.clone());
+    }
+    let chip = Arc::new(Chip::new()?);
+    // A Mac with two chips runs on the thirsty one for as long as somebody
+    // holds on to it: there it is let go after each painting.
+    if chip.device.hasUnifiedMemory() {
+        *kept = Some(chip.clone());
+    }
+    Ok(chip)
+}
+
+/// Get the chip ready in the background, `soon` from now, so that the first
+/// panel opens as fast as the others.
+pub fn warm(soon: Duration) {
+    if cfg!(target_arch = "aarch64") {
+        let when = DispatchTime::NOW.time(soon.as_nanos() as i64);
+        let queue = DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::Utility));
+        let _ = queue.after(when, || autoreleasepool(|_| drop(chip())));
+    }
+}
+
+impl Chip {
+    fn new() -> Result<Chip, String> {
+        let device = MTLCreateSystemDefaultDevice().ok_or("no graphics device")?;
+        let queue = device.newCommandQueue().ok_or("no command queue")?;
+        // Only Apple's own chips let the processor read a picture where it
+        // is. The others keep a second copy, brought up to date on request.
+        // `DIM_TEST_MANAGED` is for trying that here.
+        let apple = device.supportsFamily(MTLGPUFamily::Apple1) && std::env::var_os("DIM_TEST_MANAGED").is_none();
+        let shared = if apple { MTLStorageMode::Shared } else { MTLStorageMode::Managed };
+        let pipes = Pipes::new(&device)?;
+        Ok(Chip { device, queue, pipes, shared })
+    }
+
+    fn texture(&self, format: MTLPixelFormat, w: usize, h: usize, shared: bool) -> Result<Tex, String> {
+        self.device.newTextureWithDescriptor(&self.about(format, w, h, shared)).ok_or("no texture".into())
+    }
+
+    /// A sheet as the chip sees it.
+    fn sheet(&self, sheet: &Sheet) -> Result<Tex, String> {
+        self.device.newTextureWithDescriptor_iosurface_plane(&self.about(MTLPixelFormat::BGRA8Unorm, W, H, true), &sheet.0, 0).ok_or("no texture".into())
+    }
+
+    fn about(&self, format: MTLPixelFormat, w: usize, h: usize, shared: bool) -> Retained<MTLTextureDescriptor> {
+        let d = unsafe { MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(format, w, h, false) };
+        d.setUsage(MTLTextureUsage::ShaderRead | MTLTextureUsage::RenderTarget);
+        d.setStorageMode(if shared { self.shared } else { MTLStorageMode::Private });
+        d
+    }
+}
+
+pub struct Studio {
+    chip: Arc<Chip>,
+    /// A command went wrong on the chip: what is on the sheet is not to be
+    /// trusted any more.
+    failed: Arc<AtomicBool>,
+    /// Told when each command is done, and notes if it went wrong.
+    watch: RcBlock<Watch>,
     pub layer: Retained<CAMetalLayer>,
     ink: Pair,
     vel: Pair,
@@ -249,70 +438,40 @@ pub struct Studio {
     pub gpu: Vec<f32>,
 }
 
-fn texture(device: &ProtocolObject<dyn MTLDevice>, format: MTLPixelFormat, w: usize, h: usize, shared: bool) -> Option<Tex> {
-    let d = unsafe { MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(format, w, h, false) };
-    d.setUsage(MTLTextureUsage::ShaderRead | MTLTextureUsage::RenderTarget);
-    d.setStorageMode(if shared { MTLStorageMode::Shared } else { MTLStorageMode::Private });
-    device.newTextureWithDescriptor(&d)
-}
-
 fn whole(w: usize, h: usize) -> MTLRegion {
     MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { width: w, height: h, depth: 1 } }
 }
 
 impl Studio {
     /// `kept` is ink saved earlier; otherwise the sheet starts as `back`.
-    pub fn new(kept: Option<&[u8]>, back: [f32; 3], day: bool, seed: u64) -> Result<Studio, String> {
-        let device = MTLCreateSystemDefaultDevice().ok_or("no graphics device")?;
-        let queue = device.newCommandQueue().ok_or("no command queue")?;
-        let lib = device.newLibraryWithSource_options_error(&NSString::from_str(include_str!("ink.metal")), None).map_err(|e| e.localizedDescription().to_string())?;
-        let full = lib.newFunctionWithName(&NSString::from_str("full")).ok_or("no vertex function")?;
-        let pipe = |name: &str, format: MTLPixelFormat| -> Result<Pipe, String> {
-            let f = lib.newFunctionWithName(&NSString::from_str(name)).ok_or(format!("no function {name}"))?;
-            let d = MTLRenderPipelineDescriptor::new();
-            d.setVertexFunction(Some(&full));
-            d.setFragmentFunction(Some(&f));
-            unsafe { d.colorAttachments().objectAtIndexedSubscript(0) }.setPixelFormat(format);
-            device.newRenderPipelineStateWithDescriptor_error(&d).map_err(|e| e.localizedDescription().to_string())
-        };
+    pub fn new(kept: Option<&Sheet>, back: [f32; 3], day: bool, seed: u64) -> Result<Studio, String> {
+        let chip = chip()?;
         use MTLPixelFormat as F;
-        let pipes = Pipes {
-            fill: pipe("fill", F::RGBA16Float)?,
-            fill_flow: pipe("fill", F::RG16Float)?,
-            copy: pipe("copy", F::RGBA16Float)?,
-            level: pipe("level", F::RGBA16Float)?,
-            flow: pipe("flow", F::RG16Float)?,
-            push: pipe("push", F::RG16Float)?,
-            spin: pipe("spin", F::R16Float)?,
-            eddy: pipe("eddy", F::RG16Float)?,
-            gap: pipe("gap", F::R16Float)?,
-            press: pipe("press", F::R16Float)?,
-            even: pipe("even", F::RG16Float)?,
-            well: pipe("well", F::RGBA16Float)?,
-            wet: pipe("wet", F::RGBA16Float)?,
-            carry: pipe("carry", F::RGBA16Float)?,
-            show: pipe("show", F::BGRA8Unorm)?,
-            pack: pipe("pack", F::BGRA8Unorm)?,
-            unpack: pipe("unpack", F::RGBA16Float)?,
-            peek: pipe("peek", F::BGRA8Unorm)?,
-        };
-        let make = |f, w, h, shared| texture(&device, f, w, h, shared).ok_or("no texture");
-        let pair = |f, w, h| -> Result<Pair, String> { Ok(Pair { a: make(f, w, h, false)?, b: make(f, w, h, false)? }) };
+        let pair = |f, w, h| -> Result<Pair, String> { Ok(Pair { a: chip.texture(f, w, h, false)?, b: chip.texture(f, w, h, false)? }) };
         let layer = CAMetalLayer::new();
-        layer.setDevice(Some(&device));
+        layer.setDevice(Some(&chip.device));
         layer.setPixelFormat(F::BGRA8Unorm);
         layer.setColorspace(srgb().as_deref());
         layer.setDrawableSize(CGSize::new(W as f64, H as f64));
         layer.setOpaque(true);
-        let me = Studio {
+        let failed = Arc::new(AtomicBool::new(false));
+        let mark = failed.clone();
+        let watch = RcBlock::new(move |cmd: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+            let cmd = unsafe { cmd.as_ref() };
+            if cmd.status() == MTLCommandBufferStatus::Error {
+                eprintln!("dim: ink: {}", cmd.error().map(|e| e.localizedDescription().to_string()).unwrap_or_default());
+                mark.store(true, Ordering::Relaxed);
+            }
+        });
+        let mut me = Studio {
             ink: pair(F::RGBA16Float, W, H)?,
             vel: pair(F::RG16Float, FLOW_W, FLOW_H)?,
             prs: pair(F::R16Float, FLOW_W, FLOW_H)?,
-            tmp: make(F::R16Float, FLOW_W, FLOW_H, false)?,
-            tiny: make(F::BGRA8Unorm, 16, 10, true)?,
-            device,
-            queue,
-            pipes,
+            tmp: chip.texture(F::R16Float, FLOW_W, FLOW_H, false)?,
+            tiny: chip.texture(F::BGRA8Unorm, 16, 10, true)?,
+            chip,
+            failed,
+            watch,
             layer,
             undo: Vec::new(),
             set: Settings::default(),
@@ -331,25 +490,57 @@ impl Studio {
             frames: Vec::new(),
             gpu: Vec::new(),
         };
-        let cmd = me.begin();
-        me.still_water(&cmd);
-        match kept.filter(|k| k.len() == W * H * 4) {
-            Some(bytes) => {
-                let from = texture(&me.device, F::BGRA8Unorm, W, H, true).ok_or("no texture")?;
-                unsafe { from.replaceRegion_mipmapLevel_withBytes_bytesPerRow(whole(W, H), 0, NonNull::new(bytes.as_ptr() as *mut c_void).unwrap(), W * 4) };
-                me.pass(&cmd, &me.pipes.unpack, &me.ink.a, &[&from], Uniforms::default());
+        let kept = kept.map(|k| me.chip.sheet(k)).transpose()?;
+        me.run(|me, cmd| {
+            me.still_water(cmd);
+            match &kept {
+                Some(from) => me.pass(cmd, &me.chip.pipes.unpack, &me.ink.a, &[from], Uniforms::default()),
+                None => me.pass(cmd, &me.chip.pipes.fill, &me.ink.a, &[], Uniforms { c: [back[0], back[1], back[2], 0.0], ..Default::default() }),
             }
-            None => me.pass(&cmd, &me.pipes.fill, &me.ink.a, &[], Uniforms { c: [back[0], back[1], back[2], 0.0], ..Default::default() }),
-        }
-        cmd.commit();
+        });
         Ok(me)
     }
 
-    fn begin(&self) -> Buf {
-        self.queue.commandBuffer().expect("a command buffer")
+    /// Something went wrong on the chip: this painting cannot go on, and
+    /// nothing of it should be kept.
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
     }
 
-    fn pass(&self, cmd: &ProtocolObject<dyn MTLCommandBuffer>, pipe: &Pipe, to: &ProtocolObject<dyn MTLTexture>, from: &[&Tex], u: Uniforms) {
+    /// Behave as if the chip had failed, for tests.
+    pub fn fail(&self) {
+        self.failed.store(true, Ordering::Relaxed);
+    }
+
+    /// Have the chip do some `work`. Returns while it is at it.
+    fn run(&mut self, work: impl FnOnce(&mut Studio, &Cmd)) -> Option<Buf> {
+        let Some(cmd) = self.chip.queue.commandBuffer() else {
+            self.fail();
+            return None;
+        };
+        work(self, &cmd);
+        unsafe { cmd.addCompletedHandler(RcBlock::as_ptr(&self.watch)) };
+        cmd.commit();
+        Some(cmd)
+    }
+
+    /// Have the processor's copy of a picture brought up to date, on chips
+    /// that keep one apart.
+    fn bring(&self, cmd: &Cmd, picture: &Tex) {
+        if self.chip.shared == MTLStorageMode::Managed
+            && let Some(e) = cmd.blitCommandEncoder() {
+                e.synchronizeResource(ProtocolObject::from_ref(&**picture));
+                e.endEncoding();
+            }
+    }
+
+    /// Look at the ink through a tiny picture of it.
+    fn peek(&self, cmd: &Cmd) {
+        self.pass(cmd, &self.chip.pipes.peek, &self.tiny, &[&self.ink.a], Uniforms::default());
+        self.bring(cmd, &self.tiny);
+    }
+
+    fn pass(&self, cmd: &Cmd, pipe: &Pipe, to: &ProtocolObject<dyn MTLTexture>, from: &[&Tex], u: Uniforms) {
         let d = MTLRenderPassDescriptor::new();
         let c = unsafe { d.colorAttachments().objectAtIndexedSubscript(0) };
         c.setTexture(Some(to));
@@ -367,21 +558,21 @@ impl Studio {
         e.endEncoding();
     }
 
-    fn still_water(&self, cmd: &ProtocolObject<dyn MTLCommandBuffer>) {
+    fn still_water(&self, cmd: &Cmd) {
         for t in [&self.vel.a, &self.vel.b] {
-            self.pass(cmd, &self.pipes.fill_flow, t, &[], Uniforms::default());
+            self.pass(cmd, &self.chip.pipes.fill_flow, t, &[], Uniforms::default());
         }
         for t in [&self.prs.a, &self.prs.b] {
-            self.pass(cmd, &self.pipes.gap, t, &[&self.vel.a], Uniforms::default());
+            self.pass(cmd, &self.chip.pipes.gap, t, &[&self.vel.a], Uniforms::default());
         }
     }
 
-    fn push(&mut self, cmd: &ProtocolObject<dyn MTLCommandBuffer>, at: [f32; 2], f: [f32; 2], r: f32) {
-        self.pass(cmd, &self.pipes.push, &self.vel.b, &[&self.vel.a], Uniforms { at, f, r, ..Default::default() });
+    fn push(&mut self, cmd: &Cmd, at: [f32; 2], f: [f32; 2], r: f32) {
+        self.pass(cmd, &self.chip.pipes.push, &self.vel.b, &[&self.vel.a], Uniforms { at, f, r, ..Default::default() });
         self.vel.swap();
     }
 
-    fn step(&mut self, cmd: &ProtocolObject<dyn MTLCommandBuffer>, dt: f32) {
+    fn step(&mut self, cmd: &Cmd, dt: f32) {
         self.clock += dt;
         // Thick ink stops where it is put; thin ink runs on and curls.
         let flow = self.set.flow;
@@ -406,7 +597,7 @@ impl Studio {
             }
             d.area += add;
             let r = d.area.sqrt();
-            self.pass(cmd, &self.pipes.well, &self.ink.b, &[&self.ink.a], Uniforms { at: d.at, c: [d.c[0], d.c[1], d.c[2], 1.0], add, r, ..Default::default() });
+            self.pass(cmd, &self.chip.pipes.well, &self.ink.b, &[&self.ink.a], Uniforms { at: d.at, c: [d.c[0], d.c[1], d.c[2], 1.0], add, r, ..Default::default() });
             self.ink.swap();
             // The rim breaks into tendrils while the drop is still opening.
             if self.rng.next() < dt * 13.0 {
@@ -420,19 +611,19 @@ impl Studio {
         drops.retain(|d| d.held || d.goal - d.area > d.goal * 0.015);
         self.drops = drops;
 
-        self.pass(cmd, &self.pipes.flow, &self.vel.b, &[&self.vel.a, &self.ink.a], Uniforms { dt, drag, drift: 0.05 * swirl, t: self.clock, ..Default::default() });
+        self.pass(cmd, &self.chip.pipes.flow, &self.vel.b, &[&self.vel.a, &self.ink.a], Uniforms { dt, drag, drift: 0.05 * swirl, t: self.clock, ..Default::default() });
         self.vel.swap();
-        self.pass(cmd, &self.pipes.spin, &self.tmp, &[&self.vel.a], Uniforms::default());
-        self.pass(cmd, &self.pipes.eddy, &self.vel.b, &[&self.vel.a, &self.tmp], Uniforms { k: 0.05 * swirl, ..Default::default() });
+        self.pass(cmd, &self.chip.pipes.spin, &self.tmp, &[&self.vel.a], Uniforms::default());
+        self.pass(cmd, &self.chip.pipes.eddy, &self.vel.b, &[&self.vel.a, &self.tmp], Uniforms { k: 0.05 * swirl, ..Default::default() });
         self.vel.swap();
-        self.pass(cmd, &self.pipes.gap, &self.tmp, &[&self.vel.a], Uniforms::default());
+        self.pass(cmd, &self.chip.pipes.gap, &self.tmp, &[&self.vel.a], Uniforms::default());
         for _ in 0..18 {
-            self.pass(cmd, &self.pipes.press, &self.prs.b, &[&self.prs.a, &self.tmp], Uniforms::default());
+            self.pass(cmd, &self.chip.pipes.press, &self.prs.b, &[&self.prs.a, &self.tmp], Uniforms::default());
             self.prs.swap();
         }
-        self.pass(cmd, &self.pipes.even, &self.vel.b, &[&self.vel.a, &self.prs.a], Uniforms { dt, ..Default::default() });
+        self.pass(cmd, &self.chip.pipes.even, &self.vel.b, &[&self.vel.a, &self.prs.a], Uniforms { dt, ..Default::default() });
         self.vel.swap();
-        self.pass(cmd, &self.pipes.carry, &self.ink.b, &[&self.ink.a, &self.vel.a], Uniforms { dt, dry: 1.0 / SETS, ..Default::default() });
+        self.pass(cmd, &self.chip.pipes.carry, &self.ink.b, &[&self.ink.a, &self.vel.a], Uniforms { dt, dry: 1.0 / SETS, ..Default::default() });
         self.ink.swap();
     }
 
@@ -446,7 +637,8 @@ impl Studio {
 
     /// Something is still moving, or about to.
     pub fn alive(&self) -> bool {
-        self.wetness > 0.004 || self.busy() || !self.rings.is_empty() || self.looking.is_some() || (self.day - self.want_day as u8 as f32).abs() > 0.001
+        let moving = self.wetness > 0.004 || self.busy() || !self.rings.is_empty();
+        !self.failed() && (moving || self.looking.is_some() || (self.day - self.want_day as u8 as f32).abs() > 0.001)
     }
 
     pub fn busy(&self) -> bool {
@@ -458,8 +650,12 @@ impl Studio {
         let Some(cmd) = &self.looking else { return };
         if wait {
             cmd.waitUntilCompleted();
-        } else if cmd.status() != MTLCommandBufferStatus::Completed {
-            return;
+        }
+        match cmd.status() {
+            MTLCommandBufferStatus::Completed => {}
+            // `failed` says so by now, or in a moment.
+            MTLCommandBufferStatus::Error => return self.looking = None,
+            _ => return,
         }
         self.gpu.push(((cmd.GPUEndTime() - cmd.GPUStartTime()) * 1000.0) as f32);
         if self.gpu.len() > 60 {
@@ -506,42 +702,41 @@ impl Studio {
         }
         let dt = gap.clamp(0.001, 0.033);
         self.look(false);
-        let cmd = self.begin();
-        if self.wetness > 0.0 || self.busy() {
-            self.step(&cmd, dt);
-        }
-        for r in &mut self.rings {
-            r[2] += dt;
-        }
-        self.rings.retain(|r| r[2] < 2.2);
-        self.day += (self.want_day as u8 as f32 - self.day).clamp(-dt * 2.5, dt * 2.5);
-        self.draw(&cmd);
         self.count += 1;
-        let peek = self.looking.is_none() && self.count % 6 == 0;
+        let peek = self.looking.is_none() && self.count.is_multiple_of(6);
+        let cmd = self.run(|s, cmd| {
+            if s.wetness > 0.0 || s.busy() {
+                s.step(cmd, dt);
+            }
+            for r in &mut s.rings {
+                r[2] += dt;
+            }
+            s.rings.retain(|r| r[2] < 2.2);
+            s.day += (s.want_day as u8 as f32 - s.day).clamp(-dt * 2.5, dt * 2.5);
+            s.draw(cmd);
+            if peek {
+                s.peek(cmd);
+            }
+        });
         if peek {
-            self.pass(&cmd, &self.pipes.peek, &self.tiny, &[&self.ink.a], Uniforms::default());
-        }
-        cmd.commit();
-        if peek {
-            self.looking = Some(cmd);
+            self.looking = cmd;
         }
         self.alive()
     }
 
-    fn draw(&self, cmd: &ProtocolObject<dyn MTLCommandBuffer>) {
+    fn draw(&self, cmd: &Cmd) {
         if let Some(d) = self.layer.nextDrawable() {
-            self.pass(cmd, &self.pipes.show, &d.texture(), &[&self.ink.a], self.looks());
+            self.pass(cmd, &self.chip.pipes.show, &d.texture(), &[&self.ink.a], self.looks());
             cmd.presentDrawable(ProtocolObject::from_ref(&*d));
         }
     }
 
     /// Show the ink as it is now, without moving it.
     pub fn redraw(&mut self) {
-        let cmd = self.begin();
-        self.pass(&cmd, &self.pipes.peek, &self.tiny, &[&self.ink.a], Uniforms::default());
-        self.draw(&cmd);
-        cmd.commit();
-        self.looking = Some(cmd);
+        self.looking = self.run(|s, cmd| {
+            s.peek(cmd);
+            s.draw(cmd);
+        });
         self.last = Instant::now();
     }
 
@@ -575,23 +770,23 @@ impl Studio {
         // Thick ink is dragged along harder, or it would hardly follow.
         let gain = (20.0 - 8.0 * self.set.flow).min(1.6 / far);
         let n = (1 + (far / 0.03) as usize).min(6);
-        let cmd = self.begin();
-        for i in 1..=n {
-            let t = i as f32 / n as f32;
-            let at = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
-            self.pass(&cmd, &self.pipes.wet, &self.ink.b, &[&self.ink.a], Uniforms { at, r: 0.13, ..Default::default() });
-            self.ink.swap();
-            self.push(&cmd, at, [dx * gain / n as f32, dy * gain / n as f32], 0.055);
-        }
-        cmd.commit();
+        self.run(|s, cmd| {
+            for i in 1..=n {
+                let t = i as f32 / n as f32;
+                let at = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
+                s.pass(cmd, &s.chip.pipes.wet, &s.ink.b, &[&s.ink.a], Uniforms { at, r: 0.13, ..Default::default() });
+                s.ink.swap();
+                s.push(cmd, at, [dx * gain / n as f32, dy * gain / n as f32], 0.055);
+            }
+        });
         self.wetness = 1.0;
     }
 
     fn level(&mut self, k: f32) {
-        let cmd = self.begin();
-        self.pass(&cmd, &self.pipes.level, &self.ink.b, &[&self.ink.a], Uniforms { k, ..Default::default() });
-        self.ink.swap();
-        cmd.commit();
+        self.run(|s, cmd| {
+            s.pass(cmd, &s.chip.pipes.level, &s.ink.b, &[&s.ink.a], Uniforms { k, ..Default::default() });
+            s.ink.swap();
+        });
     }
 
     /// Dry at once.
@@ -604,13 +799,12 @@ impl Studio {
         self.wetness = 0.0;
     }
 
-    /// Remember the ink before a change.
+    /// Remember the ink before a change, as it would be saved: half the
+    /// memory of ink that is being painted with.
     pub fn keep(&mut self) {
-        let to = if self.undo.len() >= UNDOS { Some(self.undo.remove(0)) } else { texture(&self.device, MTLPixelFormat::RGBA16Float, W, H, false) };
-        if let Some(to) = to {
-            let cmd = self.begin();
-            self.pass(&cmd, &self.pipes.copy, &to, &[&self.ink.a], Uniforms::default());
-            cmd.commit();
+        let to = if self.undo.len() >= UNDOS { Ok(self.undo.remove(0)) } else { self.chip.texture(MTLPixelFormat::BGRA8Unorm, W, H, false) };
+        if let Ok(to) = to {
+            self.run(|s, cmd| s.pass(cmd, &s.chip.pipes.pack, &to, &[&s.ink.a], Uniforms::default()));
             self.undo.push(to);
         }
     }
@@ -621,17 +815,17 @@ impl Studio {
 
     pub fn undo(&mut self) {
         if let Some(was) = self.undo.pop() {
-            self.ink.a = was;
+            self.run(|s, cmd| s.pass(cmd, &s.chip.pipes.unpack, &s.ink.a, &[&was], Uniforms::default()));
             self.set_now();
         }
     }
 
     /// Empty the sheet to one color.
     pub fn clear(&mut self, back: [f32; 3]) {
-        let cmd = self.begin();
-        self.still_water(&cmd);
-        self.pass(&cmd, &self.pipes.fill, &self.ink.a, &[], Uniforms { c: [back[0], back[1], back[2], 0.0], ..Default::default() });
-        cmd.commit();
+        self.run(|s, cmd| {
+            s.still_water(cmd);
+            s.pass(cmd, &s.chip.pipes.fill, &s.ink.a, &[], Uniforms { c: [back[0], back[1], back[2], 0.0], ..Default::default() });
+        });
         self.set_now();
     }
 
@@ -650,11 +844,7 @@ impl Studio {
     /// Run ahead without showing it (animations are off), then dry.
     pub fn settle(&mut self, frames: usize) {
         for _ in 0..frames.div_ceil(30) {
-            let cmd = self.begin();
-            for _ in 0..30 {
-                self.step(&cmd, 1.0 / 60.0);
-            }
-            cmd.commit();
+            self.run(|s, cmd| (0..30).for_each(|_| s.step(cmd, 1.0 / 60.0)));
         }
         self.set_now();
         self.finish_look();
@@ -662,15 +852,13 @@ impl Studio {
 
     /// Settle whether text should be dark, now rather than in a few frames.
     fn finish_look(&mut self) {
-        let cmd = self.begin();
-        self.pass(&cmd, &self.pipes.peek, &self.tiny, &[&self.ink.a], Uniforms::default());
-        cmd.commit();
-        self.looking = Some(cmd);
+        self.looking = self.run(|s, cmd| s.peek(cmd));
         self.look(true);
         self.day = self.want_day as u8 as f32;
     }
 
     /// Dry it and take the finished picture, as bright or dark as it was seen.
+    /// `None` if the chip failed at any point: better the old ink than that.
     pub fn finish(&mut self) -> Option<Dry> {
         self.set_now();
         if self.bright.is_none() {
@@ -678,38 +866,63 @@ impl Studio {
             self.finish_look();
         }
         self.day = self.want_day as u8 as f32;
-        let (seen, ink) = (texture(&self.device, MTLPixelFormat::BGRA8Unorm, W, H, true)?, texture(&self.device, MTLPixelFormat::BGRA8Unorm, W, H, true)?);
-        let cmd = self.begin();
-        self.pass(&cmd, &self.pipes.show, &seen, &[&self.ink.a], self.looks());
-        self.pass(&cmd, &self.pipes.pack, &ink, &[&self.ink.a], Uniforms::default());
-        cmd.commit();
+        let dry = Dry { seen: Sheet::new()?, ink: Sheet::new()? };
+        let (seen, ink) = (self.chip.sheet(&dry.seen).ok()?, self.chip.sheet(&dry.ink).ok()?);
+        let cmd = self.run(|s, cmd| {
+            s.pass(cmd, &s.chip.pipes.show, &seen, &[&s.ink.a], s.looks());
+            s.pass(cmd, &s.chip.pipes.pack, &ink, &[&s.ink.a], Uniforms::default());
+            s.bring(cmd, &seen);
+            s.bring(cmd, &ink);
+        })?;
         cmd.waitUntilCompleted();
-        let read = |t: &Tex| {
-            let mut out = vec![0u8; W * H * 4];
-            unsafe { t.getBytes_bytesPerRow_fromRegion_mipmapLevel(NonNull::new(out.as_mut_ptr() as *mut c_void).unwrap(), W * 4, whole(W, H), 0) };
-            out
-        };
-        Some(Dry { seen: read(&seen), ink: read(&ink) })
+        (cmd.status() == MTLCommandBufferStatus::Completed && !self.failed()).then_some(dry)
     }
+}
+
+impl std::ops::Drop for Studio {
+    fn drop(&mut self) {
+        // Whatever upset the chip, the next painting starts from scratch.
+        if self.failed() {
+            *CHIP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+}
+
+/// How a sheet's pixels lie in memory.
+fn bgr() -> CGBitmapInfo {
+    CGBitmapInfo(CGImageAlphaInfo::NoneSkipFirst.0 | CGImageByteOrderInfo::Order32Little.0)
+}
+
+fn whole_rect(w: usize, h: usize) -> CGRect {
+    CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w as f64, h as f64))
 }
 
 fn srgb() -> Option<CFRetained<CGColorSpace>> {
     CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))
 }
 
-/// Blue-green-red pixels (as the chip writes them) as a picture.
-pub fn image(bytes: &[u8], w: usize, h: usize, alpha: bool) -> Option<CFRetained<CGImage>> {
+/// Blue-green-red-alpha pixels as a picture.
+fn image(bytes: &[u8], w: usize, h: usize) -> Option<CFRetained<CGImage>> {
     let data = CFData::from_bytes(bytes);
     let from = CGDataProvider::with_cf_data(Some(&data))?;
-    let kind = if alpha { CGImageAlphaInfo::PremultipliedFirst } else { CGImageAlphaInfo::NoneSkipFirst };
-    let info = CGBitmapInfo(kind.0 | CGImageByteOrderInfo::Order32Little.0);
+    let info = CGBitmapInfo(CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0);
     unsafe { CGImage::new(w, h, 8, 32, w * 4, srgb().as_deref(), info, Some(&from), std::ptr::null(), true, CGColorRenderingIntent::RenderingIntentDefault) }
 }
 
 pub const TILE: usize = 320;
 
+/// How strongly a texture shows with the grain dial at `amount`.
+pub fn grain_strength(amount: f64) -> f64 {
+    amount.powf(1.4) * 0.5
+}
+
 /// One repeating tile of texture: light and dark specks over the color.
 pub fn grain(kind: usize) -> Option<CFRetained<CGImage>> {
+    image(&specks(kind), TILE, TILE)
+}
+
+/// Its pixels: blue, green, red (all the same) and alpha, premultiplied.
+fn specks(kind: usize) -> Vec<u8> {
     const N: isize = TILE as isize;
     let mut rng = Rng::new(0x9E37_79B9_7F4A_7C15);
     let noise: Vec<f32> = (0..N * N).map(|_| rng.range(-1.0, 1.0)).collect();
@@ -732,7 +945,7 @@ pub fn grain(kind: usize) -> Option<CFRetained<CGImage>> {
             px.extend([c, c, c, a]);
         }
     }
-    image(&px, TILE, TILE, true)
+    px
 }
 
 #[cfg(test)]
@@ -752,22 +965,14 @@ mod tests {
         let blank = s.finish().unwrap();
         s.keep();
         s.drop_at([0.5, 0.5], false);
-        let cmd = s.begin();
-        for _ in 0..60 {
-            s.step(&cmd, 1.0 / 60.0);
-        }
-        cmd.commit();
+        s.run(|s, cmd| (0..60).for_each(|_| s.step(cmd, 1.0 / 60.0)));
         let wet = s.finish().unwrap();
-        assert!(wet.ink != blank.ink, "the drop shows");
+        assert!(wet.ink.pixels() != blank.ink.pixels(), "the drop shows");
         // Dry ink does not move, however long the clock runs.
-        let cmd = s.begin();
-        for _ in 0..30 {
-            s.step(&cmd, 1.0 / 60.0);
-        }
-        cmd.commit();
-        assert!(s.finish().unwrap().ink == wet.ink, "dry ink moved");
+        s.run(|s, cmd| (0..30).for_each(|_| s.step(cmd, 1.0 / 60.0)));
+        assert!(s.finish().unwrap().ink.pixels() == wet.ink.pixels(), "dry ink moved");
         s.undo();
-        assert!(s.finish().unwrap().ink == blank.ink, "undo brings back the sheet");
+        assert!(s.finish().unwrap().ink.pixels() == blank.ink.pixels(), "undo brings back the sheet");
     }
 
     #[test]
@@ -778,7 +983,7 @@ mod tests {
         let first = s.finish().unwrap();
         let mut again = Studio::new(Some(&first.ink), [0.0; 3], s.want_day, 9).unwrap();
         let second = again.finish().unwrap();
-        let worst = first.ink.iter().zip(&second.ink).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        let worst = first.ink.pixels().iter().zip(&second.ink.pixels()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
         assert!(worst <= 1, "off by {worst}");
     }
 
@@ -792,36 +997,57 @@ mod tests {
             0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
         };
         let over = |top: f64, a: f64, c: [f64; 3]| c.map(|v| v + (top - v) * a);
+        // The lightest and the darkest spot of each texture, as wide as a
+        // small letter: how much white it adds, and how much ink it hides.
+        let spots: Vec<(f64, f64)> = (0..TEXTURES).flat_map(|kind| {
+            let px = specks(kind);
+            let mean = |x: usize, y: usize, c: usize| (0..144).map(|i| px[(((y + i / 12) % TILE) * TILE + (x + i % 12) % TILE) * 4 + c] as f64 / 255.0).sum::<f64>() / 144.0;
+            let all: Vec<(f64, f64)> = (0..TILE * TILE).map(|i| (mean(i % TILE, i / TILE, 0), mean(i % TILE, i / TILE, 3))).collect();
+            let by = |p: &(f64, f64)| p.0 * 2.0 - p.1;
+            let (light, dark) = (all.iter().copied().max_by(|p, q| by(p).total_cmp(&by(q))).unwrap(), all.iter().copied().min_by(|p, q| by(p).total_cmp(&by(q))).unwrap());
+            [light, dark]
+        }).collect();
+        let mut ways = Vec::new();
+        for opacity in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            for strong in [false, true] {
+                for grain in [0.0, 0.4, 0.7, 1.0] {
+                    let amount = grain_strength(grain);
+                    ways.extend(spots.iter().map(|(speck, hides)| (opacity, grain, (speck * amount, hides * amount), strong)));
+                }
+            }
+        }
         for (day, name) in [(false, "dark"), (true, "bright")] {
             for (dye, knob) in DYES.into_iter().flat_map(|d| [0.0, 0.5, 0.8, 1.0].map(|k| (d, k))) {
                 s.clear(lab(dye));
                 s.set.light = knob;
                 s.day = day as u8 as f32;
-                let seen = texture(&s.device, MTLPixelFormat::BGRA8Unorm, W, H, true).unwrap();
-                let cmd = s.begin();
-                s.pass(&cmd, &s.pipes.show, &seen, &[&s.ink.a], s.looks());
-                cmd.commit();
-                cmd.waitUntilCompleted();
+                let seen = s.chip.texture(MTLPixelFormat::BGRA8Unorm, W, H, true).unwrap();
+                s.run(|s, cmd| {
+                    s.pass(cmd, &s.chip.pipes.show, &seen, &[&s.ink.a], s.looks());
+                    s.bring(cmd, &seen);
+                }).unwrap().waitUntilCompleted();
                 let mut px = [0u8; 4];
                 unsafe { seen.getBytes_bytesPerRow_fromRegion_mipmapLevel(NonNull::new(px.as_mut_ptr() as *mut c_void).unwrap(), 4, whole(1, 1), 0) };
                 let ink = [px[2], px[1], px[0]].map(|v| v as f64 / 255.0);
                 let [_, a, b] = lab(dye).map(|v| v as f64);
-                for opacity in [0.0, 0.25, 0.5, 0.75, 1.0] {
-                let (shade, strength) = cover(opacity, day);
-                let back = over(shade, strength, ink);
+                for (opacity, grain, (speck, amount), strong) in ways.iter().copied() {
+                let (shade, strength) = cover(opacity, grain, day, strong);
+                // The grain lies between the ink and its veil.
+                let back = over(shade, strength, ink.map(|v| (v * (1.0 - amount) + speck).clamp(0.0, 1.0)));
+                let (weights, least) = if strong { ([1.0; 3], 7.0) } else { (TEXT, 4.5) };
                 // The ink here may be unlike the rest of the sheet, which the
                 // text takes its color from: try its own, none and the opposite.
                 for hue in [[a, b], [0.0, 0.0], [-a, -b]] {
                 let text = text(day, hue);
                 let wash = over(1.0, if day { 0.5 } else { 0.165 }, back);
                 let (pill, on_pill) = pill(hue);
-                let plain = TEXT.map(|a| (text, a, back));
-                let picked = TEXT.map(|a| (on_pill, a, pill));
-                for (text, a, back) in plain.into_iter().chain(picked).chain([(text, TEXT[0], wash)]) {
+                let plain = weights.map(|a| (text, a, back));
+                let picked = weights.map(|a| (on_pill, a, pill));
+                for (text, a, back) in plain.into_iter().chain(picked).chain([(text, weights[0], wash)]) {
                     let mixed: [f64; 3] = std::array::from_fn(|i| back[i] + (text[i] - back[i]) * a);
                     let (x, y) = (light(mixed), light(back));
                     let contrast = (x.max(y) + 0.05) / (x.min(y) + 0.05);
-                    assert!(contrast >= 4.5, "{name} sheet, ink {dye:06X}, light {knob}, opacity {opacity}, text at {a}: {contrast:.2}");
+                    assert!(contrast >= least, "{name} sheet, ink {dye:06X}, light {knob}, opacity {opacity}, grain {grain}, strong {strong}, text at {a}: {contrast:.2}");
                 }
                 }
                 }

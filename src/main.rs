@@ -1,18 +1,19 @@
 //! Dim: a browser shell written in Rust, drawn with macOS's native toolkit
 //! (AppKit) and rendering pages with the system web engine (WebKit).
-#![allow(unused_unsafe, dead_code)]
 
 mod app;
 mod blocker;
 mod bridge;
 mod commands;
 mod control;
+mod dialogs;
 mod ext;
 mod fuzzy;
 mod glide;
 mod handler;
 mod ink;
 mod host;
+mod instance;
 mod menu;
 mod native;
 mod omnibox;

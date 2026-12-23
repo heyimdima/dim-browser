@@ -1,0 +1,24 @@
+<!doctype html><title>wheel</title>
+<!-- What a wheel can be over. ?deck: a page that turns slides itself and does not scroll. -->
+<style>
+body{margin:0;height:9000px;width:5000px}
+.deck{overflow:hidden}
+div,iframe{position:fixed;width:26vw;height:30vh;box-sizing:border-box;border:0;background:#ddd}
+.deck div,.deck iframe{display:none}
+#map{left:0;top:0}#box{right:0;top:0;overflow:auto}#strip{left:0;bottom:0;overflow:auto hidden}#frame{right:0;bottom:0}#snap{left:37vw;top:0;overflow:auto;scroll-snap-type:y mandatory}
+i{display:block;height:3000px}#strip i{height:20px;width:3000px}#snap i{height:30vh;scroll-snap-align:start}
+</style>
+<body><div id="map">zooms</div><div id="box"><i>scrolls</i></div><div id="strip"><i>sideways</i></div><div id="snap"><i>1</i><i>2</i><i>3</i></div>
+<iframe id="frame" srcdoc="<body style='margin:0;height:900px'>in a frame<script>addEventListener('wheel',e=>{e.preventDefault();parent.note(e)},{passive:false})</script>"></iframe>
+<script>
+if (location.search === "?deck") document.documentElement.className = document.body.className = "deck";
+let seen, moves, last;
+const reset = () => { scrollTo(0, 0); for (const b of [box, strip, snap]) b.scrollTo(0, 0); seen = []; moves = []; last = 0; return 1; };
+window.note = e => { seen.push([e.deltaX, e.deltaY, e.shiftKey, e.clientX / innerWidth, e.clientY / innerHeight]); last = performance.now(); };
+addEventListener("wheel", e => note(e), { passive: true });
+map.addEventListener("wheel", e => e.preventDefault(), { passive: false });
+addEventListener("scroll", () => { moves.push(scrollY); last = performance.now(); }, { capture: true });
+// Something happened, and it is over.
+const quiet = () => last > 0 && performance.now() - last > 250;
+reset();
+</script>

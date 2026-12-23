@@ -29,6 +29,25 @@ struct Link {
 
 thread_local! {
     static LINKS: RefCell<HashMap<u32, Link>> = RefCell::new(HashMap::new());
+    /// The running copy of 1Password's extension that Dim itself fetched.
+    static OURS: RefCell<Option<Retained<WKWebExtensionContext>>> = const { RefCell::new(None) };
+}
+
+/// This extension is the copy Dim itself fetched: take its word for who it
+/// is. Whoever says so must have checked where it was loaded from.
+pub fn trust(ctx: &Retained<WKWebExtensionContext>) {
+    OURS.set(Some(ctx.clone()));
+}
+
+pub fn trusted(ctx: &WKWebExtensionContext) -> bool {
+    OURS.with_borrow(|o| o.as_ref().is_some_and(|o| std::ptr::eq(&**o, ctx)))
+}
+
+/// It was stopped.
+pub fn distrust(ctx: &WKWebExtensionContext) {
+    if trusted(ctx) {
+        OURS.set(None);
+    }
 }
 
 #[link(name = "System")]
@@ -52,7 +71,7 @@ fn identity(ctx: &WKWebExtensionContext) -> Option<Identity> {
         return id_of_key(&key.to_string()).map(Identity::Chrome);
     }
     // Anyone can state an id, so only the copy Dim itself fetched may.
-    if unsafe { ctx.uniqueIdentifier() }.to_string() != format!("dim-{}", crate::bridge::FOLDER) {
+    if !trusted(ctx) {
         return None;
     }
     let data = unsafe { NSJSONSerialization::dataWithJSONObject_options_error(&manifest, NSJSONWritingOptions(0)) }.ok()?;
@@ -171,11 +190,10 @@ pub fn connect(name: &str, port: Retained<WKWebExtensionMessagePort>, ctx: &WKWe
     // The block holds the sender too, so closing also clears the block.
     let on_message = RcBlock::new(move |message: *mut AnyObject, _: *mut NSError| {
         let Some(message) = (unsafe { message.as_ref() }) else { return };
-        if unsafe { NSJSONSerialization::isValidJSONObject(message) } {
-            if let Ok(data) = unsafe { NSJSONSerialization::dataWithJSONObject_options_error(message, NSJSONWritingOptions(0)) } {
+        if unsafe { NSJSONSerialization::isValidJSONObject(message) }
+            && let Ok(data) = unsafe { NSJSONSerialization::dataWithJSONObject_options_error(message, NSJSONWritingOptions(0)) } {
                 let _ = send.send(data.to_vec());
             }
-        }
     });
     let on_close = RcBlock::new(move |_: *mut NSError| {
         // Later: the port must not lose its handlers while calling one.
@@ -193,7 +211,7 @@ pub fn connect(name: &str, port: Retained<WKWebExtensionMessagePort>, ctx: &WKWe
 fn receive(id: u32, body: &[u8]) {
     let Some(port) = LINKS.with_borrow(|l| l.get(&id).map(|l| l.port.clone())) else { return };
     let data = NSData::with_bytes(body);
-    if let Ok(message) = unsafe { NSJSONSerialization::JSONObjectWithData_options_error(&data, NSJSONReadingOptions(0)) } {
+    if let Ok(message) = NSJSONSerialization::JSONObjectWithData_options_error(&data, NSJSONReadingOptions(0)) {
         unsafe { port.sendMessage_completionHandler(Some(&message), None) };
     }
 }

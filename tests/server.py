@@ -1,6 +1,6 @@
 """Local test server for e2e.sh: plain HTTP on argv[1], and (if a cert is
 given as argv[3] / key argv[4]) HTTPS with that self-signed cert on argv[2]."""
-import base64, http.server, ssl, sys, threading, time
+import base64, hashlib, http.server, ssl, sys, threading, time
 
 PAGES = sys.argv[5] if len(sys.argv) > 5 else "."
 
@@ -20,6 +20,12 @@ class H(http.server.BaseHTTPRequestHandler):
             if self.headers.get("Authorization") != want:
                 return self.send(401, b"no", extra=[("WWW-Authenticate", 'Basic realm="dim test"')])
             return self.send(200, b"<title>secret page</title>ok")
+        if self.headers.get("Upgrade") == "websocket":
+            key = self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+            accept = base64.b64encode(hashlib.sha1(key.encode()).digest()).decode()
+            self.wfile.write(f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
+            self.rfile.read(1)
+            return
         if path == "/attach":
             return self.send(200, b"attached", "text/plain", [("Content-Disposition", 'attachment; filename="attached.txt"')])
         if path == "/slow":
@@ -46,6 +52,10 @@ class H(http.server.BaseHTTPRequestHandler):
                     self.wfile.write(b"x" * n); self.wfile.flush(); sent += n; time.sleep(0.02)
             except OSError:
                 pass
+            return
+        if path == "/hang":
+            # A site that never answers.
+            time.sleep(60)
             return
         if path == "/icon.png":
             png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")

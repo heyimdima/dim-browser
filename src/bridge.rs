@@ -28,7 +28,7 @@ const START: &str = r#"(() => {
     .then(() => tell(failed ? "background-failed" : "background-ready")));
 })();
 "#;
-/// The copy's folder. Its name also names the extension's storage.
+/// The copy's folder.
 pub const FOLDER: &str = "1password-app";
 /// Raise when adapt() changes, to have the copy made anew.
 const FORM: u32 = 4;
@@ -61,6 +61,22 @@ fn addon() -> Option<Addon> {
 /// Is the desktop program here, and would it accept the extension?
 pub fn available() -> bool {
     addon().is_some_and(|a| crate::host::accepts(a.program, a.id))
+}
+
+/// The folder of the copy in use, in the one place Dim keeps it.
+pub fn home() -> PathBuf {
+    at(&crate::store::data_dir().join("extensions"), "")
+}
+
+/// Is what is there a copy Dim made, not something put in its place?
+pub fn made_here() -> bool {
+    let copy = home();
+    std::fs::symlink_metadata(&copy).is_ok_and(|m| m.is_dir()) && marked(&stamp_of(&copy))
+}
+
+/// Does this read like a stamp, by any version of Dim?
+fn marked(stamp: &str) -> bool {
+    matches!(stamp.split(' ').collect::<Vec<_>>()[..], [version, "firefox", form] if !version.is_empty() && form.parse::<u32>().is_ok())
 }
 
 fn at(dir: &Path, end: &str) -> PathBuf {
@@ -216,6 +232,12 @@ mod tests {
         std::fs::create_dir_all(at(dir, end)).unwrap();
         std::fs::write(at(dir, end).join("dim-source"), stamp(version)).unwrap();
         std::fs::write(at(dir, end).join("manifest.json"), "{}").unwrap();
+    }
+
+    #[test]
+    fn its_own_copies_are_marked() {
+        assert!(marked(&stamp("8.10.1")) && marked("8.9.0 firefox 1"));
+        assert!(!marked("") && !marked("firefox 4") && !marked("8.9.0 chrome 4") && !marked("8.9.0 firefox"));
     }
 
     #[test]

@@ -3,15 +3,26 @@
 use crate::store::Visit;
 use objc2_foundation::{NSData, NSDataBase64EncodingOptions};
 
+/// JSON for a script inside a page. No `<` gets through: "</script>" would
+/// end the script and "<!--<script>" would keep it from ever ending. Nor do
+/// the two line breaks that JSON allows in text and older scripts do not.
+fn inline(data: &impl serde::Serialize) -> String {
+    let json = serde_json::to_string(data).unwrap_or_else(|_| "null".into());
+    json.replace('<', "\\u003c").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029")
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
 /// The history page: every visit, newest first, grouped by day, with a
 /// search box. Rows link to the page; × and "Clear all" are `dim://` links
 /// that the app handles.
 pub fn history(entries: &[Visit]) -> String {
     let mut sorted: Vec<&Visit> = entries.iter().collect();
-    sorted.sort_by(|a, b| b.last.cmp(&a.last));
+    sorted.sort_by_key(|v| std::cmp::Reverse(v.last));
     let data: Vec<serde_json::Value> = sorted.iter().take(5000).map(|v| serde_json::json!({"u": v.url, "t": v.title, "ts": v.last})).collect();
-    // "</" must not end the script element early.
-    let json = serde_json::to_string(&data).unwrap_or_else(|_| "[]".into()).replace("</", "<\\/");
+    let json = inline(&data);
     format!(
         r#"<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="dark"><title>History</title>
 <style>
@@ -62,7 +73,7 @@ render();
 /// link that the app resolves like the address bar does.
 pub fn start(sites: &[(String, String)], private: bool) -> String {
     let data: Vec<serde_json::Value> = sites.iter().map(|(n, u)| serde_json::json!({"n": n, "u": u})).collect();
-    let json = serde_json::to_string(&data).unwrap_or_else(|_| "[]".into()).replace("</", "<\\/");
+    let json = inline(&data);
     let note = if private { r#"<p class="private">Private window · history, cookies and site data are not kept</p>"# } else { "" };
     START.replace("__SITES__", &json).replace("__NOTE__", note)
 }
@@ -133,18 +144,48 @@ pub struct Welcome {
 pub fn welcome(state: &Welcome) -> String {
     let font = NSData::with_bytes(include_bytes!("../resources/fonts/hedvig-serif.woff2"));
     let font = font.base64EncodedStringWithOptions(NSDataBase64EncodingOptions(0)).to_string();
-    let json = serde_json::to_string(state).unwrap_or_default().replace("</", "<\\/");
+    let json = inline(state);
     include_str!("welcome.html").replacen("__FONT__", &font, 1).replacen("__STATE__", &json, 1)
 }
 
 /// A page's source, shown as text.
 pub fn source(url: &str, html: &str) -> String {
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     format!(
         "<!doctype html><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"dark\"><title>Source of {}</title>\
          <style>html,body{{margin:0;background:#0d0f12;color:#c8ced8}}pre{{margin:0;padding:18px 22px;font:12px/1.5 ui-monospace,Menlo;white-space:pre-wrap;word-break:break-word}}</style><pre>{}</pre>",
-        esc(url),
-        esc(html)
+        escape(url),
+        escape(html)
+    )
+}
+
+/// A page that did not open. `bad` is a certificate that is not trusted,
+/// and `word` what the link to accept it must carry, when that is on offer.
+pub fn failed(message: &str, url: &str, bad: bool, word: Option<&str>) -> String {
+    let mut extra = String::new();
+    if bad {
+        extra.push_str("<div class=\"more\">This site’s certificate is not trusted. On a network you don’t control, someone could be intercepting the connection.</div>");
+    }
+    if let Some(word) = word {
+        extra.push_str(&format!("<a href=\"dim://cert-proceed?{word}\">Proceed anyway (this session only)</a>"));
+    }
+    trouble("Can’t open page", "Can’t open this page", message, url, &extra)
+}
+
+/// A page that crashed again right after loading anew.
+pub fn crashed(url: &str) -> String {
+    trouble("Page crashed", "This page keeps crashing", "Dim stopped loading it again. Other tabs are fine.", url, "<a href=\"dim://reload\">Reload</a>")
+}
+
+fn trouble(title: &str, head: &str, message: &str, url: &str, extra: &str) -> String {
+    format!(
+        "<!doctype html><meta charset=\"utf-8\"><meta name=color-scheme content=dark><title>{title}</title>\
+        <style>html,body{{height:100%;margin:0;background:#0d0f12;color:#8f98a8;font:14px -apple-system,sans-serif}}\
+        body{{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center}}\
+        b{{font:600 20px -apple-system;color:#e3e7ed}}code{{font:12px ui-monospace,Menlo;color:#5b6474;max-width:80vw;overflow-wrap:anywhere}}\
+        .more{{margin-top:14px;max-width:460px}}a{{margin-top:10px;color:#74a7ff;font-size:13px}}</style>\
+        <b>{head}</b><div>{}</div><code>{}</code>{extra}",
+        escape(message),
+        escape(&crate::palette::truncate(url, 600))
     )
 }
 
@@ -154,13 +195,13 @@ pub fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+        // (`get`: the two after a stray % may be part of a longer letter.)
+        if bytes[i] == b'%'
+            && let Some(Ok(b)) = s.get(i + 1..i + 3).map(|hex| u8::from_str_radix(hex, 16)) {
                 out.push(b);
                 i += 3;
                 continue;
             }
-        }
         out.push(bytes[i]);
         i += 1;
     }
@@ -176,12 +217,34 @@ mod tests {
         assert_eq!(percent_decode("https%3A%2F%2Fexample.com%2Fa%20b%3Fq%3D1"), "https://example.com/a b?q=1");
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(percent_decode("%E2%9C%93"), "✓");
+        assert_eq!(percent_decode("5%aé %é"), "5%aé %é");
+    }
+
+    #[test]
+    fn what_goes_into_a_script_stays_the_same_text() {
+        let text = "a</script><!--<script>\u{2028}\u{2029}\"é";
+        let json = inline(&text);
+        assert!(!json.contains(['<', '\u{2028}', '\u{2029}']));
+        assert_eq!(serde_json::from_str::<String>(&json).unwrap(), text);
+    }
+
+    #[test]
+    fn error_pages_escape_what_they_quote() {
+        let page = failed("<b>", "https://x.test/<script>\"", true, None);
+        assert!(!page.contains("<script>") && !page.contains("cert-proceed"));
+        assert!(failed("m", "u", true, Some("w")).contains("dim://cert-proceed?w"));
+        assert!(crashed("u").contains("dim://reload"));
     }
 
     #[test]
     fn history_page_cannot_be_broken_out_of() {
-        let v = Visit { url: "https://x.test/</script><b>".into(), title: "</script>".into(), visits: 1, last: 1 };
-        let page = history(&[v]);
-        assert_eq!(page.matches("</script>").count(), 1);
+        for title in ["</script>", "<!--<script>", "\u{2028}"] {
+            let v = Visit { url: "https://x.test/</script><b>".into(), title: title.into(), visits: 1, last: 1 };
+            for page in [history(&[v]), start(&[(title.into(), title.into())], false)] {
+                assert_eq!(page.matches("</script>").count(), 1);
+                assert_eq!(page.matches("<script>").count(), 1);
+                assert!(!page.contains("<!--") && !page.contains('\u{2028}'));
+            }
+        }
     }
 }

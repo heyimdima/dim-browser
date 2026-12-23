@@ -1,0 +1,10 @@
+<!doctype html><title>dialogs</title>
+<script>
+const three = () => {
+  alert("one\nwith a second line");
+  document.title = "confirm: " + confirm("two?");
+  alert("three");
+  document.title += ", done";
+};
+onmessage = () => alert("from inside");
+</script>

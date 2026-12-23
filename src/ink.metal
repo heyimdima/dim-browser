@@ -27,7 +27,6 @@ vertex V full(uint i [[vertex_id]]) {
 }
 
 fragment float4 fill(ARGS) { return u.c; }
-fragment float4 copy(ARGS) { return a.sample(S, uv); }
 /// Set how wet everything is, leaving the color.
 fragment float4 level(ARGS) { return float4(a.sample(S, uv).rgb, u.k); }
 

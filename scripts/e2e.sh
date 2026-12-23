@@ -71,10 +71,19 @@ check() { # name expected actual
 until_is() { local n=$(( ${3:-8} * 10 )); while [ $n -gt 0 ]; do [ "$(j "$1")" = "$2" ] && return 0; sleep 0.1; n=$((n-1)); done; return 1; }
 until_ev() { local n=$(( ${3:-8} * 10 )); while [ $n -gt 0 ]; do [ "$(ev "$1")" = "$2" ] && return 0; sleep 0.1; n=$((n-1)); done; return 1; }
 loaded() { sleep 0.25; until_is "a.get('loading')" False "${1:-10}"; }
+# press ID [cmd]: click the element with that id, as the user would.
+press() { q press $(ev "(r=>(r.x+8)+' '+(r.y+r.height/2))(document.getElementById('$1').getBoundingClientRect())" | tr -d '"') $2; }
+# inkj [ink command] -> $WHAT, with s = the ink's state, l = the painting's, h = $HAD
+export HAD
+inkj() { $CTL ink "$@" 2>/dev/null | python3 -c "import json,os,sys;s=json.load(sys.stdin);l=s['live'] or {};h=os.environ.get('HAD');print($WHAT)" 2>/dev/null; }
+until_ink() { local WHAT="$1" n=$(( ${3:-8} * 10 )); while [ $n -gt 0 ]; do [ "$(inkj)" = "$2" ] && return 0; sleep 0.1; n=$((n-1)); done; return 1; }
+files() { find "$DIM_DATA_DIR" -path '*ink/*' -type f | wc -l | tr -d ' '; }
+# until_named ID: the saved session names this ink, and it is alone on disk
+until_named() { local n=80; while [ $n -gt 0 ]; do grep -qs "\"id\": $1\b" "$DIM_DATA_DIR/spaces.json" && [ "$(files)" = 2 ] && return 0; sleep 0.1; n=$((n-1)); done; return 1; }
 # E2E_ONLY may name several sections, space-separated.
 section() { [ -z "$E2E_ONLY" ] || case " $E2E_ONLY " in *" $1 "*) true;; *) false;; esac; }
 launch() {
-  "$DIMW" "$@" > "$TMP/dim.log" 2>&1 &
+  "$DIMW" "$@" >> "$TMP/dim.log" 2>&1 &
   APP_PID=$!
   local n=80; while [ $n -gt 0 ]; do q state && return 0; sleep 0.1; n=$((n-1)); done
   echo "Dim did not start"; cat "$TMP/dim.log"; exit 1
@@ -126,6 +135,23 @@ q settext "$W/two"; q key enter; loaded
 check "navigates the same tab" "2 two" "$(j "str(len(T))+' '+a['title']")"
 fi
 
+if section access; then
+echo "VoiceOver"
+# ax '<python expression>'  with A = [role, name, value] of every control
+ax() { "$CTL" ax | python3 -c "import json,sys; A=json.load(sys.stdin); print($1)"; }
+q open "$W/two"; loaded; q folder new Kept; sleep 0.3
+check "every control has a name" "[]" "$(ax "[a for a in A if not a[1].strip()]")"
+check "tabs say which one is selected" "['two']" "$(ax "[a[1] for a in A if a[0]=='AXRadioButton' and a[2]=='1' and a[1]!='Home']")"
+check "a folder says it is open" "[['AXDisclosureTriangle', 'Kept', '1']]" "$(ax "[a for a in A if a[1]=='Kept']")"
+q ax press Kept; sleep 0.3
+check "and closes when pressed" "['0']" "$(ax "[a[2] for a in A if a[1]=='Kept']")"
+q ax press links; until_is "a['title']" links
+check "pressing a tab goes to it" links "$(j "a['title']")"
+q cmd palette; q type "hard rel"
+check "the palette's rows are read out" True "$(ax "any(a[1].startswith('Hard Reload') for a in A)")"
+q key esc; q cmd last-tab; q cmd close-tab
+fi
+
 if section navigation; then
 echo "navigation"
 q open "$W/"; loaded
@@ -137,6 +163,41 @@ check "forward" two "$(j "a['title']")"
 q cmd zoom-in
 check "zoom shows in status" True "$(j "'110%' in s['status']['info']")"
 q cmd zoom-reset
+q cmd close-tab
+# The address belongs to the page on screen.
+q open "$W/two"; loaded; HOST="127.0.0.1:$PORT"
+q eval "location.href='/hang', 1"; until_is "a['loading']" True 4
+check "a page on its way elsewhere keeps its own address" "$HOST/two True" "$(j "s['status']['address']+' '+str(a['loading'])")"
+q cmd stop; sleep 0.3
+q cmd open-location; q settext "$W/hang"; q key enter; sleep 0.3
+check "where the user goes shows at once" "$HOST/hang True" "$(j "s['status']['address']+' '+str(a['loading'])")"
+q cmd stop; until_is "a['loading']" False 4
+check "and stopping brings the page's own back" "$HOST/two two" "$(j "s['status']['address']+' '+a['title']")"
+q eval "(window.q=window.open('/hang'),q.document.body.innerHTML='not the bank',1)"; sleep 0.4
+check "a new tab a page can write in names no site" "opening… | \"not the bank\"" "$(j "s['status']['address']+' | '+a['url']")$(ev "document.body.innerText")"
+q cmd close-tab
+q eval "location.href='http://127.0.0.1:1/dead', 1"; until_is "a['title']" "Can’t open page" 5
+check "a dead link shows where it led" "http://127.0.0.1:1/dead" "$(j "a['url']")"
+q cmd back; until_is "a['title']" two 4
+check "and Back returns to the page it was on" "two $W/two" "$(j "a['title']+' '+a['url']")"
+q cmd close-tab
+check "this Mac's own pages need no warning" False "$(j "s['status']['not_secure']")"
+q open "http://[::ffff:127.0.0.1]:$PORT/two"; until_is "a['title']" two 5
+check "a page without encryption says so" "Not secure  ·  [::ffff:7f00:1]:$PORT/two True" "$(j "s['status']['address']+' '+str(s['status']['not_secure'])")"
+q cmd close-tab
+# A page whose process goes away (killed here) comes back, but not for ever.
+crash() { kill -9 "$(j "$1['process']")" 2>/dev/null; }
+q open "$W/two?crash"; loaded; crash a; until_is "a['process']>0 and a['title']=='two' and not a['loading']" True 6; sleep 0.3
+check "a crashed page loads again" two "$(j "a['title']")"
+crash a; until_is "a['title']" "Page crashed" 6
+check "one that keeps crashing stops" "Page crashed $W/two?crash" "$(j "a['title']+' '+a['url']")"
+q eval "document.querySelector('a').click(), 1"; until_is "a['title']" two 5
+check "its button loads it once more" two "$(j "a['title']")"
+q cmd new-tab; q settext "$W/"; q key enter; until_is "a['title']" home 5
+crash T[-2]; sleep 0.5
+check "a page that crashes behind another sleeps" "True $W/two?crash home" "$(j "str(T[-2]['sleeping'])+' '+T[-2]['url']+' '+a['title']")"
+q cmd close-tab; q cmd last-tab; until_is "a['title']+str(a['loading'])" twoFalse 5
+check "and wakes when it is shown" "two False" "$(j "a['title']+' '+str(a['sleeping'])")"
 q cmd close-tab
 fi
 
@@ -167,19 +228,82 @@ q open "http://127.0.0.1:1/nothing"; until_is "a['title']" "Can’t open page"
 check "error page" "Can’t open page" "$(j "a['title']")"
 check "error page keeps the address" "http://127.0.0.1:1/nothing" "$(j "a['url']")"
 q cmd close-tab
+q open "$W/links.html"; loaded; N=$(j "len(T)"); press same cmd; until_is "len(T)" $((N+1)) 5; sleep 0.4
+check "⌘-click opens a link behind the page" "$((N+1)) links two" "$(j "str(len(T))+' '+a['title']+' '+T[-1]['title']")"
+press blank; until_is "len(T)" $((N+2)) 5; loaded
+check "a click may open a tab" "$((N+2)) $W/two?blank" "$(j "str(len(T))+' '+a['url']")"
+q cmd close-tab; q cmd last-tab; q cmd close-tab; q cmd last-tab; q cmd close-tab
+# Pop-ups: a click may open one, a page by itself none.
+q open "$W/attacker.html"; loaded; N=$(j "len(T)")
+q eval "later(()=>pop('$W/two')), 1"; until_is "a['title']" refused 6
+check "a page cannot open tabs by itself" "refused $N" "$(j "a['title']+' '+str(len(T))")"
+check "the status line says one was stopped" True "$(j "'pop-up blocked' in s['status']['info']")"
+q cmd open-blocked-popup; until_is "a['title']" two 5
+check "and it can be opened after all" "$((N+1)) $W/two" "$(j "str(len(T))+' '+a['url']")"
+q cmd close-tab
+q eval "(window.one=!!window.open('$W/two'),window.two=!!window.open('$W/two'),1)"; sleep 0.5
+check "one click opens one tab, not many" "$((N+1))" "$(j "len(T)")"
+q cmd close-tab
+check "(the page tried both)" '"true false"' "$(ev "one+' '+two")"
+# An address must not outlive its page.
+q eval "pop('http://127.0.0.1:1/bank'), 1"; until_is "a['title']" "Can’t open page" 5
+check "a pop-up that fails shows its address" "http://127.0.0.1:1/bank" "$(j "a['url']")"
+q cmd prev-tab; check "the page that opened it cannot look inside" '"kept out"' "$(ev "peek()")"
+q eval "send('$W/two'), 1"; q cmd last-tab; until_is "a['title']" two 5
+check "what that page puts there comes with its own address" "$W/two 127.0.0.1:$PORT/two" "$(j "a['url']+' '+s['status']['address']")"
+q cmd close-tab; q cmd close-tab
 fi
 
 if section wheel; then
 echo "mouse wheel"
-q open "$W/two"; loaded
-ev 'document.body.style.height="9000px",window.at=[],window.wheels=[],addEventListener("scroll",()=>at.push(scrollY)),addEventListener("wheel",e=>wheels.push([e.clientX/innerWidth,e.clientY/innerHeight]),{passive:true}),1' >/dev/null
-q wheel -3; sleep 1
-check "a wheel notch scrolls its full distance" 120 "$(ev 'scrollY')"
-check "in many small steps, not one jump" true "$(ev 'at.length > 5 && at.every((y,i)=>y-(at[i-1]||0) < 60)')"
-check "at the pointer" true "$(ev 'wheels.every(([x,y])=>Math.abs(x-.5)<.02 && Math.abs(y-.5)<.02)')"
-q wheel 3; sleep 1
+# With animations, and through the function every real scroll event passes.
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+PROFILE=$DIM_DATA_DIR; export DIM_DATA_DIR="$TMP/wheel"; mkdir -p "$DIM_DATA_DIR"
+DIM_MOTION=1 launch "$W/wheel.html"; until_ev 'typeof reset+document.readyState' '"functioncomplete"'
+# turn DY [DX [KEY [X Y]]]: one notch, and wait for all that comes of it
+turn() { ev 'reset()' >/dev/null; until_ev 'scrollY+box.scrollTop+strip.scrollLeft+snap.scrollTop' 0; ev 'last=0,seen=[],moves=[],1' >/dev/null; q wheel "$@"; until_ev 'quiet()' true; }
+turn -3
+check "a notch scrolls its full distance" 120 "$(ev 'scrollY')"
+check "in many small steps, not one jump" true "$(ev 'moves.length > 5 && moves.every((y,i)=>y-(moves[i-1]||0) < 60)')"
+check "at the pointer" true "$(ev 'seen.every(([,,,x,y])=>Math.abs(x-.5)<.02 && Math.abs(y-.5)<.02)')"
+ev 'last=0' >/dev/null; q wheel 3; until_ev 'quiet()' true
 check "and back" 0 "$(ev 'scrollY')"
-q cmd close-tab
+turn -3 0 shift
+check "with ⇧ it goes sideways, and the page is told of the key" "[120, 0, true]" "$(ev '[scrollX,scrollY,seen.every(e=>e[2])]')"
+turn 0 -3
+check "a wheel that tilts goes sideways too" "[120, 0]" "$(ev '[scrollX,scrollY]')"
+turn -3 0 control
+check "⌃ and the wheel reach the page in one piece" 1 "$(ev 'seen.length')"
+turn -3 0 none 0.15 0.15
+check "a map that takes the wheel hears of a notch once" "[1, 0]" "$(ev '[seen.length,scrollY]')"
+turn -3 0 none 0.15 0.15
+check "and from then on gets it whole" "[[0, 120]]" "$(ev 'seen.map(e=>e.slice(0,2))')"
+turn -3
+check "the page round it scrolls on" 120 "$(ev 'scrollY')"
+turn -3
+check "smoothly" true "$(ev 'moves.length > 5')"
+turn -3 0 none 0.85 0.85
+check "a frame that takes the wheel hears of it once" "[1, 0]" "$(ev '[seen.length,scrollY]')"
+turn -3 0 none 0.85 0.15
+check "a box scrolls by itself" "[120, 0]" "$(ev '[box.scrollTop,scrollY]')"
+ev 'box.scrollTop=1e6,last=0,box.scrollTop-=60,1' >/dev/null; until_ev 'quiet()' true; ev 'last=0' >/dev/null
+q wheel -3 0 none 0.85 0.15; until_ev 'quiet()' true
+check "and at its end does not push the page along" "[true, 0]" "$(ev '[box.scrollHeight-box.clientHeight-box.scrollTop<20,scrollY]')"
+turn -3 0 none 0.5 0.15; until_ev 'snap.scrollTop===snap.clientHeight' true
+check "a box with stops goes to the next" true "$(ev 'snap.scrollTop===snap.clientHeight')"
+WIDE=$(ev innerWidth); q cmd zoom-in; q cmd zoom-in; until_ev "innerWidth<$WIDE" true; turn -3
+check "zoomed in, a notch is as far on the screen" true "$(ev "Math.abs(scrollY*$WIDE/innerWidth-120)<2")"
+q cmd zoom-reset
+q open "$W/wheel.html?deck"; until_ev 'typeof reset+document.readyState' '"functioncomplete"'
+turn -3
+check "a page that does not scroll hears of a notch once" 1 "$(ev 'seen.length')"
+turn -3
+check "and from then on gets it whole" "[[0, 120]]" "$(ev 'seen.map(e=>e.slice(0,2))')"
+q space new Other; q space switch 0; until_is "s['spaces']['active']" 0
+q wheel -3 0 command; until_is "s['spaces']['active']" 1 3
+check "⌘ and the wheel switch spaces" 1 "$(j "s['spaces']['active']")"
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+export DIM_DATA_DIR=$PROFILE; launch "$W/links.html"; loaded
 fi
 
 if section dialogs; then
@@ -198,8 +322,30 @@ if [ -n "$CERT" ]; then
   q open "https://127.0.0.1:$TLS/"; until_is "a['title']" "Can’t open page"
   check "untrusted certificate is refused" "Can’t open page" "$(j "a['title']")"
   check "error page offers to proceed" true "$(ev "!!document.querySelector('a[href^=\"dim://cert-proceed\"]')")"
+  q cmd close-tab
+  # Only the user's own click may accept it. First the page that opened it:
+  q open "$W/attacker.html"; loaded
+  q eval "pop('https://localhost:$TLS/two'), 1"; until_is "a['title']" "Can’t open page"
+  LINK=$(ev "document.querySelector('a').getAttribute('href')" | tr -d '"')
+  check "the link on the error page is different each time" yes "$([ ${#LINK} -gt 40 ] && echo yes)"
+  q cmd prev-tab
+  for link in dim://cert-proceed "$LINK"; do q eval "send('$link'), 1"; sleep 0.4; done
+  check "(the opener did try)" "sent dim://cert-proceed" "$(j "a['title']")"
+  q cmd last-tab; sleep 0.3
+  check "an opener cannot accept a bad certificate" "Can’t open page https://localhost:$TLS/two" "$(j "a['title']+' '+a['url']")"
+  q cmd close-tab
+  # Then a page the user comes back to from the error.
+  q eval "location.href='https://localhost:$TLS/two', 1"; until_is "a['title']" "Can’t open page"
+  q cmd back; until_is "a['title']" tried 5; sleep 0.6
+  check "nor can the page before it" "tried $W/attacker.html" "$(j "a['title']+' '+a['url']")"
+  q cmd close-tab
+  q open "https://127.0.0.1:$TLS/"; until_is "a['title']" "Can’t open page"
   q eval "document.querySelector('a').click(), 1"; until_is "a['title']" home
   check "proceed anyway loads the page" home "$(j "a['title']")"
+  check "which is marked as not secure" "Not secure  ·  127.0.0.1:$TLS True" "$(j "s['status']['address']+' '+str(s['status']['not_secure'])")"
+  q open "https://localhost:$TLS/"; until_is "a['title']" "Can’t open page"
+  check "no other site gets in with it" "Can’t open page" "$(j "a['title']")"
+  q cmd close-tab
   q cmd close-tab
 else
   echo "  skip  certificate checks (no openssl)"
@@ -207,6 +353,37 @@ fi
 q open "$W/links.html"; loaded
 q eval "location.href='dim://cert-proceed', 1"; sleep 0.4
 check "a web page cannot trigger proceed" links "$(j "a['title']")"
+q cmd close-tab
+# alert() and confirm() open a sheet; `dialog N` presses its Nth button.
+q open "$W/dialogs.html"; loaded
+says() { until_is "bool(s['dialog'])" True 5; j "s['dialog'] and '$1'.join([s['dialog']['title'],s['dialog']['text'].replace(chr(10),'/'),' '.join(s['dialog']['buttons']),str(s['dialog']['mute'])])"; }
+q eval "setTimeout(three,10), 1"
+check "a dialog names the site that asks" "127.0.0.1:$PORT says|one/with a second line|OK|False" "$(says "|")"
+q dialog 0; until_is "s['dialog'] and s['dialog']['text']" "two?" 4
+check "the second in a row can be the last" "127.0.0.1:$PORT says|two?|OK Cancel|True" "$(says "|")"
+q dialog 0 mute; until_is "a['title']" "confirm: true, done" 5
+check "after that the page goes on without" "confirm: true, done None" "$(j "a['title']+' '+str(s['dialog'])")"
+q cmd reload; until_is "a['title']" dialogs 5; q eval "setTimeout(three,10), 1"; until_is "bool(s['dialog'])" True 5
+check "loading it anew gives it another chance" True "$(j "bool(s['dialog'])")"
+q dialog 0; until_is "s['dialog'] and s['dialog']['text']" "two?" 4; q dialog 1; until_is "s['dialog'] and s['dialog']['text']" three 4
+q dialog 0; until_is "a['title']" "confirm: false, done" 4
+check "Cancel answers no" "confirm: false, done" "$(j "a['title']")"
+q eval "(document.body.append(Object.assign(document.createElement('iframe'),{src:'http://localhost:$PORT/dialogs.html'})),1)"; sleep 0.6
+q eval "frames[0].postMessage(1,'*'), 1"
+check "one from a page inside says where it is" "localhost:$PORT, inside 127.0.0.1, says" "$(says "|" | cut -d'|' -f1)"
+q dialog 0; until_is "s['dialog']" None 4
+DLG=$(j "a['id']"); q eval "later=setTimeout(three,900), 1"; q cmd select-tab-1; until_is "bool(s['dialog'])" True 5
+check "a tab behind comes to the front to ask" "True $DLG" "$(j "str(bool(s['dialog']))+' '+str(a['id'])")"
+N=$(j "len(T)"); q cmd close-tab; sleep 0.4
+check "closing the tab puts its dialog away" "None $((N-1))" "$(j "str(s['dialog'])+' '+str(len(T))")"
+q open "$W/unsaved.html"; loaded
+q eval "(document.getElementById('t').focus(),document.execCommand('insertText',false,'hi'),1)"
+q cmd open-location; q settext "$W/two"; q key enter; until_is "bool(s['dialog'])" True 5
+check "a page with unsaved changes asks before it is left" "Leave this page? Leave Stay" "$(j "s['dialog']['title']+' '+' '.join(s['dialog']['buttons'])")"
+q dialog 1; sleep 0.4
+check "Stay keeps it, and its address" "unsaved $W/unsaved.html False" "$(j "a['title']+' '+a['url']+' '+str(a['loading'])")"
+q cmd open-location; q settext "$W/two"; q key enter; until_is "bool(s['dialog'])" True 5; q dialog 0; until_is "a['title']" two 5
+check "Leave leaves" two "$(j "a['title']")"
 q cmd close-tab
 fi
 
@@ -221,6 +398,7 @@ n=40; until [ -f "$DIM_DOWNLOAD_DIR/dim-test (2).txt" ] || [ $n -eq 0 ]; do slee
 check "second download does not overwrite" yes "$([ -f "$DIM_DOWNLOAD_DIR/dim-test (2).txt" ] && echo yes)"
 q open "$W/attach"
 n=40; until [ -f "$DIM_DOWNLOAD_DIR/attached.txt" ] || [ $n -eq 0 ]; do sleep 0.1; n=$((n-1)); done
+check "the tab does not stay at a download's address" "" "$(j "a['url']")"
 check "attachment response is saved" attached "$(cat "$DIM_DOWNLOAD_DIR/attached.txt" 2>/dev/null)"
 check "downloads are listed" True "$(j "any(d[0]=='attached.txt' for d in s['downloads'])")"
 q cmd close-tab
@@ -291,6 +469,10 @@ q cmd select-tab-1; q cmd view-source; until_is "len(T)" $((N+1)); sleep 0.4
 check "view source opens the markup in a tab" True "$(j "a['title'].startswith('Source of')")"
 check "and shows it as text" true "$(ev "document.querySelector('pre').textContent.includes('<title>')")"
 q cmd close-tab
+q open "$W/iconpage"; loaded; until_is "a['icon']" True 5
+q cmd select-tab-1; q cmd sleep-other-tabs; sleep 0.5
+check "a tab put to sleep keeps its icon" "True True" "$(j "str(T[-1]['sleeping'])+' '+str(T[-1]['icon'])")"
+q cmd last-tab; loaded; q cmd close-tab
 q cmd select-tab-1; q cmd sleep-other-tabs
 check "sleep other tabs unloads the rest" True "$(j "all(t['sleeping'] for t in T if not t['active'] and t['url'])")"
 q cmd select-tab-2; loaded
@@ -308,6 +490,8 @@ check "the search box filters" '"Nothing matches."' "$(ev "document.querySelecto
 q cmd close-tab
 q cmd select-tab-1; q eval "location.href='dim://history-clear', 1"; sleep 0.4
 q cmd history; until_is "a['title']" History
+q open "$W/oddtitle.html"; loaded; q cmd close-tab; q cmd close-tab; q cmd history; until_is "a['title']" History
+check "a page's title cannot break the list" true "$(ev "[...document.querySelectorAll('.t')].some(t => t.textContent === 'odd <!--<script> </script> title')")"
 check "a web page cannot clear history" True "$([ "$(ev "document.querySelectorAll('.row').length")" -ge 1 ] && echo True)"
 q eval "document.getElementById('clear').click(), 1"; until_ev "document.querySelectorAll('.row').length" 0 4
 check "Clear all empties it" '"No history yet."' "$(ev "document.querySelector('.empty').textContent")"
@@ -318,6 +502,10 @@ q eval "(localStorage.setItem('k','v'), 1)"
 check "a page can store data" '"v"' "$(ev "localStorage.getItem('k')")"
 q cmd clear-site-data; until_is "'cleared data' in s['status']['info']" True 5; loaded
 check "clearing this site's data removes it" null "$(ev "localStorage.getItem('k')")"
+q eval "(localStorage.setItem('k','v'), 1)"; q window private; sleep 0.8
+q cmd clear-all-site-data; until_is "'website data cleared' in s['status']['info']" True 6
+q window close; sleep 0.6; q cmd reload; loaded
+check "a private window's Clear all reaches the ordinary data" null "$(ev "localStorage.getItem('k')")"
 q cmd close-tab
 # moving tabs
 q space new Tmp; q space switch 0
@@ -474,11 +662,38 @@ q open "$W/two"; loaded
 q drag-tab "$(j "next(i for i,t in enumerate(T) if t['active'])")" 60 45
 two() { j "next((i for i,t in enumerate(T) if t['folder'] and t['title']=='two'),-1)"; }
 q click close "$(two)"; sleep 0.3
+check "a sleeping tab keeps no page in memory" 0 "$(j "sum(t['process'] for t in T if t['sleeping'])")"
 check "closing a folder tab once only puts it to sleep" True "$(j "T[$(two)]['folder']==$FID and T[$(two)]['sleeping']")"
 ACTIVE=$(j "a['id']")
 q click close "$(two)"; sleep 0.3
 check "closing it again takes it out of the folder" "-1 $KEPT" "$(two) $(j "sum(1 for t in T if t['folder'])")"
 check "without leaving the page on show" "$ACTIVE" "$(j "a['id']")"
+# Every tab of a space inside one closed folder: nothing to step through.
+q space new Filed; BLANK=$(j "a['id']")
+q open "$W/two?1"; loaded; q open "$W/two?2"; loaded
+q click close "$(j "next(i for i,t in enumerate(T) if t['id']==$BLANK)")"
+q folder new Shut; SHUT=$(j "s['folders'][-1]['id']")
+here() { j "' '.join(str(i) for i,t in enumerate(T) if t['space']==s['spaces']['active'])"; }
+for i in $(here); do q folder put "$i" "$SHUT"; done
+q folder toggle "$SHUT"
+q cmd next-tab
+check "Next Tab works with every tab in a closed folder" "$W/two?1" "$(j "a['url']")"
+q cmd prev-tab
+check "and so does Previous Tab" "$W/two?2" "$(j "a['url']")"
+q cmd select-tab-1; q cmd last-tab; q cmd move-tab-left; q cmd move-tab-right
+check "and the others do no harm" "$W/two?2 2" "$(j "a['url']+' '+str(sum(1 for t in T if t['folder']==$SHUT))")"
+q open "$W/two?3"; loaded; q open "$W/two?4"; loaded
+q cmd next-tab; ONE=$(j "a['url']"); q cmd next-tab
+check "closed folders are skipped when there is more" "$W/two?3 $W/two?4" "$ONE $(j "a['url']")"
+q cmd move-tab-left
+check "moving a tab keeps it on show" "$W/two?4 $W/two?4" "$(j "a['url']") $(ev 'location.href' | tr -d '"')"
+check "and changes places with its neighbour" "$W/two?4 $W/two?3" "$(j "' '.join(t['url'] for t in T if t['space']==s['spaces']['active'] and not t['folder'])")"
+q cmd move-tab-left
+check "but not with a tab in the folder" "$W/two?4 $W/two?3" "$(j "' '.join(t['url'] for t in T if t['space']==s['spaces']['active'] and not t['folder'])")"
+q space delete "$(j "s['spaces']['active']")"
+check "deleting a space takes its folder and tabs next door" "2 True" "$(j "str(sum(1 for t in T if t['folder']==$SHUT))+' '+str(next(f['space'] for f in s['folders'] if f['id']==$SHUT)==next(t['space'] for t in T if t['folder']==$SHUT)==s['spaces']['active'])")"
+q folder delete "$SHUT"
+for i in 1 2 3 4; do q click close "$(j "next(i for i,t in enumerate(T) if t['url']=='$W/two?$i')")"; done
 fi
 
 if section blocker; then
@@ -565,6 +780,24 @@ check "clicking its row closes the panel and opens it" "True False" "$(c ext pop
 q ext panel; q ext cross 0; until_is "len(s['extensions'])" 0
 check "its cross removes it from the open panel" "0 0 False" "$(j "str(len(s['extensions']))+' '+str(len(s['ext_items']))+' '+str(any('Dim Test' in r for r in s['ext_panel']['rows']))")"
 q ext panel; until_is "s['ext_panel']['open']" False 3
+# Two folders of the same name, and one of them updated to ask for more.
+for d in a b; do mkdir -p "$TMP/$d"; cp -R "$HERE/tests/ext/asker" "$TMP/$d/asker"; q ext add "$TMP/$d/asker"; done
+until_is "len(s['extensions'])" 2
+check "extensions from folders of one name have storage of their own" 2 "$(j "len({i['id'] for i in s['ext_items']})")"
+q ext remove 1; until_is "len(s['extensions'])" 1
+can() { q open "$W/two?$1"; loaded; until_ev "!!document.documentElement.dataset.can" true 5; ev "document.documentElement.dataset.can"; q cmd close-tab; }
+check "it can do what was agreed to" '"tabs"' "$(can 1)"
+sed -i '' 's/"tabs"/"tabs", "cookies"/' "$TMP/a/asker/manifest.json"
+q ext toggle 0; q ext toggle 0; until_is "bool(s['dialog'])" True 6
+check "an update that wants more asks" "“Dim Asker” asks for more than before Allow Not Now" "$(j "s['dialog']['title']+' '+' '.join(s['dialog']['buttons'])")"
+check "and says what" True "$(j "'Use: cookies' in s['dialog']['text']")"
+q dialog 1; until_is "s['dialog']" None 4
+check "without a yes it goes on as before" '"tabs"' "$(can 2)"
+q ext toggle 0; q ext toggle 0; until_is "bool(s['dialog'])" True 6; q dialog 0; until_is "s['dialog']" None 4
+check "with a yes it gets it" '"cookies tabs"' "$(can 3)"
+q ext toggle 0; q ext toggle 0; until_is "len(s['extensions'])" 1; sleep 0.5
+check "and is not asked about again" None "$(j "s['dialog']")"
+q ext remove 0; until_is "len(s['extensions'])" 0
 q ext add "$HERE/tests/ext/hello"; until_is "len(s['extensions'])" 1
 check "and it can be added again" 1 "$(j "len(s['ext_items'])")"
 fi
@@ -583,12 +816,57 @@ check "the first window is untouched" "$MAIN_TABS False" "$(j "str(len(T))+' '+s
 q cmd toggle-sidebar; q window focus "$SECOND"
 check "a shared setting applies to every window" True "$(j "s['layout']['vertical']")"
 q cmd toggle-vertical-tabs
-q window private; sleep 0.8
+KNOWN=$(j "len(s['downloads'])")
+q window private; sleep 0.8; PRIVATE=$(j "s['window']['number']")
 check "a private window is marked private" "3 True" "$(j "str(s['windows']['count'])+' '+str(s['windows']['private'])")"
-q open "$W/two?private-visit"; loaded
+PRIVATE=$(j "s['window']['number']"); q open "$W/two?private-visit"; loaded
 check "it loads pages" two "$(j "a['title']")"
+q open "$W/attach?private"; until_is "len(s['downloads'])" 1
+check "its downloads are listed there" 1 "$(j "len(s['downloads'])")"
+HIDDEN=$(j "s['downloads'][0][0]"); sleep 0.5
+q window focus "$MAIN"
+check "and nowhere else" "$KNOWN no" "$(j "len(s['downloads'])") $(grep -qF "$HIDDEN" "$DIM_DATA_DIR/downloads.json" && echo yes || echo no)"
+q window focus "$PRIVATE"
+# What one tab of it signs in to, its other tabs know; nobody else does.
+ICONS() { ls "$DIM_DATA_DIR/icons" 2>/dev/null | wc -l | tr -d ' '; }
+HAD=$(ICONS)
+q open "$W/iconpage?private"; loaded; until_is "a['icon']" True 5
+check "a private tab shows its icon" True "$(j "a['icon']")"
+check "but leaves none on disk" "$HAD" "$(ICONS)"
+q eval "(document.cookie='who=me;path=/',1)"
+q open "$W/two?again"; loaded
+check "private tabs share what they are signed in to" '"who=me"' "$(ev "document.cookie")"
+q eval "(window.open('$W/two?popup'),1)"; until_is "a['url']" "$W/two?popup" 5; loaded
+check "so do pop-ups" '"who=me"' "$(ev "document.cookie")"
+q open "$W/links.html"; loaded; N=$(j "len(T)"); press same cmd; until_is "len(T)" $((N+1)) 5; q cmd last-tab; loaded
+check "and links opened with ⌘-click" "$((N+1)) two \"who=me\"" "$(j "str(len(T))+' '+a['title']") $(ev "document.cookie")"
+q window private; sleep 0.8; q open "$W/two?other"; loaded
+check "another private window starts afresh" '""' "$(ev "document.cookie")"
 q window close; sleep 0.6
+q window focus "$SECOND"; q open "$W/two?normal"; loaded
+check "and ordinary windows learn nothing" '""' "$(ev "document.cookie")"
+q cmd close-tab
+q window private; sleep 0.8; q open "$W/two?fresh"; loaded
+q eval "(document.cookie='p=1;path=/',1)"
+q cmd clear-all-site-data; until_is "'website data cleared' in s['status']['info']" True 6; loaded
+check "clearing all data clears a private window too" '""' "$(ev "document.cookie")"
+q window close; sleep 0.6
+q window focus "$PRIVATE"; q window close; until_is "s['windows']['count']" 2 4
 check "closing it leaves the others" 2 "$(j "s['windows']['count']")"
+# A right-click menu is about the window it was opened in.
+q window focus "$MAIN"; FOLDERS=$(j "len(s['folders'])")
+q context tab 0; q window focus "$SECOND"; q pick "New Folder with This Tab"; sleep 0.3
+check "a menu acts on its own window" "0 $((FOLDERS+1))" "$(j "len(s['folders'])") $(q window focus "$MAIN"; j "len(s['folders'])")"
+q folder cancel; q folder delete "$(j "s['folders'][-1]['id']")"
+q context tab 0; q window focus "$SECOND"
+check "it offers the other window by its page" True "$(q window focus "$MAIN"; c context tab 0 | grep -q "Window with “New Tab”" && echo True)"
+# Closing a window with a folder in it by mistake.
+q window new; sleep 0.5; q open "$W/two?third"; loaded; q folder new Precious; q window close; sleep 0.6
+check "a closed window is gone" 2 "$(j "s['windows']['count']")"
+check "Dim says how to get it back" True "$(for n in "$MAIN" "$SECOND"; do q window focus "$n"; j "'⇧⌘T' in s['status']['info']"; done | sort | tail -1)"
+q cmd reopen-closed-tab; sleep 0.8
+check "reopening brings back its folder and page" "3 Precious True" "$(j "str(s['windows']['count'])+' '+s['folders'][0]['name']+' '+str(any('third' in t['url'] for t in T))")"
+q folder delete "$(j "s['folders'][0]['id']")"; q window close; sleep 0.6
 q window focus "$MAIN"
 fi
 
@@ -614,16 +892,20 @@ check "and keep it open again" True "$(j "s['layout']['sidebar']")"
 ev 'document.getElementById("top").click(),1' >/dev/null; sleep 0.3
 check "and so does choosing the top bar" False "$(j "s['layout']['vertical']")"
 [ "$WAS" = True ] && { ev 'document.getElementById("side").click(),1' >/dev/null; sleep 0.3; }
-inkj() { $CTL ink "$@" | python3 -c "import json,sys;s=json.load(sys.stdin);print(s['shown'],s['tone'])"; }
 ev 'document.getElementById("next").click(),1' >/dev/null
+WHAT="s['shown'],s['tone']"
 check "a tour opened later pours nothing by itself" "False plain" "$(inkj)"
-ev 'document.querySelector("#inks [data-i=\"5\"]").click(),1' >/dev/null; sleep 0.8
+ev 'document.querySelector("#inks [data-i=\"5\"]").click(),1' >/dev/null; until_ink "$WHAT" "True day"
 check "picking an ink dresses the window" "True day" "$(inkj)"
+until_ev 'document.documentElement.className' '"day"'
 check "and the page's text follows it" '"day"' "$(ev 'document.documentElement.className')"
-HAD=$(find "$DIM_DATA_DIR" -path '*ink/*.jpg'); ev 'document.querySelector("main").dispatchEvent(new MouseEvent("click",{bubbles:true,clientX:500,clientY:300})),1' >/dev/null; sleep 0.8
-check "a click on the page adds a drop" yes "$([ "$(find "$DIM_DATA_DIR" -path '*ink/*.jpg')" != "$HAD" ] && echo yes || echo no)"
-ev 'document.querySelector("#inks [data-i=\"-1\"]").click(),1' >/dev/null; sleep 0.4
-check "None goes back to plain" "False plain" "$(inkj)"
+WHAT="s['id']"; HAD=$(inkj)
+ev 'document.querySelector("main").dispatchEvent(new MouseEvent("click",{bubbles:true,clientX:500,clientY:300})),1' >/dev/null; until_ink "str(s['id'])!=h" True
+WHAT="str(s['id'])!=h,s['shown']"; check "a click on the page adds a drop" "True True" "$(inkj)"
+WHAT="s['id']"; until_named "$(inkj)"
+check "and only the new ink stays on disk" 2 "$(files)"
+ev 'document.querySelector("#inks [data-i=\"-1\"]").click(),1' >/dev/null; until_ink "s['shown'],s['tone']" "False plain"
+WHAT="s['shown'],s['tone']"; check "None goes back to plain" "False plain" "$(inkj)"
 ev 'document.querySelector("#engines [data-i=\"1\"]").click(),1' >/dev/null; sleep 0.3
 check "a search engine can be chosen" "https://duckduckgo.com/?q=" "$(python3 -c "import json; print(json.load(open('$DIM_DATA_DIR/config.json'))['search_url'])")"
 ev 'document.querySelector("#engines [data-i=\"0\"]").click(),1' >/dev/null; sleep 0.3
@@ -641,9 +923,11 @@ if section session; then
 echo "quit and restore"
 q open "$W/iconpage"; loaded; until_is "a['icon']" True 5
 q space new Later; q open "$W/two"; loaded
+q open "$W/two?asleep"; loaded; q cmd prev-tab; q cmd sleep-other-tabs; sleep 0.6; q click close "$(j "len(T)-1")"; sleep 0.3
 BEFORE=$(j "str(len(s['spaces']['list']))+' '+str(len(s['folders']))+' '+str(len(s['ext_items']))")
 q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
 check "quit removes the socket" no "$([ -S "$DIM_DATA_DIR/dim.sock" ] && echo yes || echo no)"
+check "putting a tab to sleep is no visit" 1 "$(python3 -c "import json; print(next(v['visits'] for v in json.load(open('$DIM_DATA_DIR/history.json')) if v['url'].endswith('?asleep')))")"
 check "a private window leaves no history" 0 "$(grep -c "private-visit" "$DIM_DATA_DIR/history.json")"
 launch
 sleep 0.8
@@ -660,6 +944,56 @@ check "finished downloads are remembered" True "$(j "any(d[0]=='attached.txt' fo
 q downloads toggle; sleep 0.3
 check "and so is the paused one, still resumable" True "$(j "any(r[0]=='stopped' and r[1].startswith('slow') and r[2].startswith('Paused at') for r in s['dl']['rows'])")"
 q downloads toggle
+
+echo "windows that close, and crashes"
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+WAS_DIR=$DIM_DATA_DIR; export DIM_DATA_DIR="$TMP/closing"; mkdir -p "$DIM_DATA_DIR"; launch
+names() { j "' '.join(x['name'] for x in s['spaces']['list'])"; }
+again() { q quit; wait "$APP_PID" 2>/dev/null; APP_PID=; launch; sleep 0.5; }
+q open "$W/two?first"; loaded; q space new Work; q open "$W/two?work"; loaded; q folder new Papers
+FIRST=$(j "s['window']['number']")
+q window private; sleep 0.5; q window focus "$FIRST"; q window close; sleep 0.6
+check "only the private window is left" "1 True" "$(j "str(s['windows']['count'])+' '+str(s['windows']['private'])")"
+q quit; wait "$APP_PID" 2>/dev/null; launch; sleep 0.5
+check "spaces survive closing their window next to a private one" "1 Home Work Papers" "$(j "s['windows']['count']") $(names) $(j "s['folders'][0]['name']")"
+FIRST=$(j "s['window']['number']"); q window new; sleep 0.5; q open "$W/two?other"; loaded
+q window focus "$FIRST"; q window close; sleep 0.6; q window new; sleep 0.6
+check "and next to an ordinary one: a new window has them" "2 Home Work" "$(j "s['windows']['count']") $(names)"
+q window close; sleep 0.6; again
+check "at the next launch both are there" 2 "$(j "s['windows']['count']")"
+for n in $(j "' '.join(map(str, s['windows']['numbers']))"); do q window focus "$n"; [ "$(names)" = Home ] && q window close; done; sleep 0.6; again
+check "a plain window closed on purpose stays closed" "1 Home Work" "$(j "s['windows']['count']") $(names)"
+sleep 0.5; q open "$W/two?killed"; loaded; sleep 6
+kill -9 "$APP_PID"; wait "$APP_PID" 2>/dev/null; rm -f "$DIM_DATA_DIR/dim.sock"; launch; sleep 0.5
+check "tabs and history survive a crash" "True yes" "$(j "any('killed' in t['url'] for t in T)") $(grep -q "two?killed" "$DIM_DATA_DIR/history.json" && echo yes || echo no)"
+# The blank tab comes first and is not saved.
+q space new Third; q open "$W/two?a"; loaded; q open "$W/two?b"; loaded; q cmd prev-tab; again
+check "the tab that was on show comes back" "$W/two?a" "$(j "a['url']")"
+"$DIMW" > "$TMP/second.log" 2>&1; SECOND_EXIT=$?
+check "a second copy leaves this profile alone" "1 True" "$SECOND_EXIT $(j "s['ok']")"
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+echo '{"spaces":[{"na' > "$DIM_DATA_DIR/spaces.json"; launch; sleep 0.5
+check "a damaged file is kept aside" '{"spaces":[{"na' "$(cat "$DIM_DATA_DIR/spaces.json.bad")"
+check "and Dim says so" True "$(j "'spaces.json.bad' in s['status']['info']")"
+
+echo "quitting while downloading"
+rm -f "$DIM_DOWNLOAD_DIR"/slow*
+q quit-answer keep; q open "$W/slow?quit"; until_is "len(s['downloading'])" 1; q quit; sleep 0.8
+check "Keep Downloading keeps Dim open" 1 "$(j "len(s['downloading'])")"
+q window close; sleep 0.8
+check "also when closing the last window" "1 1" "$(j "str(len(s['downloading']))+' '+str(s['windows']['count'])")"
+q quit-answer quit; q quit; n=60; while kill -0 "$APP_PID" 2>/dev/null && [ $n -gt 0 ]; do sleep 0.1; n=$((n-1)); done
+check "Quit Anyway quits" no "$(kill -0 "$APP_PID" 2>/dev/null && echo yes || echo no)"
+wait "$APP_PID" 2>/dev/null; APP_PID=; launch; q downloads toggle; sleep 0.4
+check "the download is paused at the next launch" "stopped True" "$(j "s['dl']['rows'][0][0]+' '+str(s['dl']['rows'][0][2].startswith('Paused at'))")"
+q downloads act 0; until_is "len(s['downloads'])" 1 12
+check "and can be finished" "4000000 1" "$(stat -f %z "$DIM_DOWNLOAD_DIR/slow.bin" 2>/dev/null) $(j "len(s['dl']['rows'])")"
+q downloads toggle
+q open "$W/slow?crash"; until_is "len(s['downloading'])" 1; sleep 0.5
+kill -9 "$APP_PID"; wait "$APP_PID" 2>/dev/null; rm -f "$DIM_DATA_DIR/dim.sock"; launch; q downloads toggle; sleep 0.4
+check "after a crash it can be started again" "stopped slow (2).bin Failed" "$(j "' '.join(s['dl']['rows'][0])")"
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+export DIM_DATA_DIR=$WAS_DIR; launch
 fi
 
 if section addons; then
@@ -694,22 +1028,64 @@ fi
 
 if section lists; then
 echo "filter lists"
+L="http://localhost:$PORT"; F="$TMP/lists-src"
+# A site for the lists to come from: `lists WORD` puts up a pair that blocks
+# /WORD-easylist and /WORD-easyprivacy anywhere. (Real ones are never short.)
+lists() { mkdir -p "$F"; for f in easylist easyprivacy; do { printf '[Adblock Plus 2.0]\n/%s-%s^\n' "$1" $f; python3 -c "print('! padding\n'*1200)"; } > "$F/$f.txt"; done; }
+# Ask for an address from a page of another site: reached or blocked?
+reach() { ev "window.r='',fetch('$1',{mode:'no-cors'}).then(()=>r='reached',()=>r='blocked'),1" >/dev/null; until_ev "r!==''" true 5; ev "r" | tr -d '"'; }
+relaunch() { [ -n "$APP_PID" ] && { q quit; wait "$APP_PID" 2>/dev/null; APP_PID=; }; DIM_FILTER_LISTS="${1:-file://$F}" launch; q open "$L/two"; loaded; }
+fresh() { q quit; wait "$APP_PID" 2>/dev/null; APP_PID=; export DIM_DATA_DIR="$TMP/$1"; mkdir -p "$DIM_DATA_DIR/filters"; }
+in_force() { until_is "str(s['blocker']['full_lists'])+' '+str(s['blocker']['building'])" "${1:-1} False" 15; }
+
 # Lists on disk that are newer than the compiled ones, so the old go.
-q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
-export DIM_DATA_DIR="$TMP/lists"; mkdir -p "$DIM_DATA_DIR/filters"
-for f in easylist easyprivacy; do printf '[Adblock Plus 2.0]\n||ads-%s.example^\n' $f > "$DIM_DATA_DIR/filters/$f.txt"; done
+fresh lists
+for f in easylist easyprivacy; do printf '[Adblock Plus 2.0]\n/old-%s^\n' $f > "$DIM_DATA_DIR/filters/$f.txt"; done
 echo "dim-full-old-0" > "$DIM_DATA_DIR/filters/active.txt"
-DIM_FILTER_LISTS=1 launch; until_is "s['blocker']['full_lists']" 1 10; sleep 1
+echo "127.0.0.1/mine # my own" > "$DIM_DATA_DIR/blocklist.txt"
+relaunch; in_force; loaded
 check "updated lists replace the old ones" "1 False" "$(j "str(s['blocker']['full_lists'])+' '+str(s['blocker']['building'])")"
 check "and Dim is still running" yes "$(kill -0 "$APP_PID" 2>/dev/null && echo yes || echo no)"
+q cmd reload; loaded
+check "what is on a list is blocked" "blocked blocked reached" "$(reach "$W/old-easylist") $(reach "$W/old-easyprivacy") $(reach "$W/two")"
+check "and so are the hosts in blocklist.txt" blocked "$(reach "$W/mine")"
+ev "window.ws={},['mine','other'].forEach(n=>{const s=new WebSocket('ws://127.0.0.1:$PORT/'+n);s.onopen=()=>ws[n]='open';s.onerror=()=>ws[n]=ws[n]||'blocked'}),1" >/dev/null; until_ev "Object.keys(ws).length" 2 5
+check "web sockets too" '"blocked open"' "$(ev "ws.mine+' '+ws.other")"
+IDS=$(cat "$DIM_DATA_DIR/filters/active.txt")
+q settings open; q settings set block off; q cmd reload; loaded
+check "with blocking off nothing is stopped" "reached reached 0" "$(reach "$W/old-easylist") $(reach "$W/mine") $(j "a['blocked']")"
+q settings set block on; q settings close; q cmd reload; loaded
+check "and with it on again it is" "blocked blocked" "$(reach "$W/old-easylist") $(reach "$W/mine")"
+
+# Old lists, and a network that answers with its sign-in page.
+lists new; for f in easylist easyprivacy; do echo "<html>Sign in" > "$F/$f.txt"; touch -t 202001010000 "$DIM_DATA_DIR/filters/$f.txt"; done
+relaunch; in_force
+check "a refresh that fails keeps the lists there are" "$IDS blocked" "$(cat "$DIM_DATA_DIR/filters/active.txt") $(reach "$W/old-easylist")"
+lists new; q wake; until [ "$(cat "$DIM_DATA_DIR/filters/active.txt")" != "$IDS" ] || [ $((n=${n:-150}-1)) -le 0 ]; do sleep 0.1; done; in_force; q cmd reload; loaded
+check "they are refreshed while Dim runs, after waking" "blocked reached" "$(reach "$W/new-easylist") $(reach "$W/old-easylist")"
+# One damaged on disk, though not old.
+echo "<html>" > "$DIM_DATA_DIR/filters/easylist.txt"; relaunch; in_force
+until grep -q Adblock "$DIM_DATA_DIR/filters/easylist.txt" || [ $((m=${m:-100}-1)) -le 0 ]; do sleep 0.1; done
+check "a damaged list is fetched again" yes "$(grep -q Adblock "$DIM_DATA_DIR/filters/easylist.txt" && echo yes || echo no)"
+
+# The first launch, without a network.
+fresh offline; rm -rf "$F"; relaunch; until_is "s['blocker']['building']" False 10
+q eval "fetch('https://ad.doubleclick.net/x',{mode:'no-cors'}).catch(()=>0), 1"; until_is "a['blocked']" 1 5
+check "offline at first, the built-in hosts are blocked" "0 1" "$(j "str(s['blocker']['full_lists'])+' '+str(a['blocked'])")"
+lists late; q wake; in_force; q cmd reload; loaded
+check "the lists follow once there is a network" "1 blocked" "$(j "s['blocker']['full_lists']") $(reach "$W/late-easylist")"
+
+# Blocking switched off before the first launch.
+fresh off; echo '{"block_trackers":false,"onboarded":true}' > "$DIM_DATA_DIR/config.json"; relaunch; q wake; sleep 1
+check "with blocking off no list is fetched" "" "$(ls "$DIM_DATA_DIR/filters")"
+q settings open; q settings set block on; q settings close; in_force
+check "switching it on fetches them" 1 "$(j "s['blocker']['full_lists']")"
 fi
 
 if section ink; then
 echo "ink themes"
 q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
 export DIM_DATA_DIR="$TMP/painted"; mkdir -p "$DIM_DATA_DIR"; launch
-inkj() { $CTL ink "$@" | python3 -c "import json,sys;s=json.load(sys.stdin);l=s['live'] or {};print($WHAT)"; }
-files() { find "$DIM_DATA_DIR" -path '*ink/*' -type f | wc -l | tr -d ' '; }
 WHAT="s['shown'],s['glass'],s['tone']"
 check "a space starts with plain glass" "False True plain" "$(inkj)"
 WHAT="s['page'],s['glass'],l['undo']"
@@ -741,20 +1117,94 @@ check "and is remembered" "0.0 False" "$(inkj open)"
 WHAT="s['opacity'],s['tone'],s['page']"
 q ink knob 4 0.3
 check "the ink can be made fainter without painting it again" "0.3 night 1" "$(inkj close)"
+sleep 1.3
 check "that is saved with the space" 0.3 "$(python3 -c "import json; print(json.load(open('$DIM_DATA_DIR/spaces.json'))['spaces'][0]['ink']['opacity'])")"
 q ink open
 q ink drop 500 500; q ink close; q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
 check "painting again replaces the old files" 2 "$(files)"
 WHAT="s['shown'],s['page'],s['tone']"
-launch; q cmd new-private-window; sleep 0.5; q ink open; q ink drop 400 300
+launch; q cmd new-private-window; until_is "s['windows']['count']" 2; q ink open; q ink drop 400 300
 check "a private window can have one" "True 1 night" "$(inkj close)"
+q cmd close-tab; until_is "s['windows']['count']" 1; q window focus "$(j "s['windows']['numbers'][-1]")"
 check "which is never written down" 2 "$(files)"
-q cmd close-tab; q window focus "$(j "s['windows']['numbers'][-1]")"
+
+# Whatever goes wrong, the ink from before is still there.
+WHAT="s['id']"; HAD=$(inkj)
+q ink open; q ink drop 700 300; q ink fail
+WHAT="str(s['id'])==h,s['shown'],s['page']"
+check "if the graphics chip fails the ink stays as it was" "True True 1" "$(inkj close)"
+check "and Dim says so" True "$(j "'graphics chip' in s['status']['info']")"
+chmod a-w "$DIM_DATA_DIR/ink"; q ink open; q ink drop 700 300
+WHAT="str(s['id'])!=h,s['shown']"
+check "ink that cannot be written still shows" "True True" "$(inkj close)"
+until_is "'could not be saved' in s['status']['info']" True
+check "with a word about it" True "$(j "'could not be saved' in s['status']['info']")"
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=; chmod u+w "$DIM_DATA_DIR/ink"
+check "and the one before is kept" 2 "$(files)"
+launch; WHAT="str(s['id'])==h,s['shown']"
+check "for the next start" "True True" "$(inkj)"
+q ink open; q ink drop 100 700; q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+DIM_TEST_MANAGED=1 launch; WHAT="str(s['id'])!=h,s['shown']"
+check "ink that is wet when Dim quits is kept" "True True 2" "$(inkj) $(files)"
+
+# As on a Mac whose graphics chip has memory of its own.
+q ink open; q ink knob 3 0.5; q ink dye 0; q ink knob 1 1; for at in "60 80" "60 400" "300 60" "700 60" "60 700" "1100 60" "200 250"; do q ink drop $at; done
+WHAT="s['shown'],s['tone']"
+check "ink works where memory is not shared" "True day" "$(inkj close)"
+
+echo "ink and accessibility"
+WHAT="s['shown'],s['glass'],s['tone']"
+check "Reduce Transparency: plain bars" "False True plain" "$(inkj sight 1 0)"
+check "and back, as soon as it is off" "True False day" "$(inkj sight 0 0)"
+WHAT="s['text']"; HAD=$(inkj); WHAT="s['text']!=h"
+check "Increase Contrast: stronger text" True "$(inkj sight 0 1)"
+q ink sight 0 0; q ink open
+WHAT="s['focus'].split('|')[0]"
+check "Tab goes through the panel" "AXGroup AXSlider AXRadioButton AXSlider AXSlider AXSlider AXSlider AXButton" "$(echo $(inkj; for n in 1 2 3 4 5 6 7; do inkj tab; done))"
+q ink close; q ink open; q ink tab; WHAT="s['focus']"; HAD=$(inkj); q ink less; until_ink "s['focus']!=h" True
+WHAT="int(s['focus'].split('|')[2][:-1])-int(h.split('|')[2][:-1])"
+check "the arrow keys turn a dial" -5 "$(inkj)"
+q ink tab; WHAT="s['focus']"; HAD=$(inkj); q ink less; until_ink "s['focus']!=h" True
+WHAT="s['focus'].startswith('AXRadioButton|'),s['focus']!=h"
+check "and go through the inks" "True True" "$(inkj)"
+q ink close
 q ink remove
 q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
 launch
 WHAT="s['shown'],s['glass'],s['tone']"
 check "removing it brings the glass back" "False True plain 0" "$(inkj) $(files)"
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+
+echo "ink in motion"
+export DIM_DATA_DIR="$TMP/moving"; mkdir -p "$DIM_DATA_DIR"; DIM_MOTION=1 launch
+q ink open; until_ink "s['page']<0.1" True; q ink down 300 300
+for x in 360 420 480 540 600 660; do q ink move $x 330; done; q ink up
+until_ink "l['wet']>0" True; WHAT="l['running'],l['wet']>0"
+check "a stir sets the ink moving" "True True" "$(inkj)"
+until_ink "l['running'],l['wet']" "False 0.0" 30
+WHAT="l['running'],l['wet']"
+check "it dries, and then costs nothing" "False 0.0" "$(inkj)"
+q ink drop 500 500; WHAT="l['running']"
+check "a drop wets it again" True "$(inkj)"
+WHAT="s['id']>0,s['shown']"; check "closed while wet it is kept" "True True" "$(inkj close)"
+WHAT="s['id']"; until_named "$(inkj)"; check "on disk too" 2 "$(files)"
+HAD=$(inkj); q ink open; q ink drop 600 500; q ink fail; until_ink "s['live'] is None" True
+WHAT="s['live'],str(s['id'])==h,s['shown']"
+check "a graphics chip that fails ends the painting, not the ink" "None True True" "$(inkj)"
+WHAT="s['live'] is None"; check "and it can be tried again" False "$(inkj open)"; q ink close
+q ink remove; q cmd welcome; until_is "a['title']" "Welcome to Dim" 5; ev 'document.getElementById("next").click(),1' >/dev/null
+ev 'document.querySelector("#inks [data-i=\"5\"]").click(),1' >/dev/null
+until_ink "l.get('running')" True; WHAT="l.get('running')"
+check "the tour pours while one watches" True "$(inkj)"
+until_ink "s['live'] is None and s['shown']" True 30
+WHAT="s['live'],s['shown']"; check "and lets it dry" "None True" "$(inkj)"
+WHAT="s['id']"; until_named "$(inkj)"
+q space new A; q space new B; until_ink "s['shown'],s['ready']" "False 0"; q space switch 0; until_ink "s['shown'],s['glass']" "True False"
+WHAT="s['shown'],s['glass'],s['ready']"
+check "jumping past a space brings its ink" "True False 1" "$(inkj)"
+q space switch 2; until_ink "s['shown'],s['ready']" "False 0"; rm "$DIM_DATA_DIR"/ink/*.jpg; q space switch 0; sleep 0.5
+WHAT="s['glass'],s['tone']"
+check "ink whose picture is gone leaves plain glass" "True plain" "$(inkj)"
 fi
 
 if section keeper; then
@@ -770,6 +1220,30 @@ check "an extension's database is left alone" "?1-kept" "$(j "next(('?'+t['url']
 q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
 launch; until_is "any('?2-' in t['url'] for t in T)" True 14
 check "and is still there after a restart" True "$(j "any('?2-kept' in t['url'] for t in T)")"
+# extdata [forget]: what WebKit keeps on disk for it; `forget` drops the last crumb.
+KID=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[0]['id'])" "$DIM_DATA_DIR/extensions/extensions.json")
+extdata() { python3 -I - "$KID" "$1" <<'P'
+import glob,os,re,shutil,sys
+if re.fullmatch(r"dim-[0-9a-f-]{36}",sys.argv[1]):
+    for d in glob.glob(os.path.expanduser(f"~/Library/WebKit/dim/WebExtensions/*/{sys.argv[1]}")):
+        print(*sorted(os.listdir(d)))
+        if sys.argv[2:]==["forget"]: shutil.rmtree(d)
+P
+}
+check "what it stores is on disk" True "$(extdata | grep -q LocalStorage && echo True)"
+q ext remove 0; n=50; while extdata | grep -q LocalStorage && [ $n -gt 0 ]; do sleep 0.1; n=$((n-1)); done
+check "removing it deletes that" "" "$(extdata | grep -o LocalStorage | head -1)"
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=; extdata forget >/dev/null; launch
+# People clear what websites stored, not what their password manager did.
+# In a profile that keeps nothing, so that nothing real can be cleared.
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+export DIM_DATA_DIR="$TMP/cleared" DIM_EPHEMERAL=1; mkdir -p "$DIM_DATA_DIR"
+launch; q ext add "$KEEPER"; until_is "any('?1-kept' in t['url'] for t in T)" True 14
+q open "$W/two"; loaded; q eval "(localStorage.setItem('k','v'), 1)"
+q cmd clear-all-site-data; until_is "'website data cleared' in s['status']['info']" True 8; q cmd reload; loaded
+check "clearing all website data clears sites" null "$(ev "localStorage.getItem('k')")"
+q ext toggle 0; q ext toggle 0; until_is "any('?2-' in t['url'] for t in T)" True 14
+check "but not what an extension keeps" True "$(j "any('?2-kept' in t['url'] for t in T)")"
 fi
 
 echo

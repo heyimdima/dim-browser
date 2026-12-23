@@ -5,7 +5,7 @@ use crate::{
     commands::{Command, PaletteMode},
     fuzzy::Query,
     omnibox::{self, Input},
-    store::{Bookmark, Visit},
+    store::Visit,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,34 +24,17 @@ pub struct Item {
     pub action: Action,
     pub title: String,
     pub detail: String,
-    /// A bookmarked page (shown with ★).
-    pub starred: bool,
 }
 
 impl Item {
     pub fn icon(&self) -> &'static str {
         match self.action {
-            _ if self.starred => "★",
             Action::Command(_) => "›",
             Action::SwitchTab(_) => "⇥",
             Action::Open(_) => "↗",
             Action::Reveal(_) => "↓",
             Action::CancelDownload(_) => "×",
         }
-    }
-
-    /// One palette row for a monospace font `cols` wide:
-    /// "› Title ........................ detail"
-    pub fn label(&self, cols: usize) -> String {
-        let icon = self.icon();
-        let detail = truncate(&self.detail, (cols / 2).saturating_sub(4));
-        let room = cols.saturating_sub(4 + detail.chars().count() + 2);
-        let title = truncate(&self.title, room.max(8));
-        if detail.is_empty() {
-            return format!("{icon}  {title}");
-        }
-        let pad = cols.saturating_sub(3 + title.chars().count() + detail.chars().count()).max(2);
-        format!("{icon}  {title}{}{detail}", " ".repeat(pad))
     }
 }
 
@@ -76,20 +59,53 @@ pub struct TabInfo<'a> {
 pub struct Sources<'a> {
     pub tabs: &'a [TabInfo<'a>],
     pub history: &'a [Visit],
-    pub bookmarks: &'a [Bookmark],
     /// (file name, full path) of finished downloads, newest first.
     pub downloads: &'a [(String, String)],
     /// (label, key) of downloads still running.
     pub active_downloads: &'a [(String, usize)],
 }
 
+/// Something that matched. Its row is only written once it made the list:
+/// a letter or two match most of a long history.
+enum Found<'a> {
+    Tab(&'a TabInfo<'a>),
+    Command(&'static (Command, &'static str, &'static str)),
+    Visit(&'a Visit),
+    Running(&'a (String, usize)),
+    Download(&'a (String, String)),
+}
+
+impl Found<'_> {
+    fn item(&self) -> Item {
+        match self {
+            Found::Tab(t) => Item {
+                action: Action::SwitchTab(t.id),
+                title: if t.title.is_empty() { "Untitled".into() } else { t.title.into() },
+                detail: omnibox::display_url(t.url),
+            },
+            Found::Command((cmd, title, keys)) => Item { action: Action::Command(*cmd), title: (*title).into(), detail: (*keys).into() },
+            Found::Visit(v) => Item {
+                action: Action::Open(v.url.clone()),
+                title: if v.title.is_empty() { omnibox::display_url(&v.url) } else { v.title.clone() },
+                detail: omnibox::display_url(&v.url),
+            },
+            Found::Running((label, key)) => Item { action: Action::CancelDownload(*key), title: cancel_title(label), detail: String::new() },
+            Found::Download((name, path)) => Item { action: Action::Reveal(path.clone()), title: name.clone(), detail: "show in Finder".into() },
+        }
+    }
+}
+
+fn cancel_title(label: &str) -> String {
+    format!("Cancel Download: {label}")
+}
+
 pub fn build(mode: PaletteMode, text: &str, src: &Sources, limit: usize, now: u64) -> Vec<Item> {
-    let Sources { tabs, history, bookmarks, downloads, active_downloads } = *src;
+    let Sources { tabs, history, downloads, active_downloads } = *src;
     if mode == PaletteMode::Find {
         return Vec::new();
     }
     let query = Query::new(text);
-    let mut scored: Vec<(f64, Item)> = Vec::new();
+    let mut scored: Vec<(f64, Found)> = Vec::new();
 
     // A typed URL or search is always the first suggestion in URL modes.
     let direct = (!text.trim().is_empty()).then(|| {
@@ -98,135 +114,52 @@ pub fn build(mode: PaletteMode, text: &str, src: &Sources, limit: usize, now: u6
             Input::Url(u) => format!("Go to {}", omnibox::display_url(u)),
             Input::Search(q) => format!("Search {} for “{q}”", omnibox::search_name()),
         };
-        Item {
-            action: Action::Open(input.to_url()),
-            title,
-            detail: String::new(),
-            starred: false,
-        }
+        Item { action: Action::Open(input.to_url()), title, detail: String::new() }
     });
-    let direct_first = matches!(mode, PaletteMode::Navigate | PaletteMode::NewTab)
-        || direct
-            .as_ref()
-            .is_some_and(|d| d.title.starts_with("Go to"));
+    let direct_first = matches!(mode, PaletteMode::Navigate | PaletteMode::NewTab) || direct.as_ref().is_some_and(|d| d.title.starts_with("Go to"));
 
     if mode == PaletteMode::All {
-        for t in tabs {
-            let hay = format!("{} {}", t.title, t.url);
-            if let Some(s) = query.score(&hay) {
-                scored.push((
-                    s as f64 + 40.0,
-                    Item {
-                        action: Action::SwitchTab(t.id),
-                        title: if t.title.is_empty() { "Untitled".into() } else { t.title.into() },
-                        detail: omnibox::display_url(t.url),
-                        starred: false,
-                    },
-                ));
-            }
-        }
-        for (cmd, title, keys) in Command::LISTED {
-            if let Some(s) = query.score(title) {
-                let bonus = if query.is_empty() { 0.0 } else { 30.0 };
-                scored.push((
-                    s as f64 + bonus,
-                    Item {
-                        action: Action::Command(*cmd),
-                        title: (*title).into(),
-                        detail: (*keys).into(),
-                        starred: false,
-                    },
-                ));
-            }
-        }
+        scored.extend(tabs.iter().filter_map(|t| Some((query.score_two(t.title, t.url)? as f64 + 40.0, Found::Tab(t)))));
+        let bonus = if query.is_empty() { 0.0 } else { 30.0 };
+        scored.extend(Command::LISTED.iter().filter_map(|c| Some((query.score(c.1)? as f64 + bonus, Found::Command(c)))));
     }
-
     if !query.is_empty() || mode != PaletteMode::All {
         // An open tab beats a history entry for the same page.
-        let open: std::collections::HashSet<&str> = if mode == PaletteMode::All {
-            tabs.iter().map(|t| t.url).collect()
-        } else {
-            Default::default()
-        };
-        for v in history.iter().filter(|v| !open.contains(v.url.as_str())) {
-            let hay = format!("{} {}", v.title, omnibox::display_url(&v.url));
-            if let Some(s) = query.score(&hay) {
-                scored.push((
-                    s as f64 + v.rank(now).ln() * 6.0,
-                    Item {
-                        action: Action::Open(v.url.clone()),
-                        title: if v.title.is_empty() {
-                            omnibox::display_url(&v.url)
-                        } else {
-                            v.title.clone()
-                        },
-                        detail: omnibox::display_url(&v.url),
-                        starred: false,
-                    },
-                ));
-            }
-        }
-        // Bookmarks outrank plain history.
-        for b in bookmarks.iter().filter(|b| !open.contains(b.url.as_str())) {
-            let hay = format!("{} {}", b.title, omnibox::display_url(&b.url));
-            if let Some(s) = query.score(&hay) {
-                scored.push((
-                    s as f64 + 28.0,
-                    Item {
-                        action: Action::Open(b.url.clone()),
-                        title: if b.title.is_empty() { omnibox::display_url(&b.url) } else { b.title.clone() },
-                        detail: omnibox::display_url(&b.url),
-                        starred: true,
-                    },
-                ));
-            }
-        }
+        let open: std::collections::HashSet<&str> = if mode == PaletteMode::All { tabs.iter().map(|t| t.url).collect() } else { Default::default() };
+        scored.extend(history.iter().filter_map(|v| {
+            let s = query.score_two(&v.title, omnibox::short_url(&v.url))?;
+            (!open.contains(v.url.as_str())).then(|| (s as f64 + v.rank(now).ln() * 6.0, Found::Visit(v)))
+        }));
     }
-    // Running downloads lead the list, so cancelling one is a keystroke away.
     if mode == PaletteMode::All {
-        for (label, key) in active_downloads {
-            let title = format!("Cancel Download: {label}");
-            let score = if query.is_empty() { Some(0) } else { query.score(&title) };
-            if let Some(s) = score {
-                scored.push((
-                    s as f64 + 5000.0,
-                    Item { action: Action::CancelDownload(*key), title, detail: String::new(), starred: false },
-                ));
-            }
-        }
-    }
-    if mode == PaletteMode::All && !query.is_empty() {
-        for (name, path) in downloads {
-            if let Some(s) = query.score(&format!("{name} download")) {
-                scored.push((
-                    s as f64 + 10.0,
-                    Item {
-                        action: Action::Reveal(path.clone()),
-                        title: name.clone(),
-                        detail: "show in Finder".into(),
-                        starred: false,
-                    },
-                ));
-            }
+        // Running downloads lead the list, so cancelling one is a keystroke away.
+        scored.extend(active_downloads.iter().filter_map(|d| Some((query.score(&cancel_title(&d.0))? as f64 + 5000.0, Found::Running(d)))));
+        if !query.is_empty() {
+            scored.extend(downloads.iter().filter_map(|d| Some((query.score_two(&d.0, "download")? as f64 + 10.0, Found::Download(d)))));
         }
     }
 
-    // Stable: ties keep insertion order (tabs, commands, history).
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut out: Vec<Item> = Vec::with_capacity(limit);
+    // Only the best few are needed, in order; ties keep the order above
+    // (tabs, commands, history). One more than fit, as a page that is also
+    // the direct suggestion drops out.
+    let mut order: Vec<usize> = (0..scored.len()).collect();
+    let best = |a: &usize, b: &usize| scored[*b].0.total_cmp(&scored[*a].0).then(a.cmp(b));
+    if order.len() > limit + 1 {
+        order.select_nth_unstable_by(limit, best);
+        order.truncate(limit + 1);
+    }
+    order.sort_unstable_by(best);
+    let mut out: Vec<Item> = Vec::with_capacity(limit + 1);
     if let Some(d) = direct.clone().filter(|_| direct_first) {
         out.push(d);
     }
-    for (_, item) in scored {
+    for item in order.iter().map(|&i| scored[i].1.item()) {
         if out.len() >= limit {
             break;
         }
-        if let Action::Open(u) = &item.action {
-            if out.iter().any(|o| o.action == Action::Open(u.clone())) {
-                continue;
-            }
+        if !out.iter().any(|o| matches!(o.action, Action::Open(_)) && o.action == item.action) {
+            out.push(item);
         }
-        out.push(item);
     }
     if let Some(d) = direct.filter(|_| !direct_first) {
         // Searches go last in ⌘K so commands/tabs win, but must stay reachable.
@@ -247,25 +180,12 @@ mod tests {
     }
 
     #[test]
-    fn bookmarks_outrank_history_and_are_starred() {
-        let h = vec![Visit { url: "https://docs.rs/".into(), title: "Docs.rs".into(), visits: 1, last: 0 }];
-        let b = vec![Bookmark { url: "https://docs.rs/".into(), title: "Docs.rs".into() }];
-        let s = Sources { history: &h, bookmarks: &b, ..Default::default() };
-        let items = build(PaletteMode::All, "docs", &s, 9, 0);
-        let hits: Vec<_> = items.iter().filter(|i| i.title == "Docs.rs").collect();
-        assert_eq!(hits.len(), 1);
-        assert!(hits[0].starred);
-    }
-
-    #[test]
     fn all_mode_finds_commands_and_tabs() {
         let tabs = [TabInfo { id: 7, title: "Zed — The editor", url: "https://zed.dev/" }];
         let items = build(PaletteMode::All, "reload", &src(&tabs, &[]), 9, 0);
         assert_eq!(items[0].action, Action::Command(Command::Reload));
         // Search fallback is still reachable.
         assert!(matches!(items.last().unwrap().action, Action::Open(_)));
-        // Rows are padded so details line up on the right.
-        assert_eq!(items[0].label(40).chars().count(), 40);
 
         let items = build(PaletteMode::All, "zed", &src(&tabs, &[]), 9, 0);
         assert_eq!(items[0].action, Action::SwitchTab(7));
@@ -291,5 +211,29 @@ mod tests {
         let h = vec![Visit { url: "https://a.com".into(), title: "A".into(), visits: 3, last: 0 }];
         let items = build(PaletteMode::NewTab, "a.com", &src(&[], &h), 9, 0);
         assert_eq!(items.len(), 1);
+    }
+
+    /// The best of a long history, best first, and the same as sorting it all.
+    #[test]
+    fn best_of_many() {
+        let h: Vec<Visit> = (0..3000).map(|i| Visit { url: format!("https://site.com/{i}"), title: format!("Page {i}"), visits: i % 97 + 1, last: 0 }).collect();
+        let items = build(PaletteMode::All, "page", &src(&[], &h), 9, 0);
+        assert_eq!(items.len(), 9);
+        // The most visited, the earliest first; then the web search.
+        assert_eq!(items[0].title, "Page 96");
+        assert_eq!(items[1].title, "Page 193");
+        assert!(items[8].title.starts_with("Search"));
+    }
+
+    /// How long a key press takes: `cargo test --release -- --ignored --nocapture speed`
+    #[test]
+    #[ignore = "a measurement"]
+    fn speed() {
+        let h: Vec<Visit> = (0..20_000).map(|i| Visit { url: format!("https://site{}.example.com/some/path/{i}", i % 400), title: format!("Article {i} about browsers and speed"), visits: i % 9 + 1, last: 0 }).collect();
+        for q in ["a", "article", "browsers spe", "qzx"] {
+            let t = std::time::Instant::now();
+            build(PaletteMode::All, q, &src(&[], &h), 9, 0);
+            println!("{q:14} {:?}", t.elapsed());
+        }
     }
 }

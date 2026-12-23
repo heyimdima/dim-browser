@@ -1,6 +1,7 @@
 // Counts its starts in a database and says whether the database stays open.
 // WebKit's tracking prevention would delete it about 5 seconds after launch,
 // once the extension has talked to a server, as this does.
+chrome.storage.local.set({ note: "x".repeat(2000) });
 fetch("SERVER/two").catch(() => {});
 const open = indexedDB.open("keeper", 1);
 open.onupgradeneeded = () => open.result.createObjectStore("starts", { autoIncrement: true });

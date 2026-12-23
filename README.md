@@ -8,14 +8,15 @@ with AppKit; pages are rendered by WebKit, the engine built into macOS.
 - **Folders** that keep tabs like bookmarks: closing a kept tab puts it to sleep at its saved address; closing it again removes it.
 - **Tabs on top or in a sidebar** that docks, resizes, hides, and floats back at the left edge.
 - **Ink themes**: drop dye into liquid and stir it with the pointer; it dries into the background of that space. Adjust flow, light, grain and opacity, and text keeps itself readable. Right-click a space, or find "Ink Theme for This Space" in the palette.
-- **Ad and tracker blocking** from EasyList and EasyPrivacy, compiled into WebKit's own blocker.
+- **Ad and tracker blocking** from EasyList and EasyPrivacy, compiled into WebKit's own blocker. Windows a page opens without a click are blocked too, and can be opened from the palette.
 - **Web extensions**, including ones installed for Safari, with a consent prompt and a panel to open, switch off or remove them.
-- **Windows and private windows**: each window has its own tabs and spaces; a private window keeps no history and forgets its site data.
+- **Windows and private windows**: each window has its own tabs and spaces; a private window keeps no history and forgets its site data. `⇧⌘T` also brings back a closed window with its spaces.
 - **Start page** with a search box and your most-visited sites, and a short first-run tour you can skip (reopen it from the palette: "Welcome Tour").
 - **History page** (`⌘Y`) with search and per-entry removal; site data can be cleared for one site or all.
 - **Site permissions**: camera, microphone and location are asked per site and listed in Settings.
 - **Subtle motion** when switching spaces, moving tabs, opening the sidebar and scrolling pages with a mouse wheel, with a light trackpad tap for spaces and tabs (one short duration throughout; off in Settings, and off when the system's Reduce Motion is on).
-- **Terminal-style status line**: address, load time, blocked count, download progress.
+- **VoiceOver**: every control has a name, and the palette says what is selected.
+- **Terminal-style status line**: address (marked "Not secure" when it is), load time, blocked count, download progress.
 - **Downloads panel** from the button at the bottom right: speed, pause and resume, show in Finder.
 
 Requires macOS 15.4 or later, on Apple silicon or Intel.
@@ -67,10 +68,17 @@ Everything lives in `~/Library/Application Support/Dim`:
 | `permissions.json` | per-site camera, microphone and location answers |
 | `history.json` | history |
 | `downloads.json` | finished and stopped downloads |
+| `closed/` | closed windows that can be reopened |
+| `ink/` | the ink of each space, as shown and as painted |
 | `icons/` | cached site icons |
 | `filters/` | downloaded filter lists |
 | `extensions/extensions.json` | extensions you added |
-| `blocklist.txt` | extra hosts to block, one per line (optional) |
+| `panic.log` | written if Dim crashes |
+| `dim.lock` | keeps two copies of Dim from using this folder at once |
+| `blocklist.txt` | extra hosts to block, one per line (optional; read at launch) |
+
+A file that cannot be read is kept next to the new one as `<name>.bad`, and
+Dim says so when it starts.
 
 Website data (logins, site storage) is kept by WebKit under
 `~/Library/WebKit/com.dimbrowser.dim`.
@@ -79,20 +87,45 @@ Website data (logins, site storage) is kept by WebKit under
 
 - A daily update check against `dimbrowser.com/appcast.xml` (release builds
   only). Turn it off with `"check_for_updates": false` or `DIM_NO_UPDATE_CHECK=1`.
-- EasyList and EasyPrivacy from `easylist.to`, refreshed every four days. Turn
-  blocking off with View → Block Ads and Trackers.
+- EasyList and EasyPrivacy from `easylist.to`, refreshed every four days. With
+  blocking off (View → Block Ads and Trackers, or Settings) they are not fetched.
+- Site icons, from the sites themselves.
+- If you added 1Password from Dim's extensions menu: a check for a newer version
+  at `addons.mozilla.org`, every 12 hours.
 
 ## Testing
 
 ```
-cargo test          # unit tests
-scripts/e2e.sh      # end-to-end checks
+scripts/test.sh     # everything: lints, unit tests, end-to-end checks, a stress test
+cargo test          # unit tests only
+scripts/e2e.sh      # end-to-end checks only; E2E_ONLY="spaces folders" for some
+scripts/stress.py   # random use with animations on, for as many seconds as you say
 ```
 
 `scripts/e2e.sh` starts Dim in a throwaway profile against a local test
 server and drives it through a control socket. It uses no network and no
 keyboard or mouse input. The control socket is only opened when Dim is started
 with `DIM_TEST` or `DIM_ALLOW_CONTROL` set; `target/<build>/dimctl` talks to it.
+
+After a few random steps at a time, `scripts/stress.py` lets the window check
+itself: one page as large as its card, every tab in its place, nothing left
+over from an animation.
+
+## Finding your way around
+
+Everything runs on the main thread. Callbacks become an `Event`; `App::handle`
+in `src/app/mod.rs` takes them one at a time, with the right window swapped in.
+
+| Where | What |
+|---|---|
+| `src/app/` | the app's state and everything that changes it, a file per subject: `tabs`, `spaces`, `folders`, `window`, `session`, `navigation`, `downloads`, `extensions`, `blocking`, `ink_ui`… |
+| `src/app/layout.rs`, `motion.rs` | where things go in the window, and how they get there |
+| `src/handler.rs`, `views.rs`, `dialogs.rs` | the Objective-C side: delegates, views, sheets |
+| `src/store.rs` | files: saved in the background, replaced whole |
+| `src/ink.rs`, `ink.metal`, `glide.rs` | the liquid, and smooth wheel scrolling |
+| `src/blocker.rs`, `palette.rs`, `fuzzy.rs`, `omnibox.rs`, `pages.rs` | logic without windows |
+
+Each file says at its top what it is for.
 
 ## Releasing
 

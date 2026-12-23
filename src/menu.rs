@@ -1,6 +1,7 @@
 //! The native menu bar. Every shortcut lives here as a menu key equivalent,
 //! which is the path macOS handles fastest and most reliably.
 
+use crate::app::pick;
 use crate::commands::{Command, PaletteMode};
 use crate::handler::Handler;
 use objc2::rc::Retained;
@@ -22,7 +23,7 @@ const ITEMS: &[(&str, &str, &str, usize, Option<Command>)] = &[
     ("File", "Command Palette", "p", CMD | SHIFT, Some(Command::Palette(PaletteMode::All))),
     ("File", "", "", 0, None),
     ("File", "Close Tab", "w", CMD, Some(Command::CloseTab)),
-    ("File", "Reopen Closed Tab", "t", CMD | SHIFT, Some(Command::ReopenClosedTab)),
+    ("File", "Reopen Closed Tab or Window", "t", CMD | SHIFT, Some(Command::ReopenClosedTab)),
     ("File", "Duplicate Tab", "", 0, Some(Command::DuplicateTab)),
     ("File", "", "", 0, None),
     ("File", "Show Downloads Folder", "l", CMD | ALT, Some(Command::ShowDownloads)),
@@ -30,6 +31,7 @@ const ITEMS: &[(&str, &str, &str, usize, Option<Command>)] = &[
     ("View", "Reload", "r", CMD, Some(Command::Reload)),
     ("View", "Hard Reload", "r", CMD | SHIFT, Some(Command::HardReload)),
     ("View", "Stop", ".", CMD, Some(Command::Stop)),
+    ("View", "Open Blocked Pop-up", "", 0, Some(Command::OpenBlockedPopup)),
     ("View", "", "", 0, None),
     ("View", "Zoom In", "=", CMD, Some(Command::ZoomIn)),
     ("View", "Zoom Out", "-", CMD, Some(Command::ZoomOut)),
@@ -154,7 +156,7 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication, handler: &Handler) ->
             }
             current = Some((*menu, submenu(mtm, &bar, menu)));
         }
-        let target = &current.as_ref().unwrap().1;
+        let Some((_, target)) = &current else { continue };
         if *menu == "File" && *title == "New Tab" {
             for (label, key, mods, tag) in [("New Window", "n", CMD, 0), ("New Private Window", "n", CMD | SHIFT, 1)] {
                 let it = item(mtm, label, Some(sel!(newWindow:)), key, mods);
@@ -163,7 +165,7 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication, handler: &Handler) ->
                 target.addItem(&it);
             }
         }
-        if *menu == "File" && *title == "Reopen Closed Tab" {
+        if *menu == "File" && *title == "Reopen Closed Tab or Window" {
             target.addItem(&item(mtm, "Close Window", Some(sel!(performClose:)), "w", CMD | SHIFT));
         }
         if title.is_empty() {
@@ -181,9 +183,8 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication, handler: &Handler) ->
         target.addItem(&it);
     }
 
-    // Spaces: tags match `App::space_menu_action` (index << 8 | code).
     let spaces = submenu(mtm, &bar, "Spaces");
-    for (title, key, mods, tag) in [("Next Space", "]", CMD | CTRL, 0xFF00 | 3), ("Previous Space", "[", CMD | CTRL, 0xFF00 | 4), ("New Space", "", 0, 0xFF00 | 2), ("New Folder", "", 0, 0xFF00 | 23)] {
+    for (title, key, mods, tag) in [("Next Space", "]", CMD | CTRL, pick::NEXT_SPACE), ("Previous Space", "[", CMD | CTRL, pick::PREV_SPACE), ("New Space", "", 0, pick::NEW_SPACE), ("New Folder", "", 0, pick::NEW_FOLDER)] {
         let it = item(mtm, title, Some(sel!(spaceMenu:)), key, mods);
         unsafe { it.setTarget(Some(handler)) };
         it.setTag(tag);

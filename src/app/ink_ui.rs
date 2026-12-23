@@ -1,19 +1,18 @@
 //! Ink themes in the window: showing a space's picture behind the chrome,
-//! the panel for painting it, and keeping it on disk.
+//! and the panel for painting it. (`ink_store` keeps the pictures.)
 
+use super::ink_store::{Inks, Picture};
 use super::*;
 use crate::ink::{self, Studio};
 use objc2::{DefinedClass, define_class};
-use objc2_core_foundation::CFRetained;
-use objc2_core_graphics::{CGImage, CGMutablePath};
+use objc2_core_graphics::CGMutablePath;
 use objc2_quartz_core::{CADisplayLink, CAFrameRateRange, CALayer, CAShapeLayer, CATransaction, CATransform3D, NSValueCATransform3DAdditions};
-use std::path::{Path, PathBuf};
 
 /// A space's ink, in `spaces.json`. The pictures are `ink/<id>.jpg` (as seen)
 /// and `ink/<id>.png` (the ink itself, to wet it again), beside that file.
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InkDef {
-    id: u64,
+    pub(super) id: u64,
     /// Bright enough for dark text.
     day: bool,
     grain: f64,
@@ -23,6 +22,12 @@ pub struct InkDef {
     /// How much of it shows round the page: 0 is a trace, 1 all of it.
     #[serde(default = "full")]
     opacity: f64,
+}
+
+impl InkDef {
+    pub(super) fn id(&self) -> u64 {
+        self.id
+    }
 }
 
 fn middle() -> f64 {
@@ -45,6 +50,11 @@ pub enum Ink {
     Texture,
     Undo,
     Close,
+    /// Move the keyboard to the next control of the panel (or the one before).
+    Tab(bool),
+    /// A picture was read in the background, and some was written.
+    Ready(u64, Option<Picture>),
+    Written,
 }
 
 // Tags of the panel's buttons and switches (the Settings window's are lower).
@@ -62,6 +72,8 @@ const LIGHT: usize = 3;
 const OPACITY: usize = 4;
 /// Dots round a dial, and so clicks felt while turning it.
 const DOTS: usize = 27;
+/// How far the keyboard turns a dial at a time.
+const STEP: f64 = 0.05;
 
 const PANEL_W: f64 = 328.0;
 const PANEL_H: f64 = 384.0;
@@ -124,7 +136,84 @@ define_class!(
 
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
-            self.ivars().kind == Kind::Pad
+            // The controls take the keyboard when tabbed to, not when clicked:
+            // the sheet keeps it then.
+            let clicked = NSApplication::sharedApplication(self.mtm()).currentEvent().is_some_and(|e| e.r#type() == NSEventType::LeftMouseDown);
+            self.ivars().kind == Kind::Pad || (!clicked && self.usable())
+        }
+
+        #[unsafe(method(focusRingMaskBounds))]
+        fn focus_ring_bounds(&self) -> NSRect {
+            self.bounds()
+        }
+
+        #[unsafe(method(drawFocusRingMask))]
+        fn draw_focus_ring(&self) {
+            let s = self.bounds().size;
+            match self.ivars().kind {
+                Kind::Pad => {}
+                Kind::Button => NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(self.bounds(), s.height / 2.0, s.height / 2.0).fill(),
+                Kind::Dye => disc(self.middle(), 15.0).fill(),
+                Kind::Knob | Kind::Drop => disc(self.middle(), s.width / 2.0 - 1.0).fill(),
+            }
+        }
+
+        // What assistive apps are told, and can do. The label is the tooltip.
+        #[unsafe(method_id(accessibilityRole))]
+        fn ax_role(&self) -> Option<Retained<NSString>> {
+            let role: &NSString = unsafe {
+                match self.ivars().kind {
+                    Kind::Pad => NSAccessibilityGroupRole,
+                    Kind::Knob | Kind::Drop => NSAccessibilitySliderRole,
+                    Kind::Dye => NSAccessibilityRadioButtonRole,
+                    Kind::Button => NSAccessibilityButtonRole,
+                }
+            };
+            Some(role.copy())
+        }
+
+        #[unsafe(method_id(accessibilityValue))]
+        fn ax_value(&self) -> Option<Retained<AnyObject>> {
+            match self.ivars().kind {
+                Kind::Knob | Kind::Drop => Some(number((self.ivars().value.get() * 100.0).round())),
+                Kind::Dye => Some(number(self.ivars().on.get() as u8 as f64)),
+                Kind::Pad | Kind::Button => None,
+            }
+        }
+
+        #[unsafe(method_id(accessibilityValueDescription))]
+        fn ax_value_text(&self) -> Option<Retained<NSString>> {
+            matches!(self.ivars().kind, Kind::Knob | Kind::Drop).then(|| ns(&format!("{:.0}%", self.ivars().value.get() * 100.0)))
+        }
+
+        #[unsafe(method_id(accessibilityMinValue))]
+        fn ax_min(&self) -> Option<Retained<AnyObject>> {
+            Some(number(0.0))
+        }
+
+        #[unsafe(method_id(accessibilityMaxValue))]
+        fn ax_max(&self) -> Option<Retained<AnyObject>> {
+            Some(number(100.0))
+        }
+
+        #[unsafe(method(isAccessibilityEnabled))]
+        fn ax_enabled(&self) -> bool {
+            self.usable()
+        }
+
+        #[unsafe(method(accessibilityPerformIncrement))]
+        fn ax_increment(&self) -> bool {
+            self.nudge(STEP)
+        }
+
+        #[unsafe(method(accessibilityPerformDecrement))]
+        fn ax_decrement(&self) -> bool {
+            self.nudge(-STEP)
+        }
+
+        #[unsafe(method(accessibilityPerformPress))]
+        fn ax_press(&self) -> bool {
+            self.press()
         }
 
         #[unsafe(method(mouseDown:))]
@@ -132,9 +221,9 @@ define_class!(
             let p = self.convertPoint_fromView(event.locationInWindow(), None);
             match self.ivars().kind {
                 Kind::Pad => self.send(Ink::Down(p.x, p.y)),
-                Kind::Dye => self.send(Ink::Dye(self.ivars().arg)),
-                Kind::Button if self.ivars().on.get() => dispatch_to(self.window().map(|w| w.windowNumber()), Event::Setting(self.ivars().arg as isize)),
-                Kind::Button => {}
+                Kind::Dye | Kind::Button => {
+                    self.press();
+                }
                 Kind::Drop => self.pull(p),
                 Kind::Knob => {
                     self.ivars().turn.set((self.angle(p), self.ivars().value.get()));
@@ -184,9 +273,22 @@ define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            if event.keyCode() == 53 {
-                self.send(Ink::Close);
-            } else {
+            let done = match event.keyCode() {
+                53 => {
+                    self.send(Ink::Close);
+                    true
+                }
+                48 => {
+                    self.send(Ink::Tab(event.modifierFlags().contains(NSEventModifierFlags::Shift)));
+                    true
+                }
+                // Space and return; then up and right, down and left.
+                49 | 36 | 76 => self.press(),
+                126 | 124 => self.nudge(STEP),
+                125 | 123 => self.nudge(-STEP),
+                _ => false,
+            };
+            if !done {
                 let _: () = unsafe { msg_send![super(self), keyDown: event] };
             }
         }
@@ -254,6 +356,36 @@ impl InkView {
         v
     }
 
+    /// Anything but a button with nothing to do.
+    fn usable(&self) -> bool {
+        self.ivars().kind != Kind::Button || self.ivars().on.get()
+    }
+
+    /// Do what a click does. False if that is nothing.
+    fn press(&self) -> bool {
+        match self.ivars().kind {
+            Kind::Dye => self.send(Ink::Dye(self.ivars().arg)),
+            Kind::Button if self.usable() => dispatch_to(self.window().map(|w| w.windowNumber()), Event::Setting(self.ivars().arg as isize)),
+            Kind::Knob if self.ivars().arg == GRAIN => self.send(Ink::Texture),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Turn a dial a little, or go to the next ink. False if it is neither.
+    fn nudge(&self, by: f64) -> bool {
+        let i = self.ivars();
+        match i.kind {
+            Kind::Knob | Kind::Drop => self.send(Ink::Knob(i.arg, (i.value.get() + by).clamp(0.0, 1.0))),
+            Kind::Dye => {
+                let n = ink::DYES.len();
+                self.send(Ink::Dye((i.arg + if by > 0.0 { 1 } else { n - 1 }) % n));
+            }
+            Kind::Pad | Kind::Button => return false,
+        }
+        true
+    }
+
     fn send(&self, ev: Ink) {
         dispatch_to(self.window().map(|w| w.windowNumber()), Event::Ink(ev));
     }
@@ -273,8 +405,12 @@ impl InkView {
     /// Update what it shows, drawing again only if that changed.
     fn show(&self, value: f64, look: (usize, f64), on: bool) {
         let i = self.ivars();
-        if i.value.replace(value) != value || i.look.replace(look) != look || i.on.replace(on) != on {
+        let turned = i.value.replace(value) != value;
+        if turned || i.look.replace(look) != look || i.on.replace(on) != on {
             self.setNeedsDisplay(true);
+        }
+        if turned {
+            unsafe { NSAccessibilityPostNotification(self, NSAccessibilityValueChangedNotification) };
         }
     }
 
@@ -378,8 +514,8 @@ impl InkView {
             rgb(ink::DYES[i.look.get().0], v).setFill();
             dish.fill();
         }
-        if grain {
-            if let Some(tile) = tile(i.look.get().0) {
+        if grain
+            && let Some(tile) = tile(i.look.get().0) {
                 NSGraphicsContext::saveGraphicsState_class();
                 dish.addClip();
                 tile.colorWithAlphaComponent(1.0).setFill();
@@ -389,7 +525,6 @@ impl InkView {
                 dish.fill();
                 NSGraphicsContext::restoreGraphicsState_class();
             }
-        }
         let a = (130.0 + 280.0 * v).to_radians();
         if (light || opacity) && v > 0.55 { rgb(0x15161C, 1.0) } else { white(1.0) }.setFill();
         disc(NSPoint::new(c.x + a.cos() * 14.0, c.y + a.sin() * 14.0), 2.4).fill();
@@ -424,6 +559,16 @@ impl InkView {
         a.setDuration(a.settlingDuration());
         layer.addAnimation_forKey(&a, Some(ns_string!("wobble")));
     }
+}
+
+/// The part of the panel that has the keyboard.
+fn in_use(window: &NSWindow) -> Option<Retained<InkView>> {
+    window.firstResponder().and_then(|r| r.downcast::<InkView>().ok())
+}
+
+/// A number as accessibility values are handed over.
+fn number(v: f64) -> Retained<AnyObject> {
+    Retained::into_super(Retained::into_super(Retained::into_super(NSNumber::new_f64(v))))
 }
 
 /// The light knob's face: from a dark room to a lit one.
@@ -480,15 +625,47 @@ pub struct InkUi {
     glass: Vec<Retained<NSView>>,
     /// How much of the ink shows.
     opacity: f64,
+    /// How much grain is on it.
+    grainy: f64,
     /// The ink's average hue, which text takes on.
-    hue: [f64; 2],
+    pub(super) hue: [f64; 2],
     /// What is on show (the ink, or none).
     shown: Option<InkDef>,
     /// Text colors: none for plain chrome, else whether the ink is bright.
     pub tone: Option<bool>,
-    pics: HashMap<u64, CFRetained<CGImage>>,
-    /// Ink of private windows, which is never written down.
-    unsaved: HashMap<u64, Vec<u8>>,
+    /// Colored for the system's Increase Contrast.
+    strong: bool,
+    pub inks: Inks,
+}
+
+/// What the user asked of macOS (System Settings → Accessibility → Display).
+#[derive(Clone, Copy, PartialEq)]
+struct Sight {
+    /// Reduce Transparency: nothing but plain color behind text.
+    plain: bool,
+    /// Increase Contrast.
+    strong: bool,
+}
+
+thread_local! {
+    static SIGHT: Cell<Option<Sight>> = const { Cell::new(None) };
+}
+
+fn sight() -> Sight {
+    if let Some(s) = SIGHT.get() {
+        return s;
+    }
+    let ws = NSWorkspace::sharedWorkspace();
+    let s = Sight { plain: ws.accessibilityDisplayShouldReduceTransparency(), strong: ws.accessibilityDisplayShouldIncreaseContrast() };
+    SIGHT.set(Some(s));
+    s
+}
+
+/// Follow those settings for as long as Dim runs.
+pub fn watch_sight() {
+    let changed = RcBlock::new(|_: std::ptr::NonNull<NSNotification>| dispatch(Event::Sight));
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    std::mem::forget(unsafe { center.addObserverForName_object_queue_usingBlock(Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification), None, None, &changed) });
 }
 
 fn cover(layer: &CALayer) {
@@ -520,7 +697,7 @@ impl InkUi {
         });
         root.addSubview_positioned_relativeTo(&host, NSWindowOrderingMode::Above, Some(below));
         peek_shape.addSubview(&peek);
-        InkUi { host, pic, grain, peek, peek_pic, peek_grain, cards, veil, peek_veil, glass, opacity: 1.0, hue: [0.0; 2], shown: None, tone: None, pics: HashMap::new(), unsaved: HashMap::new() }
+        InkUi { host, pic, grain, peek, peek_pic, peek_grain, cards, veil, peek_veil, glass, opacity: 1.0, grainy: 0.0, hue: [0.0; 2], shown: None, tone: None, strong: false, inks: Inks::default() }
     }
 }
 
@@ -571,6 +748,8 @@ pub struct InkSession {
     opacity: Retained<InkView>,
     dyes: Vec<Retained<InkView>>,
     undo: Retained<InkView>,
+    /// The other buttons: a clean sheet, a surprise, done.
+    buttons: [Retained<InkView>; 3],
     press: Option<Press>,
     grain: f64,
     texture: usize,
@@ -579,47 +758,6 @@ pub struct InkSession {
     touched: bool,
     /// Poured by the tour: no panel, and it is kept once dry.
     tour: bool,
-}
-
-thread_local! {
-    static WRITERS: RefCell<Vec<std::thread::JoinHandle<()>>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Wait for pictures still being written.
-pub fn finish_writing() {
-    for w in WRITERS.take() {
-        let _ = w.join();
-    }
-}
-
-fn file(dir: &Path, id: u64, ext: &str) -> PathBuf {
-    dir.join("ink").join(format!("{id:x}.{ext}"))
-}
-
-fn encode(bytes: &[u8], jpeg: bool) -> Option<Vec<u8>> {
-    let image = ink::image(bytes, ink::W, ink::H, false)?;
-    let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
-    let quality = NSNumber::new_f64(0.92);
-    let value: &AnyObject = &quality;
-    let props = NSDictionary::from_slices(&[unsafe { NSImageCompressionFactor }], &[value]);
-    let kind = if jpeg { NSBitmapImageFileType::JPEG } else { NSBitmapImageFileType::PNG };
-    unsafe { rep.representationUsingType_properties(kind, &props) }.map(|d| d.to_vec())
-}
-
-/// Pixels of a kept picture, blue first with four bytes each.
-fn decode(path: &Path) -> Option<Vec<u8>> {
-    let rep = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&std::fs::read(path).ok()?))?;
-    let (w, h, step) = (rep.pixelsWide() as usize, rep.pixelsHigh() as usize, rep.bitsPerPixel() as usize / 8);
-    if w != ink::W || h != ink::H || step < 3 || rep.bitsPerSample() != 8 {
-        return None;
-    }
-    let row = rep.bytesPerRow() as usize;
-    let data = rep.bitmapData();
-    if data.is_null() {
-        return None;
-    }
-    let px = unsafe { std::slice::from_raw_parts(data, row * h) };
-    Some(px.chunks(row).flat_map(|r| r[..w * step].chunks(step).flat_map(|p| [p[2], p[1], p[0], 255])).collect())
 }
 
 /// A deep sheet in the space's own color, and inks that go with it.
@@ -635,6 +773,9 @@ fn starting(color: u32) -> ([f32; 3], Vec<usize>) {
 }
 
 fn strength(base: u32) -> f64 {
+    if sight().strong {
+        return 1.0;
+    }
     ink::TEXT[match base { TEXT => 0, FAINT => 2, _ => 1 }]
 }
 
@@ -645,7 +786,15 @@ fn solid([r, g, b]: [f64; 3], alpha: f64) -> Retained<NSColor> {
 impl App {
     /// A chrome text color, suited to what is behind it.
     pub(super) fn tone(&self, base: u32) -> Retained<NSColor> {
-        let Some(day) = self.w.ink.tone else { return rgb(base, 1.0) };
+        let Some(day) = self.w.ink.tone else {
+            // With more contrast, what was muted is text, and faint is nearly.
+            let base = match base {
+                MUTED if sight().strong => TEXT,
+                FAINT if sight().strong => 0xB4BCC9,
+                _ => base,
+            };
+            return rgb(base, 1.0);
+        };
         solid(ink::text(day, self.w.ink.hue), strength(base))
     }
 
@@ -710,7 +859,7 @@ impl App {
     fn veil(&self) {
         let ui = &self.w.ink;
         let Some(day) = ui.tone else { return };
-        let (shade, strength) = ink::cover(ui.opacity, day);
+        let (shade, strength) = ink::cover(ui.opacity, ui.grainy, day, sight().strong);
         let color = NSColor::colorWithSRGBRed_green_blue_alpha(shade, shade, shade, strength);
         CATransaction::begin();
         CATransaction::setDisableActions(true);
@@ -722,6 +871,7 @@ impl App {
 
     /// Recolor the parts of the chrome that keep one color.
     fn retint(&mut self) {
+        self.w.ink.strong = sight().strong;
         self.veil();
         self.tell_tour();
         let (muted, faint) = (self.tone(MUTED), self.tone(FAINT));
@@ -756,6 +906,27 @@ impl App {
         self.refresh_ext_panel();
     }
 
+    /// The ink to show behind the chrome.
+    fn ink_wanted(&self) -> Option<InkDef> {
+        self.ink_def().filter(|_| !sight().plain)
+    }
+
+    /// The accessibility settings for the display changed.
+    pub(super) fn sight_changed(&mut self) {
+        SIGHT.set(None);
+        self.follow_sight();
+    }
+
+    fn follow_sight(&mut self) {
+        self.each_win(|a| {
+            if a.painting_here() {
+                a.retint();
+            } else {
+                a.show_ink();
+            }
+        });
+    }
+
     /// The ink of the space on screen.
     fn ink_def(&self) -> Option<InkDef> {
         self.w.spaces.get(self.w.space).and_then(|s| s.ink.clone())
@@ -786,7 +957,7 @@ impl App {
         }
     }
 
-    fn painting_here(&self) -> bool {
+    pub(super) fn painting_here(&self) -> bool {
         self.ink.as_ref().is_some_and(|s| s.win == self.w.id)
     }
 
@@ -832,9 +1003,17 @@ impl App {
         }
     }
 
-    fn show_ink(&mut self) {
-        let want = self.ink_def();
+    pub(super) fn show_ink(&mut self) {
+        let want = self.ink_wanted();
         if want == self.w.ink.shown {
+            if self.w.ink.strong != sight().strong {
+                self.retint();
+            }
+            return;
+        }
+        // A jump past the neighbours: rather than hold everything up, what is
+        // there stays until the picture has been read, some 30 ms.
+        if self.motion() && self.w.window.isVisible() && want.as_ref().is_some_and(|d| self.ink_coming(d.id)) {
             return;
         }
         let pic = want.as_ref().and_then(|d| self.ink_picture(d.id));
@@ -844,9 +1023,8 @@ impl App {
         CATransaction::setDisableActions(fresh || !self.motion());
         CATransaction::setAnimationDuration(MOTION);
         let ui = &self.w.ink;
-        let object = pic.as_deref().map(|p| { let p: &AnyObject = p.as_ref(); p });
         for l in [&ui.pic, &ui.peek_pic].into_iter().chain(ui.cards.iter().map(|c| &c.pic)) {
-            unsafe { l.setContents(object) };
+            unsafe { l.setContents(pic.as_ref().map(|p| p.sheet.contents())) };
         }
         CATransaction::commit();
         let on = pic.is_some();
@@ -855,10 +1033,11 @@ impl App {
         }
         self.show_glass(!on);
         self.w.ink.opacity = want.as_ref().map_or(1.0, |d| d.opacity);
-        self.w.ink.hue = pic.as_deref().map_or([0.0; 2], ink::hue);
+        self.w.ink.hue = pic.as_ref().map_or([0.0; 2], |p| p.hue);
         self.w.ink.tone = want.as_ref().filter(|_| on).map(|d| d.day);
         self.w.ink.shown = want;
         self.retint();
+        self.prepare_inks();
     }
 
     fn show_glass(&self, on: bool) {
@@ -872,37 +1051,17 @@ impl App {
         }
     }
 
-    fn show_grain(&self, texture: usize, amount: f64) {
+    fn show_grain(&mut self, texture: usize, amount: f64) {
+        self.w.ink.grainy = amount;
+        self.veil();
         let tile = tile(texture);
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         for l in [&self.w.ink.grain, &self.w.ink.peek_grain].into_iter().chain(self.w.ink.cards.iter().map(|c| &c.grain)) {
             l.setBackgroundColor(tile.as_ref().map(|c| c.CGColor()).as_deref());
-            l.setOpacity((amount.powf(1.4) * 0.5) as f32);
+            l.setOpacity(ink::grain_strength(amount) as f32);
         }
         CATransaction::commit();
-    }
-
-    fn ink_picture(&mut self, id: u64) -> Option<CFRetained<CGImage>> {
-        if let Some(p) = self.w.ink.pics.get(&id) {
-            return Some(p.clone());
-        }
-        let bytes = std::fs::read(file(self.w.dir.as_ref()?, id, "jpg")).ok()?;
-        let p: CFRetained<CGImage> = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&bytes))?.CGImage()?.into();
-        self.w.ink.pics.insert(id, p.clone());
-        Some(p)
-    }
-
-    /// Forget a picture that no space uses any more.
-    pub(super) fn drop_ink(&mut self, def: &InkDef) {
-        self.w.ink.pics.remove(&def.id);
-        self.w.ink.unsaved.remove(&def.id);
-        if let Some(dir) = &self.w.dir {
-            finish_writing();
-            for ext in ["jpg", "png"] {
-                let _ = std::fs::remove_file(file(dir, def.id, ext));
-            }
-        }
     }
 
     // ---- painting --------------------------------------------------------
@@ -917,7 +1076,9 @@ impl App {
     }
 
     fn paint(&mut self, start: Start) {
-        let motion = self.motion();
+        // Where ink is not shown, the tour goes straight to the result.
+        let still = !self.motion();
+        let motion = !still && !sight().plain;
         let mood = match start { Start::Mood(m) => Some(MOODS[m]), _ => None };
         // More ink on a sheet the tour has wet already.
         let wet = self.painting_here() && self.tour_pouring() && start != Start::Panel;
@@ -944,6 +1105,9 @@ impl App {
             // Twice over, so little of the bare sheet is left.
             s.studio.pour(&inks);
             s.studio.pour(&[inks[1], inks[0], 9, inks[2]]);
+            if !motion && !still {
+                s.studio.settle(240);
+            }
             self.ink_changed(240, None);
         }
         if !motion {
@@ -956,15 +1120,11 @@ impl App {
     fn open_sheet(&mut self, panel: bool, sheet: Option<[f32; 3]>) -> bool {
         let space = self.w.space;
         let def = self.ink_def();
-        finish_writing();
-        let kept = def.as_ref().and_then(|d| match &self.w.dir {
-            Some(dir) => decode(&file(dir, d.id, "png")),
-            None => self.w.ink.unsaved.get(&d.id).cloned(),
-        });
+        let kept = def.as_ref().and_then(|d| self.ink_sheet(d.id));
         let (mut back, inks) = starting(self.w.spaces[space].color);
         back = sheet.unwrap_or(back);
         let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
-        let mut studio = match Studio::new(kept.as_deref(), back, def.as_ref().is_some_and(|d| d.day), seed) {
+        let mut studio = match Studio::new(kept.as_ref(), back, def.as_ref().is_some_and(|d| d.day), seed) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("dim: ink: {e}");
@@ -1051,47 +1211,42 @@ impl App {
         } else if let Some(dry) = s.studio.finish() {
             def.id = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_micros() as u64).unwrap_or(1);
             def.day = s.studio.want_day;
-            if let Some(p) = ink::image(&dry.seen, ink::W, ink::H, false) {
-                self.w.ink.pics.insert(def.id, p);
-            }
-            match self.w.dir.clone() {
-                Some(dir) => {
-                    let id = def.id;
-                    let writer = std::thread::spawn(move || {
-                        let _ = std::fs::create_dir_all(dir.join("ink"));
-                        for (bytes, ext) in [(&dry.seen, "jpg"), (&dry.ink, "png")] {
-                            if let Some(data) = encode(bytes, ext == "jpg") {
-                                let _ = std::fs::write(file(&dir, id, ext), data);
-                            }
-                        }
-                    });
-                    WRITERS.with_borrow_mut(|w| w.push(writer));
-                }
-                None => {
-                    self.w.ink.unsaved.insert(def.id, dry.ink);
-                }
-            }
+            self.keep_ink(def.id, dry, old);
+        } else {
+            self.spoil_ink(s);
+            self.focus(here);
+            return;
         }
         if let Some(space) = self.w.spaces.get_mut(s.space) {
-            space.ink = Some(def.clone());
+            space.ink = Some(def);
         }
+        let tour = s.tour;
         self.end_painting(s);
         self.save_session();
-        if let Some(o) = old.filter(|o| o.id != def.id) {
-            self.drop_ink(&o);
+        if sight().plain && !tour {
+            self.set_notice("ink saved: Reduce Transparency is on, so the bars stay plain");
         }
         self.focus(here);
     }
 
+    /// The graphics chip failed while painting: the space keeps the ink it had.
+    fn spoil_ink(&mut self, s: InkSession) {
+        s.link.invalidate();
+        self.end_painting(s);
+        self.set_notice("the graphics chip stopped: the ink is as it was before");
+    }
+
     /// Back to plain glass.
     pub(super) fn remove_ink(&mut self, space: usize) {
-        if self.painting_here() {
-            if let Some(s) = self.ink.take() {
+        if self.ink.as_ref().is_some_and(|s| s.win == self.w.id && s.space != space) {
+            self.close_ink();
+        }
+        if self.painting_here()
+            && let Some(s) = self.ink.take() {
                 s.link.invalidate();
                 self.ink_last = s.studio.set.clone();
                 self.end_painting(s);
             }
-        }
         let old = self.w.spaces.get_mut(space).and_then(|s| s.ink.take());
         self.layout();
         self.save_session();
@@ -1115,20 +1270,11 @@ impl App {
         s.panel.removeFromSuperview();
         if !s.tour {
             self.animated(|a| a.w.content.setAlphaValue(1.0));
-            if let Some(tab) = self.w.tabs.get(self.w.active) {
-                self.w.window.makeFirstResponder(Some(&tab.web));
+            if let Some(web) = self.page() {
+                self.w.window.makeFirstResponder(Some(web));
             }
         }
         self.layout();
-    }
-
-    /// The window is going away with its panel open.
-    pub(super) fn abandon_ink(&mut self) {
-        if self.painting_here() {
-            if let Some(s) = self.ink.take() {
-                s.link.invalidate();
-            }
-        }
     }
 
     fn build_ink_panel(&self, studio: Studio, pad: Retained<InkView>, link: Retained<CADisplayLink>, space: usize, grain: f64, texture: usize, back: [f32; 3]) -> InkSession {
@@ -1185,7 +1331,7 @@ impl App {
         let grit = knob(GRAIN, 202.0, "Grain", "Grain: click for another texture");
         let opacity = knob(OPACITY, 278.0, "Opacity", "Opacity: how much of the ink shows round the page");
 
-        let button = |tag: isize, x: f64, w: f64, icon: &str, says: &str| {
+        let button = |tag: isize, x: f64, w: f64, icon: &'static str, says: &str| {
             let b = add(Kind::Button, tag as usize, rect(x, 334.0, w, 32.0), says);
             if tag == DONE {
                 let l = label(mtm, "Done", &font(12.5, false, true), &rgb(0x15161C, 1.0));
@@ -1200,10 +1346,15 @@ impl App {
             b
         };
         let undo = button(UNDO, 18.0, 32.0, "arrow.uturn.backward", "Undo");
-        button(FRESH, 56.0, 32.0, "drop", "Start again with a clean sheet");
-        button(LUCKY, 94.0, 32.0, "shuffle", "Surprise me");
-        button(DONE, PANEL_W - 18.0 - 84.0, 84.0, "", "Done");
-        InkSession { win: self.w.id, space, studio, pad, panel, link, drop, flow, light, grit, opacity, dyes, undo, press: None, grain, texture, back, touched: false, tour: false }
+        let buttons = [
+            button(FRESH, 56.0, 32.0, "drop", "Start again with a clean sheet"),
+            button(LUCKY, 94.0, 32.0, "shuffle", "Surprise me"),
+            button(DONE, PANEL_W - 18.0 - 84.0, 84.0, "", "Done"),
+        ];
+        pad.setAccessibilityElement(true);
+        pad.setAccessibilityLabel(Some(ns_string!("Ink: click for a drop, drag to stir")));
+        panel.setAccessibilityElement(false);
+        InkSession { win: self.w.id, space, studio, pad, panel, link, drop, flow, light, grit, opacity, dyes, undo, buttons, press: None, grain, texture, back, touched: false, tour: false }
     }
 
     /// Bring the panel in step with the ink.
@@ -1252,9 +1403,13 @@ impl App {
     }
 
     pub(super) fn ink_event(&mut self, ev: Ink) {
-        if matches!(ev, Ink::Close) {
-            return self.close_ink();
-        }
+        let ev = match ev {
+            Ink::Close => return self.close_ink(),
+            Ink::Tab(back) => return self.tab_ink(back),
+            Ink::Ready(id, picture) => return self.ink_ready(id, picture),
+            Ink::Written => return self.ink_written(),
+            ev => ev,
+        };
         let motion = self.motion();
         let at = match ev {
             Ink::Down(x, y) | Ink::Move(x, y) => self.on_sheet(x, y),
@@ -1284,6 +1439,9 @@ impl App {
                     }
                 }
                 let more = s.studio.tick() || s.press.is_some();
+                if s.studio.failed() {
+                    return self.ink.take().map_or((), |s| self.spoil_ink(s));
+                }
                 if !more {
                     s.link.setPaused(true);
                     if s.tour {
@@ -1332,6 +1490,10 @@ impl App {
                 if motion {
                     s.drop.wobble();
                 }
+                // The arrow keys move on to the ink they chose.
+                if in_use(&self.w.window).is_some_and(|v| v.ivars().kind == Kind::Dye) {
+                    self.w.window.makeFirstResponder(Some(&s.dyes[s.studio.set.dye]));
+                }
             }
             Ink::Texture => {
                 s.texture = (s.texture + 1) % ink::TEXTURES;
@@ -1343,7 +1505,7 @@ impl App {
                 s.press = None;
                 s.studio.undo();
             }
-            Ink::Close => {}
+            Ink::Close | Ink::Tab(_) | Ink::Ready(..) | Ink::Written => {}
         }
         self.ink_changed(settle, grain);
     }
@@ -1365,6 +1527,18 @@ impl App {
             s.link.setPaused(false);
         }
         self.sync_ink();
+    }
+
+    /// Tab goes round the panel's controls. The ten inks count as one: the
+    /// arrow keys go through those.
+    fn tab_ink(&mut self, back: bool) {
+        let Some(s) = self.ink.as_ref().filter(|s| s.win == self.w.id && !s.tour) else { return };
+        let mut stops = vec![&s.pad, &s.drop, &s.dyes[s.studio.set.dye], &s.flow, &s.light, &s.grit, &s.opacity];
+        stops.extend(std::iter::once(&s.undo).chain(&s.buttons).filter(|b| b.usable()));
+        let on = self.w.window.firstResponder();
+        let at = stops.iter().position(|v| on.as_deref().is_some_and(|r| std::ptr::addr_eq(r, Retained::as_ptr(v))));
+        let next = at.map_or(0, |i| (i + if back { stops.len() - 1 } else { 1 }) % stops.len());
+        self.w.window.makeFirstResponder(Some(stops[next]));
     }
 
     pub(super) fn ink_button(&mut self, tag: isize) {
@@ -1424,6 +1598,28 @@ impl App {
             "undo" => self.ink_event(Ink::Undo),
             "button" => self.ink_button(FIRST_TAG + n(0) as isize),
             "texture" => self.ink_event(Ink::Texture),
+            "tab" => self.tab_ink(false),
+            // What a key or an assistive app does to the control in use.
+            "more" | "less" | "press" => {
+                if let Some(v) = in_use(&self.w.window) {
+                    match what {
+                        "more" => v.nudge(STEP),
+                        "less" => v.nudge(-STEP),
+                        _ => v.press(),
+                    };
+                }
+            }
+            // As if the graphics chip had failed.
+            "fail" => {
+                if let Some(s) = &self.ink {
+                    s.studio.fail();
+                }
+            }
+            // As if Reduce Transparency and Increase Contrast were on (1) or off.
+            "sight" => {
+                SIGHT.set(Some(Sight { plain: n(0) != 0.0, strong: n(1) != 0.0 }));
+                self.follow_sight();
+            }
             _ => {}
         }
         let mid = |v: &[f32], at: f32| {
@@ -1438,14 +1634,23 @@ impl App {
                 mid(&s.studio.frames, 0.5), mid(&s.studio.frames, 0.95), mid(&s.studio.gpu, 0.5), mid(&s.studio.gpu, 0.95)
             )
         });
+        // The control the keyboard is on, as a screen reader hears it.
+        let on = in_use(&self.w.window).map(|v| {
+            let text = |s: Option<Retained<NSString>>| s.map(|s| s.to_string()).unwrap_or_default();
+            [text(v.accessibilityRole()), text(v.accessibilityLabel()), text(v.accessibilityValueDescription())].join("|")
+        });
         format!(
-            r#"{{"ok":true,"live":{},"shown":{},"glass":{},"opacity":{:.2},"page":{},"tone":{}}}"#,
+            r#"{{"ok":true,"live":{},"id":{},"shown":{},"glass":{},"opacity":{:.2},"page":{},"tone":{},"text":{},"ready":{},"focus":{}}}"#,
             live.unwrap_or_else(|| "null".into()),
+            self.ink_def().map_or(0, |d| d.id),
             self.w.ink.shown.is_some(),
             !self.w.ink.glass[0].isHidden(),
             self.w.ink.opacity,
             self.w.content.alphaValue(),
-            match self.w.ink.tone { None => "\"plain\"", Some(true) => "\"day\"", Some(false) => "\"night\"" }
+            match self.w.ink.tone { None => "\"plain\"", Some(true) => "\"day\"", Some(false) => "\"night\"" },
+            json(&self.w.hint_text.textColor().map(|c| format!("{c:?}")).unwrap_or_default()),
+            self.w.ink.inks.count(),
+            json(&on.unwrap_or_default()),
         )
     }
 }

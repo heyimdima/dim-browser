@@ -1,6 +1,6 @@
 [package]
 name = "dim"
-version = "0.6.9"
+version = "0.6.10"
 edition = "2024"
 description = "Dim: a fast, minimal browser. Rust shell on AppKit, pages rendered by WebKit."
 license = "MIT"
@@ -26,14 +26,16 @@ objc2-quartz-core = "0.3.2"
 objc2-core-foundation = "0.3.2"
 dispatch2 = "0.3.1"
 objc2-core-graphics = "0.3.2"
-objc2-metal = "0.3.2"
+objc2-io-surface = "0.3.2"
+objc2-metal = { version = "0.3.2", features = ["objc2-io-surface"] }
 adblock = { version = "0.13.7", default-features = false, features = ["content-blocking"] }
 
 [profile.release]
 lto = "fat"
 codegen-units = 1
 opt-level = 3
-strip = true
+# Function names stay in, so a crash report says where it happened.
+strip = "debuginfo"
 panic = "abort"
 
 

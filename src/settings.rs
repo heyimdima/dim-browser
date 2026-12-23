@@ -310,6 +310,8 @@ impl SettingsUi {
             custom.setTarget(Some(make.target));
             custom.setAction(action);
         }
+        search.setAccessibilityLabel(Some(ns_string!("Search with")));
+        custom.setAccessibilityLabel(Some(ns_string!("Search address")));
         search.setTag(SEARCH);
         custom.setTag(CUSTOM);
         p.group(&[("Search with", "Used when what you type isn’t an address.", &[&search])]);

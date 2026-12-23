@@ -3,10 +3,12 @@
 
 use crate::app::{Event, dispatch_to};
 use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Bool};
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 /// What a view does when clicked. `None` is a plain container.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,6 +58,8 @@ pub enum Role {
 pub struct ViewIvars {
     role: Cell<Role>,
     arg: Cell<u32>,
+    /// Selected, open or switched on: for VoiceOver.
+    on: Cell<bool>,
     area: RefCell<Option<Retained<NSTrackingArea>>>,
 }
 
@@ -98,11 +102,10 @@ define_class!(
                 return hit;
             }
             let child = unsafe { &*hit };
-            if let Some(v) = child.downcast_ref::<DimView>() {
-                if v.role() != Role::None {
+            if let Some(v) = child.downcast_ref::<DimView>()
+                && v.role() != Role::None {
                     return hit;
                 }
-            }
             let me: &NSView = self;
             me
         }
@@ -210,19 +213,97 @@ define_class!(
             self.addTrackingArea(&area);
             *self.ivars().area.borrow_mut() = Some(area);
         }
+
+        // VoiceOver and other assistive apps: every control is one element
+        // that says its name, whether it is on, and can be pressed.
+        #[unsafe(method(isAccessibilityElement))]
+        fn is_ax_element(&self) -> bool {
+            self.ax_role().is_some()
+        }
+
+        #[unsafe(method_id(accessibilityRole))]
+        fn ax_role_name(&self) -> Option<Retained<NSString>> {
+            match self.ax_role() {
+                Some(role) => Some(role.copy()),
+                None => unsafe { msg_send![super(self), accessibilityRole] },
+            }
+        }
+
+        #[unsafe(method_id(accessibilityLabel))]
+        fn ax_label(&self) -> Option<Retained<NSString>> {
+            let given: Option<Retained<NSString>> = unsafe { msg_send![super(self), accessibilityLabel] };
+            given.filter(|s| !s.is_empty()).or_else(|| self.spoken().map(|s| NSString::from_str(&s))).or_else(|| self.toolTip())
+        }
+
+        #[unsafe(method_id(accessibilityValue))]
+        fn ax_value(&self) -> Option<Retained<AnyObject>> {
+            let has = matches!(self.role(), Role::Tab | Role::Space | Role::Folder | Role::ExtSwitch);
+            has.then(|| NSNumber::new_bool(self.ivars().on.get()).into_super().into_super().into_super())
+        }
+
+        #[unsafe(method(isAccessibilitySelected))]
+        fn ax_selected(&self) -> bool {
+            self.ivars().on.get()
+        }
+
+        // Its labels and icons are part of it; only other controls (the ×
+        // in a tab) are not.
+        #[unsafe(method_id(accessibilityChildren))]
+        fn ax_children(&self) -> Option<Retained<NSArray>> {
+            if self.ax_role().is_none() {
+                return unsafe { msg_send![super(self), accessibilityChildren] };
+            }
+            let inside: Vec<Retained<AnyObject>> = self.subviews().iter().filter(|v| !v.isHidden() && v.downcast_ref::<DimView>().is_some_and(|d| d.ax_role().is_some())).map(|v| v.into_super().into_super().into_super()).collect();
+            Some(NSArray::from_retained_slice(&inside))
+        }
+
+        #[unsafe(method(accessibilityPerformPress))]
+        fn ax_press(&self) -> bool {
+            self.send(Event::Click(self.role(), self.arg()));
+            true
+        }
+
+        #[unsafe(method(accessibilityPerformShowMenu))]
+        fn ax_menu(&self) -> bool {
+            let has = matches!(self.role(), Role::Space | Role::Tab | Role::Folder);
+            if has {
+                self.send(Event::Context(self.role(), self.arg()));
+            }
+            has
+        }
+
+        // The × of a tab only shows under the pointer.
+        #[unsafe(method_id(accessibilityCustomActions))]
+        fn ax_actions(&self) -> Option<Retained<NSArray<NSAccessibilityCustomAction>>> {
+            (self.role() == Role::Tab).then(|| {
+                let (win, id) = (self.window().map(|w| w.windowNumber()), self.arg());
+                let close = block2::RcBlock::new(move || {
+                    dispatch_to(win, Event::Click(Role::TabClose, id));
+                    Bool::YES
+                });
+                let action = NSAccessibilityCustomAction::initWithName_handler(NSAccessibilityCustomAction::alloc(), ns_string!("Close tab"), Some(&close));
+                NSArray::from_retained_slice(&[action])
+            })
+        }
     }
 );
 
 impl DimView {
-    /// Send an event tagged with the window this view is in.
+    /// Send an event tagged with the window this view is in: for one in a
+    /// panel, the browser window that belongs to.
     fn send(&self, ev: Event) {
-        dispatch_to(self.window().map(|w| w.windowNumber()), ev);
+        let mut window = self.window();
+        while let Some(parent) = window.as_ref().and_then(|w| w.parentWindow()) {
+            window = Some(parent);
+        }
+        dispatch_to(window.map(|w| w.windowNumber()), ev);
     }
 
     pub fn new(mtm: MainThreadMarker, role: Role, arg: u32) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ViewIvars {
             role: Cell::new(role),
             arg: Cell::new(arg),
+            on: Cell::new(false),
             area: RefCell::new(None),
         });
         let v: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -240,6 +321,45 @@ impl DimView {
 
     pub fn set_arg(&self, arg: u32) {
         self.ivars().arg.set(arg);
+    }
+
+    pub fn set_on(&self, on: bool) {
+        self.ivars().on.set(on);
+    }
+
+    /// What VoiceOver calls this kind of control; none if it is not one.
+    fn ax_role(&self) -> Option<&'static NSString> {
+        Some(unsafe {
+            match self.role() {
+                Role::None | Role::Scrim | Role::SideEdge | Role::SidePeek | Role::SpaceBar | Role::SideResize => return None,
+                // As in Safari and Finder: one of a group, of which one is on.
+                Role::Tab | Role::Space => NSAccessibilityRadioButtonRole,
+                Role::Folder => NSAccessibilityDisclosureTriangleRole,
+                Role::ExtSwitch => NSAccessibilityCheckBoxRole,
+                _ => NSAccessibilityButtonRole,
+            }
+        })
+    }
+
+    /// Its name: the text in it, or what its icon means.
+    fn spoken(&self) -> Option<String> {
+        let mut texts = self.subviews().iter().filter_map(|v| v.downcast_ref::<NSTextField>().map(|t| t.stringValue().to_string())).filter(|t| !t.is_empty()).collect::<Vec<_>>();
+        Some(match self.role() {
+            Role::TabClose => "Close tab".into(),
+            Role::NewTab => "New tab".into(),
+            Role::Back => "Back".into(),
+            Role::Forward => "Forward".into(),
+            Role::Reload => "Reload".into(),
+            Role::Address => texts.pop().map_or("Address".into(), |t| format!("Address: {t}")),
+            Role::PaletteHint => "Search tabs, commands and history".into(),
+            Role::SpaceAdd => "New space".into(),
+            Role::FolderAdd => "New folder".into(),
+            // (The first is its symbol.)
+            Role::Row => texts.get(1..).filter(|t| !t.is_empty())?.join(", "),
+            Role::ExtRow => texts.join(", "),
+            // The shortcut beside a tab's title is left out.
+            _ => texts.into_iter().next()?,
+        })
     }
 }
 
@@ -302,18 +422,56 @@ pub fn label(mtm: MainThreadMarker, text: &str, f: &NSFont, color: &NSColor) -> 
     l
 }
 
+/// Setting the same text again would measure and draw it again.
 pub fn set_text(l: &NSTextField, text: &str) {
-    l.setStringValue(&NSString::from_str(text));
+    let text = NSString::from_str(text);
+    if !l.stringValue().isEqualToString(&text) {
+        l.setStringValue(&text);
+    }
+}
+
+/// Have VoiceOver say something that happened, if it is on.
+pub fn say(window: &NSWindow, text: &str) {
+    if text.is_empty() || !NSWorkspace::sharedWorkspace().isVoiceOverEnabled() {
+        return;
+    }
+    let text = NSString::from_str(text);
+    let urgent = NSNumber::new_isize(NSAccessibilityPriorityLevel::High.0);
+    unsafe {
+        let info = NSDictionary::from_slices(&[NSAccessibilityAnnouncementKey, NSAccessibilityPriorityKey], &[&*text as &AnyObject, &*urgent as &AnyObject]);
+        NSAccessibilityPostNotificationWithUserInfo(window, NSAccessibilityAnnouncementRequestedNotification, Some(&info));
+    }
+}
+
+pub fn set_image(view: &NSImageView, image: Option<&NSImage>) {
+    if view.image().as_deref().map(std::ptr::from_ref) != image.map(std::ptr::from_ref) {
+        view.setImage(image);
+    }
+}
+
+/// How tall a label's line is. Measuring text is slow, and all plain text in
+/// one font is equally tall (emoji and other scripts may not be).
+fn line_height(l: &NSTextField) -> f64 {
+    thread_local! {
+        static HEIGHTS: RefCell<Vec<(Retained<NSFont>, f64)>> = const { RefCell::new(Vec::new()) };
+    }
+    let Some(font) = l.font().filter(|_| l.stringValue().canBeConvertedToEncoding(NSASCIIStringEncoding)) else { return l.fittingSize().height };
+    if let Some(h) = HEIGHTS.with_borrow(|all| all.iter().find(|(f, _)| Retained::as_ptr(f) == Retained::as_ptr(&font)).map(|(_, h)| *h)) {
+        return h;
+    }
+    let h = l.fittingSize().height;
+    HEIGHTS.with_borrow_mut(|all| all.push((font, h)));
+    h
 }
 
 /// Place a single-line label vertically centred on `cy`.
 pub fn place(l: &NSTextField, x: f64, cy: f64, w: f64) {
-    let h = l.fittingSize().height;
+    let h = line_height(l);
     l.setFrame(rect(x, (cy - h / 2.0).round(), w, h));
 }
 
 /// An SF Symbol, tinted.
-pub fn symbol(mtm: MainThreadMarker, name: &str, size: f64, color: &NSColor) -> Retained<NSImageView> {
+pub fn symbol(mtm: MainThreadMarker, name: &'static str, size: f64, color: &NSColor) -> Retained<NSImageView> {
     let view = NSImageView::new(mtm);
     if let Some(img) = symbol_image(name, size) {
         view.setImage(Some(&img));
@@ -323,14 +481,28 @@ pub fn symbol(mtm: MainThreadMarker, name: &str, size: f64, color: &NSColor) -> 
     view
 }
 
-pub fn symbol_image(name: &str, size: f64) -> Option<Retained<NSImage>> {
+/// The same image each time, as looking one up is slow.
+pub fn symbol_image(name: &'static str, size: f64) -> Option<Retained<NSImage>> {
+    thread_local! {
+        static SYMBOLS: RefCell<HashMap<(&'static str, u64), Retained<NSImage>>> = RefCell::default();
+    }
+    let key = (name, size.to_bits());
+    if let Some(image) = SYMBOLS.with_borrow(|all| all.get(&key).cloned()) {
+        return Some(image);
+    }
+    let image = make_symbol(name, size)?;
+    SYMBOLS.with_borrow_mut(|all| all.insert(key, image.clone()));
+    Some(image)
+}
+
+fn make_symbol(name: &str, size: f64) -> Option<Retained<NSImage>> {
     let img = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)?;
     let cfg = NSImageSymbolConfiguration::configurationWithPointSize_weight(size, unsafe { NSFontWeightMedium });
     img.imageWithSymbolConfiguration(&cfg)
 }
 
 /// A small square button holding one symbol.
-pub fn icon_button(mtm: MainThreadMarker, role: Role, name: &str, size: f64, color: &NSColor) -> (Retained<DimView>, Retained<NSImageView>) {
+pub fn icon_button(mtm: MainThreadMarker, role: Role, name: &'static str, size: f64, color: &NSColor) -> (Retained<DimView>, Retained<NSImageView>) {
     let b = DimView::new(mtm, role, 0);
     set_radius(&b, 6.0);
     let img = symbol(mtm, name, size, color);

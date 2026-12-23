@@ -94,6 +94,19 @@ pub fn classify(raw: &str) -> Input {
     Input::Search(s.to_string())
 }
 
+/// Does this address lead over the network without encryption? This Mac
+/// itself does not count.
+pub fn unencrypted(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit_once('@').map_or(authority, |p| p.1).to_ascii_lowercase();
+    if host.starts_with('[') {
+        return !host.starts_with("[::1]");
+    }
+    let host = host.split(':').next().unwrap_or("").trim_end_matches('.');
+    !(host.is_empty() || host == "localhost" || host.ends_with(".localhost") || is_ipv4(host) && host.starts_with("127."))
+}
+
 fn is_ipv4(s: &str) -> bool {
     let parts: Vec<_> = s.split('.').collect();
     parts.len() == 4 && parts.iter().all(|p| p.parse::<u8>().is_ok())
@@ -115,15 +128,20 @@ pub fn percent_encode(s: &str) -> String {
 
 /// Short, human-friendly form of a URL for tab/status display.
 pub fn display_url(url: &str) -> String {
+    short_url(url).to_string()
+}
+
+/// The same as a part of `url`.
+pub fn short_url(url: &str) -> &str {
     if url.starts_with("data:") {
-        return String::new();
+        return "";
     }
     let s = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
         .unwrap_or(url);
     let s = s.strip_prefix("www.").unwrap_or(s);
-    s.trim_end_matches('/').to_string()
+    s.trim_end_matches('/')
 }
 
 #[cfg(test)]
@@ -154,6 +172,16 @@ mod tests {
             Input::Search("a&b c".into()).to_url(),
             format!("{SEARCH_URL}a%26b+c")
         );
+    }
+
+    #[test]
+    fn what_is_not_secure() {
+        for url in ["http://example.com/", "http://example.com:8080", "http://192.168.1.1/", "http://a@b.example", "http://localhost.example/", "http://127.0.0.1.example/", "http://localhost@evil.example/", "http://[fe80::1]/"] {
+            assert!(unencrypted(url), "{url}");
+        }
+        for url in ["https://example.com/", "http://localhost:3000/", "http://app.localhost/", "http://127.0.0.1/x", "http://[::1]:80/", "file:///x", "dim://history", "about:blank", ""] {
+            assert!(!unencrypted(url), "{url}");
+        }
     }
 
     #[test]
