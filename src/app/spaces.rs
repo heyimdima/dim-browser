@@ -171,8 +171,10 @@ impl App {
         self.layout();
         if self.motion() {
             let shift = if forward { 28.0 } else { -28.0 };
-            for web in self.on_screen().into_iter().filter_map(|i| self.w.tabs[i].web.as_ref()) {
-                Self::glide(web, shift, true);
+            // (The cards, not the pages in them: those would be cut at one side
+            // and leave a gap at the other, twice with two pages.)
+            for card in self.cards().into_iter().filter(|c| !c.isHidden()) {
+                Self::glide(card, shift, true);
             }
             let strip: &NSView = if self.config.vertical_tabs { &self.w.strip } else { &self.w.tabbar };
             Self::glide(strip, shift / 2.0, true);

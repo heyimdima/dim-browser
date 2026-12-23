@@ -127,6 +127,29 @@ pub fn percent_encode(s: &str) -> String {
 }
 
 /// Short, human-friendly form of a URL for tab/status display.
+/// A page's title without the name of its site, if it says that at its end or
+/// its start: "Blue hour" of "Blue hour - Field Notes" on fieldnotes.example.
+pub fn without_site<'a>(title: &'a str, url: &str) -> &'a str {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let host = short_url(url).split(['/', '?', '#', ':']).next().unwrap_or("");
+    let names: Vec<String> = host.rsplit_once('.').map_or(host, |h| h.0).split('.').map(plain).filter(|n| n.len() > 2).collect();
+    // "Google Search" is Google's name too, but not a whole sentence that
+    // starts with it.
+    let site = |part: &str| {
+        let part = plain(part);
+        part.len() > 2 && names.iter().any(|n| n.contains(&part) || part.strip_prefix(n.as_str()).is_some_and(|rest| rest.len() < 9))
+    };
+    for mark in [" - ", " | ", " – ", " — ", " · ", " • "] {
+        if let Some((rest, _)) = title.rsplit_once(mark).filter(|(rest, last)| !rest.trim().is_empty() && site(last)) {
+            return rest.trim();
+        }
+        if let Some((_, rest)) = title.split_once(mark).filter(|(first, rest)| !rest.trim().is_empty() && site(first)) {
+            return rest.trim();
+        }
+    }
+    title
+}
+
 pub fn display_url(url: &str) -> String {
     short_url(url).to_string()
 }
@@ -188,5 +211,23 @@ mod tests {
     fn display() {
         assert_eq!(display_url("https://www.rust-lang.org/"), "rust-lang.org");
         assert_eq!(display_url("data:text/html,hi"), "");
+    }
+
+    #[test]
+    fn titles_without_their_site() {
+        for (title, url, short) in [
+            ("Blue hour - Field Notes", "https://fieldnotes.example/blue", "Blue hour"),
+            ("cats - Google Search", "https://www.google.com/search?q=cats", "cats"),
+            ("Moth - Wikipedia", "https://en.wikipedia.org/wiki/Moth", "Moth"),
+            ("GitHub - rust-lang/rust: The language", "https://github.com/rust-lang/rust", "rust-lang/rust: The language"),
+            ("(2) Night train - Six hours - YouTube", "https://www.youtube.com/watch?v=1", "(2) Night train - Six hours"),
+            // Not the site's name, or nothing else.
+            ("Apple reports a record quarter - Newsroom", "https://www.apple.com/newsroom", "Apple reports a record quarter - Newsroom"),
+            ("YouTube", "https://www.youtube.com/", "YouTube"),
+            ("Rain - today", "http://127.0.0.1:8000/", "Rain - today"),
+            ("Rain - today", "", "Rain - today"),
+        ] {
+            assert_eq!(without_site(title, url), short);
+        }
     }
 }

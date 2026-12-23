@@ -88,41 +88,61 @@ impl App {
         }
     }
 
+    /// How much is seen of a tab's row, and of the other one of its split.
+    fn fade_rows(&self, id: u32, alpha: f64) {
+        for t in self.index_of(id).into_iter().flat_map(|i| [Some(i), self.mate(i)]).flatten() {
+            self.w.tabs[t].view.pill.setAlphaValue(alpha);
+        }
+    }
+
+    /// The tab `held` (of the split `id`) was let go at a point of the window,
+    /// or only pressed.
+    fn end_tab_drag(&mut self, id: u32, held: u32, x: f64, y: f64) {
+        self.fade_rows(id, 1.0);
+        if std::mem::take(&mut self.w.dragging) {
+            // Dropped on a space in the top bar, or on another window?
+            let inside = |p: NSPoint, f: NSRect, pad: f64| p.x >= f.origin.x - pad && p.x <= f.origin.x + f.size.width + pad && p.y >= f.origin.y - pad && p.y <= f.origin.y + f.size.height + pad;
+            let chip = self.w.drop_space.take();
+            if chip.is_some() {
+                self.layout_spaces();
+            }
+            let at = self.w.root.convertPoint_fromView(NSPoint::new(x, y), None);
+            // Over the page it falls into it; among the tabs it settles in
+            // its row.
+            let from = self.let_go(self.w.drop_side.is_some());
+            let screen = self.w.window.convertPointToScreen(NSPoint::new(x, y));
+            let other = if inside(screen, self.w.window.frame(), 0.0) { None } else { self.others.iter().find(|w| inside(screen, w.window.frame(), 0.0)).map(|w| w.id) };
+            if self.drop_split(held, at) {
+                return;
+            }
+            match (self.index_of(id), chip, other) {
+                (Some(i), Some(space), _) => self.move_tab_to_space(i, space),
+                (Some(i), None, Some(window)) => self.move_tab_to_window(self.index_of(held).unwrap_or(i), Some(window)),
+                _ => {
+                    if let Some(from) = from {
+                        self.land(held, from);
+                    }
+                    self.save_session();
+                }
+            }
+        }
+        self.let_go(false);
+    }
+
     /// Live reorder while a tab is dragged; folders accept drops.
     /// `held` is the tab under the pointer; the other one of its split moves
     /// along.
     pub(super) fn tab_drag(&mut self, held: u32, x: f64, y: f64, done: bool) {
         let id = self.index_of(held).map_or(held, |i| self.w.tabs[self.head(i)].id);
-        let fade = |a: &App, alpha: f64| {
-            for t in a.index_of(id).into_iter().flat_map(|i| [Some(i), a.mate(i)]).flatten() {
-                a.w.tabs[t].view.pill.setAlphaValue(alpha);
-            }
-        };
         if done {
             self.w.drag_origin = None;
-            if let Some(ghost) = self.w.drag_ghost.take() {
-                self.w.window.removeChildWindow(&ghost);
-                ghost.orderOut(None);
+            let awake = std::mem::take(&mut self.w.awake);
+            // (After a click, the page before may still be fading.)
+            if let Some(old) = self.w.under.take_if(|_| self.w.dragging) {
+                self.take_out(&old);
             }
-            fade(self, 1.0);
-            if std::mem::take(&mut self.w.dragging) {
-                // Dropped on a space in the top bar, or on another window?
-                let inside = |p: NSPoint, f: NSRect, pad: f64| p.x >= f.origin.x - pad && p.x <= f.origin.x + f.size.width + pad && p.y >= f.origin.y - pad && p.y <= f.origin.y + f.size.height + pad;
-                let chip = self.w.drop_space.take();
-                if chip.is_some() {
-                    self.layout_spaces();
-                }
-                let screen = self.w.window.convertPointToScreen(NSPoint::new(x, y));
-                let other = if inside(screen, self.w.window.frame(), 0.0) { None } else { self.others.iter().find(|w| inside(screen, w.window.frame(), 0.0)).map(|w| w.id) };
-                if self.drop_split(held) {
-                    return;
-                }
-                match (self.index_of(id), chip, other) {
-                    (Some(i), Some(space), _) => self.move_tab_to_space(i, space),
-                    (Some(i), None, Some(window)) => self.move_tab_to_window(self.index_of(held).unwrap_or(i), Some(window)),
-                    _ => self.save_session(),
-                }
-            }
+            self.end_tab_drag(id, held, x, y);
+            rest_now(awake);
             return;
         }
         let Some((ox, oy)) = self.w.drag_origin else {
@@ -132,43 +152,20 @@ impl App {
         if !self.w.dragging && (x - ox).abs() < 5.0 && (y - oy).abs() < 5.0 {
             return;
         }
-        self.w.dragging = true;
-        let Some(i) = self.index_of(id) else { return };
-        // The pointer carries a picture of the tab; its slot in the strip
-        // is dimmed to show where it will land.
-        let at = self.w.root.convertPoint_fromView(NSPoint::new(x, y), None);
-        if self.w.drag_ghost.is_none() {
-            let pill = &self.w.tabs[self.index_of(held).unwrap_or(i)].view.pill;
-            let bounds = pill.bounds();
-            if let Some(rep) = pill.bitmapImageRepForCachingDisplayInRect(bounds) {
-                pill.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
-                let image = NSImage::initWithSize(NSImage::alloc(), bounds.size);
-                image.addRepresentation(&rep);
-                let view = NSImageView::new(self.mtm);
-                view.setImage(Some(&image));
-                set_bg(&view, &rgb(0x2A2F3A, 1.0));
-                set_radius(&view, 7.0);
-                // The picture rides in a small window of its own, so it can
-                // follow the pointer past the edges of this one.
-                let frame = self.w.window.convertRectToScreen(pill.convertRect_toView(bounds, None));
-                let ghost = unsafe { NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(self.mtm), frame, NSWindowStyleMask::Borderless, NSBackingStoreType::Buffered, false) };
-                unsafe { ghost.setReleasedWhenClosed(false) };
-                ghost.setOpaque(false);
-                ghost.setBackgroundColor(Some(&NSColor::clearColor()));
-                ghost.setHasShadow(false);
-                ghost.setIgnoresMouseEvents(true);
-                ghost.setContentView(Some(&view));
-                // Hold it where it was grabbed (the mouse-down point).
-                let down = self.w.window.convertPointToScreen(NSPoint::new(ox, oy));
-                self.w.drag_grab = (down.x - frame.origin.x, down.y - frame.origin.y);
-                unsafe { self.w.window.addChildWindow_ordered(&ghost, NSWindowOrderingMode::Above) };
-                self.w.drag_ghost = Some(ghost);
-            }
-            fade(self, 0.3);
+        if !std::mem::replace(&mut self.w.dragging, true) {
+            self.expect_page(held);
         }
-        if let Some(ghost) = &self.w.drag_ghost {
-            let p = self.w.window.convertPointToScreen(NSPoint::new(x, y));
-            ghost.setFrameOrigin(NSPoint::new(p.x - self.w.drag_grab.0, p.y - self.w.drag_grab.1));
+        let Some(i) = self.index_of(id) else { return };
+        // The pointer carries the tab; its row stays open, to show where it
+        // will land.
+        let at = self.w.root.convertPoint_fromView(NSPoint::new(x, y), None);
+        if self.w.held.is_none() {
+            self.lift_tab(self.index_of(held).unwrap_or(i), NSPoint::new(ox, oy));
+            self.fade_rows(id, 0.0);
+        }
+        let (motion, p) = (self.motion(), self.w.window.convertPointToScreen(NSPoint::new(x, y)));
+        if let Some(tab) = &mut self.w.held {
+            tab.follow(p, motion);
         }
         // Held over the top bar, the space under the pointer lights up as
         // the place the tab will go; the tab strip is left alone meanwhile.
@@ -193,12 +190,8 @@ impl App {
                 self.tap(NSHapticFeedbackPattern::Alignment);
             }
         }
-        // Over the page, half of that lights up: they will be side by side.
+        // Over the page, that makes room: they will be side by side.
         let offered = self.offer_split(held, (!over_bar && !outside).then_some(at));
-        if let Some(ghost) = &self.w.drag_ghost {
-            // (Among the tabs, what it is held over stays readable.)
-            ghost.setAlphaValue(if offered { 0.95 } else { 0.55 });
-        }
         if offered || over_bar || outside {
             return;
         }

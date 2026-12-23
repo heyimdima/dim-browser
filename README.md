@@ -6,7 +6,7 @@ with AppKit; pages are rendered by WebKit, the engine built into macOS.
 - **Command palette** (`⌘K`) for tabs, commands, history and addresses.
 - **Spaces** in the top bar, each with its own tabs.
 - **Split view**: two tabs side by side, sharing one row in the sidebar.
-- **A speaker on tabs that make sound**; click it to mute the tab.
+- **Moving bars on tabs that make sound**; click them to mute the tab. A ring around a tab's icon shows its page loading.
 - **Folders** that keep tabs like bookmarks: closing a kept tab puts it to sleep at its saved address; closing it again removes it.
 - **Tabs on top or in a sidebar** that docks, resizes, hides, and floats back at the left edge.
 - **Ink themes**: drop dye into liquid and stir it with the pointer; it dries into the background of that space. Adjust flow, light, grain and opacity, and text keeps itself readable. Right-click a space for its panel, or find "Ink Theme for This Space" in the palette.
@@ -16,7 +16,7 @@ with AppKit; pages are rendered by WebKit, the engine built into macOS.
 - **Start page** with a search box and your most-visited sites, and a short first-run tour you can skip (reopen it from the palette: "Welcome Tour").
 - **History page** (`⌘Y`) with search and per-entry removal; site data can be cleared for one site or all.
 - **Site permissions**: camera, microphone and location are asked per site and listed in Settings.
-- **Subtle motion** when switching spaces, moving tabs, opening the sidebar and scrolling pages with a mouse wheel, with a light trackpad tap for spaces and tabs (one short duration throughout; off in Settings, and off when the system's Reduce Motion is on).
+- **Subtle motion** when switching spaces and tabs, dragging a tab onto the page, moving tabs, opening the command bar, opening the sidebar and scrolling pages with a mouse wheel, with a light trackpad tap for spaces and tabs (one short duration throughout; off in Settings, and off when the system's Reduce Motion is on).
 - **VoiceOver**: every control has a name, and the palette says what is selected.
 - **Terminal-style status line**: address (marked "Not secure" when it is), load time, blocked count, download progress.
 - **Downloads panel** from the button at the bottom right: speed, pause and resume, show in Finder.
@@ -57,7 +57,7 @@ it. Every space has ink: until you pick or paint one, it is that of its color.
 Move a tab to another space or window by dragging it onto a space in the top
 bar or onto another window, or from Move To in its right-click menu.
 
-To see two tabs side by side, drag one onto the page, or right-click it and
+To see two tabs side by side, drag one onto the page (which makes room for it), or right-click it and
 choose Open in Split View. Drag the gap between them to share out the width.
 They stay together, in one row, until you end the split or close one.
 
@@ -127,7 +127,7 @@ in `src/app/mod.rs` takes them one at a time, with the right window swapped in.
 
 | Where | What |
 |---|---|
-| `src/app/` | the app's state and everything that changes it, a file per subject: `tabs`, `spaces`, `folders`, `split`, `window`, `session`, `navigation`, `downloads`, `extensions`, `blocking`, `ink_ui`… |
+| `src/app/` | the app's state and everything that changes it, a file per subject: `tabs`, `spaces`, `folders`, `split`, `held` (the tab in your hand), `pour` (the drop), `marks` (ring and bars), `window`, `session`, `navigation`, `downloads`, `extensions`, `blocking`, `ink_ui`… |
 | `src/app/layout.rs`, `motion.rs` | where things go in the window, and how they get there |
 | `src/handler.rs`, `views.rs`, `dialogs.rs` | the Objective-C side: delegates, views, sheets |
 | `src/store.rs` | files: saved in the background, replaced whole |

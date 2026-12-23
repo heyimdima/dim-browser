@@ -455,9 +455,9 @@ check "duplicate tab" 4 "$(j "len(T)")"
 q cmd close-tab
 # a tab that makes sound
 N=$(j "len(T)"); q open "$W/sound.html"; loaded
-check "a quiet tab has no speaker" None "$(j "a['sound']")"
+check "a quiet tab has no bars" None "$(j "a['sound']")"
 press play; until_is "a['sound']" on 5
-check "a tab that makes sound shows a speaker" on "$(j "a['sound']")"
+check "a tab that makes sound shows them" on "$(j "a['sound']")"
 q cmd select-tab-1; q click sound $N; until_is "T[$N]['sound']" muted 3
 check "a click on it mutes the tab, and stays where you are" "muted 0" "$(j "str(T[$N]['sound'])+' '+str([t['active'] for t in T].index(True))")"
 q cmd last-tab; q cmd reload; loaded; press play; sleep 0.5
@@ -465,7 +465,7 @@ check "it stays muted on the next page" muted "$(j "a['sound']")"
 q cmd toggle-mute; until_is "a['sound']" on 5
 check "and can be heard again" on "$(j "a['sound']")"
 press play; until_is "a['sound']" None 5
-check "the speaker goes with the sound" None "$(j "a['sound']")"
+check "they go with the sound" None "$(j "a['sound']")"
 q cmd close-tab
 # two tabs side by side
 while [ "$(j "len(T)")" -gt 1 ]; do q cmd last-tab; q cmd close-tab; done
@@ -497,8 +497,10 @@ q pick "Open in Split View"
 check "it takes the other's place" "home links two*" "$(j "$ORDER")"
 q cmd split-view
 check "the same command ends it, and closes nothing" "None 3" "$(j "str($L)+' '+str(len(T))")"
+WHOLE="$(j "s['layout']['content_w']")"
 q drag-hold 0 900 300
 check "a tab held over the page is offered that half" right "$(j "s['layout']['drop_side']")"
+check "and the page makes room for it" True "$(j "abs(s['layout']['content_w']*2+8-$WHOLE)<=1")"
 q drag-tab 0 900 300
 check "and dropped there, is beside it" "links two home*" "$(j "$ORDER")"
 q cmd close-tab
@@ -507,6 +509,11 @@ check "alone" None "$(j "$L")"
 q cmd select-tab-1; q context tab 1; q pick "Open in Split View"
 q space new Else; q space switch 0
 check "a split waits in its space" "[0, 1]" "$(j "$L[:2]")"
+q space switch 1; q open "$W/"; loaded
+ev "(()=>{window.full=innerWidth;window.narrow=0;const r=document.documentElement;new ResizeObserver(()=>{if(r.clientWidth<full*.7)narrow++}).observe(r);return 1})()" >/dev/null
+for i in 1 2 3; do q space switch 0; sleep 0.5; q space switch 1; sleep 0.5; done
+check "a page back from beside a split has its whole width at once" "0 true" "$(ev "narrow+' '+(innerWidth==full)" | tr -d '"')"
+q cmd close-tab; q space switch 0
 q tab move-space 0 1; q space switch 1
 check "and moves to another as one" "True 1" "$(j "str($L is not None)+' '+str(s['spaces']['active'])")"
 q cmd toggle-sidebar; sleep 0.3; q cmd toggle-vertical-tabs; sleep 0.3; q ink open; sleep 0.3; q ink close; sleep 0.8
@@ -534,6 +541,10 @@ check "the tab on show can be dragged there too, beside the last one" "home* two
 q cmd split-view; q cmd toggle-vertical-tabs; sleep 0.6; q cmd select-tab-3
 q mouse drag $(j "T[0]['at']") 900 400; until_is "$L is not None" True 3
 check "and from tabs at the side" "two links home*" "$(j "$ORDER")"
+check "the active one has more of their row" True "$(j "T[2]['w']>T[1]['w']*1.3")"
+q click tab 1; until_is "T[1]['w']>T[2]['w']*1.3" True 3
+check "whichever that is" True "$(j "T[1]['w']>T[2]['w']*1.3")"
+q click tab 2
 q cmd split-view; q cmd toggle-vertical-tabs; sleep 0.6
 check "nothing is out of place after that" "[]" "$("$CTL" check | python3 -c 'import json,sys; print(json.load(sys.stdin)["faults"])')"
 # (the sections after this one build on these tabs)

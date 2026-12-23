@@ -8,12 +8,25 @@ fn title_w(pill_w: f64, sound: bool, half: bool) -> f64 {
     pill_w - 30.0 - if half { 24.0 } else { 34.0 } - if sound { 20.0 } else { 0.0 }
 }
 
+/// The middle of the icon, in a tab this wide.
+fn icon_x(w: f64) -> f64 {
+    if w < 72.0 { w / 2.0 } else { 16.0 }
+}
+
+/// Where a tab's icon goes: smaller while the ring is around it.
+fn icon_place(v: &TabView) -> NSRect {
+    let size = v.pill.frame().size;
+    let s = if v.marks.loading() { 11.0 } else { 16.0 };
+    rect(icon_x(size.width) - s / 2.0, (size.height - s) / 2.0, s, s)
+}
+
 /// Lay out one tab pill and its parts.
 pub(super) fn place_pill(v: &TabView, x: f64, y: f64, w: f64, h: f64, hint: &str) {
     v.pill.setHidden(false);
     v.pill.setFrame(rect(x, y, w, h));
     let compact = w < 72.0;
-    v.icon.setFrame(rect(if compact { (w - 16.0) / 2.0 } else { 8.0 }, (h - 16.0) / 2.0, 16.0, 16.0));
+    v.icon.setFrame(icon_place(v));
+    v.marks.center(NSPoint::new(icon_x(w), h / 2.0));
     v.title.setHidden(compact);
     place(&v.title, 30.0, h / 2.0, title_w(w, !v.sound.isHidden(), v.look.borrow().as_ref().is_some_and(|l| l.half.is_some())));
     v.sound.setFrame(rect(w - 34.0 - 19.0, (h - 18.0) / 2.0, 20.0, 18.0));
@@ -21,6 +34,9 @@ pub(super) fn place_pill(v: &TabView, x: f64, y: f64, w: f64, h: f64, hint: &str
     v.close.setFrame(rect(w - 23.0, (h - 18.0) / 2.0, 18.0, 18.0));
     set_text(&v.hint, hint);
 }
+
+/// How much of their row in the sidebar the active one of two has.
+const WIDE: f64 = 0.58;
 
 /// The key that shows a tab, for the first eight.
 fn hint(shown: &[usize], tab: usize) -> String {
@@ -188,9 +204,11 @@ impl App {
         match (self.half(t), self.mate(t)) {
             (Some(Half::Right), _) => return 0.0,
             (Some(Half::Left), Some(right)) => {
-                let half = ((w - 2.0) / 2.0).floor();
-                place_pill(&self.w.tabs[t].view, x, y, half, SIDE_ROW_H, "");
-                place_pill(&self.w.tabs[right].view, x + w - half, y, half, SIDE_ROW_H, "");
+                // The active one has more of it.
+                let share = if t == self.w.active { WIDE } else if right == self.w.active { 1.0 - WIDE } else { 0.5 };
+                let left = ((w - 2.0) * share).round();
+                place_pill(&self.w.tabs[t].view, x, y, left, SIDE_ROW_H, "");
+                place_pill(&self.w.tabs[right].view, x + left + 2.0, y, w - left - 2.0, SIDE_ROW_H, "");
             }
             _ => place_pill(&self.w.tabs[t].view, x, y, w, SIDE_ROW_H, hint),
         }
@@ -358,13 +376,18 @@ impl App {
     /// Paint the tabs that do not look as they should. Pages report progress
     /// all the time and most of it changes nothing here.
     pub(super) fn paint_tabs(&self) {
+        let lively = self.motion() && (self.test || NSApplication::sharedApplication(self.mtm).isActive());
         for (i, tab) in self.w.tabs.iter().enumerate().filter(|(_, t)| !t.view.pill.isHidden()) {
             let v = &tab.view;
             let active = i == self.w.active;
             let hover = self.w.hover_tab == Some(tab.id);
             let icon = self.icons.get(&tab.icon_url);
+            let half = self.half(i);
             let look = TabLook {
-                title: if !tab.title.is_empty() {
+                title: if half.is_some() && !tab.title.is_empty() {
+                    // Two in one row: there is no room for the site's name too.
+                    omnibox::without_site(&tab.title, &tab.url).into()
+                } else if !tab.title.is_empty() {
                     tab.title.clone()
                 } else if !tab.url.is_empty() {
                     omnibox::display_url(&tab.url)
@@ -374,12 +397,22 @@ impl App {
                 active,
                 hover,
                 compact: v.title.isHidden(),
-                half: self.half(i),
+                half,
                 sound: tab.sound(),
+                lively: tab.sound() == Sound::On && lively,
                 icon: icon.map_or(0, |i| Retained::as_ptr(i) as usize),
                 tone: self.w.ink.tone,
                 hue: self.w.ink.hue,
             };
+            // On a tab that is only an icon, the × takes its place, once that
+            // tab is the active one: a click meant to go there must not close it.
+            let closes = hover && (active || !look.compact);
+            // (Then there is nothing for the ring to be around.)
+            let load = (tab.loading && tab.progress < 1.0 && !(closes && look.compact)).then(|| tab.progress.max(0.08));
+            let color = self.w.spaces.get(self.w.space).map_or(ACCENT, |s| s.color);
+            if v.marks.set_load(load, &rgb(color, 1.0), self.motion()) {
+                self.slide_now(&v.icon, icon_place(v));
+            }
             if v.look.borrow().as_ref() == Some(&look) {
                 continue;
             }
@@ -391,24 +424,22 @@ impl App {
             v.title.setTextColor(Some(&self.tab_tone(active, if active { TEXT } else { MUTED })));
             v.hint.setTextColor(Some(&self.tab_tone(active, FAINT)));
             v.close_icon.setContentTintColor(Some(&self.tab_tone(active, MUTED)));
-            // The ⌘N hint and the × share one slot. On a tab that is only an
-            // icon the × takes its place, once that tab is the active one: a
-            // click meant to go there must not close it.
-            let closes = hover && (active || !look.compact);
+            // The ⌘N hint and the × share one slot.
             v.close.setHidden(!closes);
-            v.icon.setHidden(closes && look.compact);
+            // What is heard shows as bars that move, before those two. A tab
+            // with no room for that has it in place of its icon, where a click
+            // still goes to the tab. One that is muted has a speaker there.
+            let heard = look.sound == Sound::On;
+            v.icon.setHidden(look.compact && (closes || heard));
             v.hint.setHidden(hover || look.compact || look.half.is_some());
-            // The speaker is before them. A tab with no room for it shows it in
-            // place of its icon, where a click still goes to the tab.
-            let speaker = match look.sound {
-                Sound::None => None,
-                Sound::On => Some("speaker.wave.2.fill"),
-                Sound::Muted => Some("speaker.slash.fill"),
-            };
+            let speaker = (look.sound == Sound::Muted).then_some("speaker.slash.fill");
             v.sound.set_on(look.sound == Sound::Muted);
-            v.sound.setHidden(speaker.is_none() || look.compact);
+            v.sound.setHidden(look.sound == Sound::None || look.compact);
             let size = v.pill.frame().size;
-            place(&v.title, 30.0, size.height / 2.0, title_w(size.width, speaker.is_some(), look.half.is_some()));
+            place(&v.title, 30.0, size.height / 2.0, title_w(size.width, look.sound != Sound::None, look.half.is_some()));
+            v.sound_icon.setHidden(heard);
+            let home: (&NSView, NSPoint) = if look.compact { (&v.pill, NSPoint::new(size.width / 2.0, size.height / 2.0)) } else { (&v.sound, NSPoint::new(10.0, 9.0)) };
+            v.marks.set_bars((heard && !(closes && look.compact)).then_some(home), &self.tab_tone(active, MUTED), lively);
             if let Some(name) = speaker {
                 set_image(&v.sound_icon, symbol_image(name, 9.0).as_deref());
                 v.sound_icon.setContentTintColor(Some(&self.tab_tone(active, MUTED)));
@@ -497,8 +528,11 @@ impl App {
         }
         set_text(&self.w.info, &parts.join("  ·  "));
 
-        // Progress hairline along the top of the page, between its corners.
-        let show = tab.loading && tab.progress < 1.0 && !matches!(self.w.drawer.open(), Some(Panel::Space(_)));
+        // How far the page is, along its top between its corners: only while
+        // the ring in its tab is out of sight, as with the sidebar hidden.
+        let pill = &tab.view.pill;
+        let ring = !pill.isHiddenOrHasHiddenAncestor() && pill.visibleRect().size.height >= 1.0;
+        let show = !ring && tab.loading && tab.progress < 1.0 && !matches!(self.w.drawer.open(), Some(Panel::Space(_)));
         self.w.progress.setHidden(!show);
         if show {
             let f = self.active_card().frame();

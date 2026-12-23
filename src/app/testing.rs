@@ -119,7 +119,7 @@ impl App {
             out.push(format!("{} folders, {} rows; {} spaces, {} chips", w.folders.len(), w.folder_views.len(), w.spaces.len(), w.space_chips.len()));
         }
         out.extend(self.drawer_fault());
-        if w.drag_ghost.is_some() || w.drop_space.is_some() {
+        if w.held.is_some() || w.drop_space.is_some() {
             out.push("a drag that never ended".into());
         }
         // Everything is on screen where it is meant to be, and still.
@@ -149,6 +149,17 @@ impl App {
             "state" => self.state_json(),
             "check" if self.test => {
                 format!(r#"{{"ok":true,"faults":{}}}"#, serde_json::to_string(&self.faults()).unwrap_or_else(|_| "[]".into()))
+            }
+            // Slow motion, to look at an animation: 0.1 is a tenth as fast.
+            "speed" if self.test => {
+                let speed = rest.parse().unwrap_or(1.0);
+                let held = self.w.held.as_ref().map(|h| h.window());
+                for window in [Some(&*self.w.window), held].into_iter().flatten() {
+                    if let Some(layer) = window.contentView().and_then(|v| v.layer()) {
+                        layer.setSpeed(speed);
+                    }
+                }
+                format!(r#"{{"ok":true,"held":{}}}"#, held.map_or(0, |w| w.windowNumber()))
             }
             "ink" => self.ink_control(rest),
             "ext" => {
@@ -786,7 +797,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"not_secure":{},"info":{}}},"dialog":{},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"space_panel":{},"dragging":{},"naming":{},"folders":{},"spaces":{{"active":{},"drop":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{},"split":{},"drop_side":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"ext_panel":{{"open":{},"rows":{}}},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"not_secure":{},"info":{}}},"dialog":{},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"space_panel":{},"dragging":{},"naming":{},"folders":{},"spaces":{{"active":{},"drop":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{},"content_w":{},"split":{},"drop_side":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"ext_panel":{{"open":{},"rows":{}}},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.w.palette.open,
             json(&self.w.palette.count.stringValue().to_string()),
@@ -808,7 +819,7 @@ impl App {
             self.full.len(),
             self.full_building,
             serde_json::to_string(&self.space_panel_said()).unwrap_or_else(|_| "null".into()),
-            self.w.drag_ghost.is_some(),
+            self.w.held.is_some(),
             self.w.naming.as_ref().map_or("null".into(), |n| format!(r#"{{"id":{},"space":{},"text":{},"focused":{}}}"#, if let Named::Folder(id) = n.0 { id as i64 } else { -1 }, if let Named::Space(i) = n.0 { i as i64 } else { -1 }, json(&n.1.stringValue().to_string()), n.1.currentEditor().is_some())),
             serde_json::to_string(&self.w.folders).unwrap_or_else(|_| "[]".into()),
             self.w.space,
@@ -828,6 +839,7 @@ impl App {
             !self.w.sidebar.isHidden(),
             !self.w.side_peek.isHidden(),
             self.w.content.frame().origin.x,
+            self.w.content.frame().size.width,
             // The two tabs side by side, and how wide each is.
             match self.on_screen()[..] {
                 [l, r] => format!("[{l},{r},{},{}]", self.w.content.frame().size.width, self.w.aside.frame().size.width),

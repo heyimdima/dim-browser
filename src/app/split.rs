@@ -2,6 +2,8 @@
 //! the other is on screen too, and a click on its page makes it the active one.
 
 use super::*;
+use objc2_core_graphics::CGPath;
+use objc2_quartz_core::CAShapeLayer;
 
 /// Neither page gets narrower than this while the window has room for both.
 const LEAST_W: f64 = 240.0;
@@ -29,12 +31,54 @@ pub(super) enum Half {
     Right,
 }
 
+/// The place that is free beside the page while a tab is held over it. It lies
+/// under the pages, which make room for it.
+pub(super) struct DropPlace {
+    view: Retained<DimView>,
+    line: Retained<CAShapeLayer>,
+}
+
+impl DropPlace {
+    pub(super) fn new(mtm: MainThreadMarker, root: &NSView) -> Self {
+        let view = DimView::new(mtm, Role::None, 0);
+        set_radius(&view, PAGE_RADIUS);
+        view.setHidden(true);
+        let line = CAShapeLayer::new();
+        line.setFillColor(None);
+        line.setLineWidth(2.0);
+        line.setLineDashPattern(Some(&NSArray::from_retained_slice(&[NSNumber::new_f64(7.0), NSNumber::new_f64(5.0)])));
+        line.setContentsScale(2.0);
+        if let Some(layer) = view.layer() {
+            layer.addSublayer(&line);
+        }
+        root.addSubview(&view);
+        Self { view, line }
+    }
+
+    /// Put it at `frame`, with its line around it.
+    fn put(&self, frame: NSRect) {
+        let size = frame.size;
+        self.view.setFrame(frame);
+        let (w, h) = ((size.width - 2.0).max(0.0), (size.height - 2.0).max(0.0));
+        let r = PAGE_RADIUS.min(w / 2.0).min(h / 2.0);
+        let around = unsafe { CGPath::with_rounded_rect(rect(1.0, 1.0, w, h), r, r, std::ptr::null()) };
+        self.line.setPath(Some(&around));
+    }
+}
+
 /// The two cards of a split in the room for one, with the margin between them.
 fn halves(area: NSRect, share: f64) -> (NSRect, NSRect) {
     let room = (area.size.width - PAGE_GAP).max(0.0);
     let left = (room * fit(share, room)).round();
     let NSPoint { x, y } = area.origin;
     (rect(x, y, left, area.size.height), rect(x + left + PAGE_GAP, y, room - left, area.size.height))
+}
+
+/// Pages that were kept awake: those out of the window may sleep now.
+pub(super) fn rest_now(pages: Vec<Retained<WKWebView>>) {
+    for web in pages {
+        let _: () = unsafe { msg_send![&*web, _endDeferringViewInWindowChanges] };
+    }
 }
 
 /// The nearest share that leaves both sides wide enough.
@@ -123,11 +167,20 @@ impl App {
         if shown.is_empty() {
             return false;
         }
+        // The page that was here stays under the one that takes its place.
+        let content = &self.w.content;
+        let here = |web: &WKWebView| unsafe { web.superview() }.is_some_and(|v| std::ptr::eq(&*v, &**content));
+        let under = self.w.under.clone().filter(|old| shown.len() == 1 && here(old) && !self.w.tabs[shown[0]].holds(Retained::as_ptr(old) as usize));
+        if under.is_none() && let Some(old) = self.w.under.take() {
+            // (Of a closed tab nothing else would take it out.)
+            self.take_out(&old);
+        }
         for (i, tab) in self.w.tabs.iter().enumerate() {
-            if let Some(web) = tab.web.as_ref().filter(|_| !shown.contains(&i)) {
+            if let Some(web) = tab.web.as_ref().filter(|w| !shown.contains(&i) && under.as_ref() != Some(*w)) {
                 web.removeFromSuperview();
             }
         }
+        let places = self.page_places();
         for (k, &i) in shown.iter().enumerate() {
             if let Some(url) = self.w.tabs[i].pending.take() {
                 self.load(i, &url);
@@ -137,29 +190,60 @@ impl App {
             // (A page showing a video full screen is elsewhere, and stays.)
             let at = unsafe { web.superview() };
             if at.is_none_or(|v| std::ptr::eq(&*v, other)) {
-                web.setFrame(card.bounds());
-                card.addSubview(&web);
+                // (Or it would fade in by itself, in the middle of a motion.)
+                // It has the size its card is about to get: at that of the
+                // pages before, it would be drawn wrong and then once more.
+                let size = if k == 0 { places.0 } else { places.1.unwrap_or(places.0) }.size;
+                let size = if size.width > 0.0 { size } else { card.bounds().size };
+                still(|| {
+                    web.setFrame(rect(0.0, 0.0, size.width, size.height));
+                    card.addSubview(&web);
+                });
+                if let Some(old) = &under {
+                    self.fade_over(old, &web, self.w.tabs[i].clear);
+                }
             }
         }
         let now = self.shown_split().map(|s| (s.left, s.right));
         std::mem::replace(&mut self.w.paired, now) != now
     }
 
-    /// Part of every layout: the pages in their cards, which share `area`.
-    pub(super) fn layout_pages(&mut self, area: NSRect) {
-        self.show_pages();
-        let (first, second) = match self.shown_split() {
-            Some(s) => {
+    /// Where the card of the page on screen goes, and that of a second one.
+    fn page_places(&self) -> (NSRect, Option<NSRect>) {
+        let area = self.w.area;
+        match (self.shown_split(), self.w.drop_side) {
+            (Some(s), _) => {
                 let (a, b) = halves(area, s.share);
                 (a, Some(b))
             }
-            None => (area, None),
-        };
+            // The page makes room for the tab held over it.
+            (None, Some(right)) => {
+                let (a, b) = halves(area, 0.5);
+                (if right { a } else { b }, None)
+            }
+            (None, None) => (area, None),
+        }
+    }
+
+    /// Part of every layout: the pages in their cards, which share `area`.
+    pub(super) fn layout_pages(&mut self, area: NSRect) {
+        self.w.area = area;
+        self.show_pages();
+        // Where a tab was just let go over the page. It made room for it
+        // before that, so all is in its place already.
+        let dropped = self.w.drop_at.take();
+        let split = self.shown_split();
+        let (first, second) = self.page_places();
         // (Each page is placed by itself, below.)
         let [content, aside] = self.cards();
         let place = |card: &NSView, frame: NSRect| {
             card.setAutoresizesSubviews(false);
-            let from = self.slide(card, frame);
+            let from = if dropped.is_some() {
+                jump(card, frame);
+                frame
+            } else {
+                self.slide(card, frame)
+            };
             card.setAutoresizesSubviews(true);
             from
         };
@@ -171,7 +255,7 @@ impl App {
                     place(aside, frame);
                     aside.setHidden(false);
                 });
-                if self.in_motion {
+                if self.in_motion && dropped.is_none() {
                     Self::glide(aside, 0.0, true);
                 }
                 from.push(frame);
@@ -184,10 +268,21 @@ impl App {
         if let Some(f) = second {
             self.w.split_resize.setFrame(rect(f.origin.x - PAGE_GAP - 1.0, f.origin.y, PAGE_GAP + 2.0, f.size.height));
         }
+        // Of two pages, the one the tab would take the place of steps back.
+        for (card, right) in self.cards().into_iter().zip([false, true]) {
+            let alpha = if split.is_some() && self.w.drop_side == Some(right) { 0.25 } else { 1.0 };
+            // (While ink is painted there are no pages to see.)
+            if card.alphaValue() != alpha && !self.painting_here() {
+                if dropped.is_some() { still(|| card.setAlphaValue(alpha)) } else { card.setAlphaValue(alpha) }
+            }
+        }
         for ((&i, card), from) in self.on_screen().iter().zip(self.cards()).zip(from) {
             if let Some(web) = &self.w.tabs[i].web {
                 self.settle_page(web, card, from);
             }
+        }
+        if let Some(at) = dropped {
+            self.pour(self.active_card(), at);
         }
     }
 
@@ -227,6 +322,12 @@ impl App {
         self.set_folder(w, folder);
         let (left, right) = if right { (keep, with) } else { (with, keep) };
         self.w.splits.push(Split { left, right, share: 0.5 });
+        // The one that joins goes to the other in the list, not that to it.
+        if left == with
+            && let (Some(k), Some(w)) = (self.index_of(keep), self.index_of(with)) {
+                self.move_tab(w, if w < k { k - 1 } else { k });
+            }
+        let Some(w) = self.index_of(with) else { return };
         self.animated(|a| a.activate(w));
         self.save_session();
     }
@@ -275,17 +376,10 @@ impl App {
         }
     }
 
-    /// The room of the page, or of both.
-    fn page_area(&self) -> NSRect {
-        let first = self.w.content.frame();
-        let end = if self.shown_split().is_some() { self.w.aside.frame() } else { first };
-        rect(first.origin.x, first.origin.y, end.origin.x + end.size.width - first.origin.x, first.size.height)
-    }
-
     /// Whether that is over the page, and not over a sidebar that slid out
     /// over it. (Tabs put in order there may stray a little over the page.)
     fn over_page(&self, at: NSPoint) -> bool {
-        let area = self.page_area();
+        let area = self.w.area;
         let side = self.w.sidebar.frame();
         let from = if self.w.sidebar.isHidden() { 0.0 } else { side.origin.x + side.size.width };
         at.x > area.origin.x.max(from) + 24.0 && at.x < area.origin.x + area.size.width && at.y > area.origin.y + 12.0 && at.y < area.origin.y + area.size.height
@@ -306,19 +400,67 @@ impl App {
         known.or_else(|| self.visible().into_iter().filter(fits).min_by_key(|i| i.abs_diff(held)))
     }
 
+    /// A tab was pressed, and may be dragged: the pages on screen stay awake
+    /// until it is let go. Putting one back into the window makes Dim wait for
+    /// it otherwise, with the tab stuck in the hand.
+    pub(super) fn stay_awake(&mut self) {
+        rest_now(std::mem::take(&mut self.w.awake));
+        self.hold_shown();
+    }
+
+    fn hold_shown(&mut self) {
+        for i in self.on_screen() {
+            let Some(web) = self.w.tabs[i].web.clone().filter(|w| !self.w.awake.contains(w)) else { continue };
+            if web.respondsToSelector(sel!(_beginDeferringViewInWindowChanges)) {
+                let _: () = unsafe { msg_send![&*web, _beginDeferringViewInWindowChanges] };
+                self.w.awake.push(web);
+            }
+        }
+    }
+
+    /// The tab is dragged now. If it goes over the page, its own makes way for
+    /// another: that one is woken before, without waiting for it.
+    pub(super) fn expect_page(&mut self, id: u32) {
+        self.hold_shown();
+        let Some(web) = self.beneath(id).and_then(|i| self.w.tabs[i].web.clone()) else { return };
+        let out = unsafe { web.superview() }.is_none() && !self.w.awake.contains(&web);
+        if !out || !web.respondsToSelector(sel!(_prepareForMoveToWindow:completionHandler:)) {
+            return;
+        }
+        let (window, ptr) = (self.w.id, Retained::as_ptr(&web) as usize);
+        let ready = RcBlock::new(move || dispatch_to(Some(window), Event::PageReady(ptr)));
+        let _: () = unsafe { msg_send![&*web, _prepareForMoveToWindow: &*self.w.window, completionHandler: &*ready] };
+    }
+
+    /// It is awake: it waits under the page of the dragged tab. (Also if that
+    /// was let go by now: WebKit counts on it coming, and then it goes.)
+    pub(super) fn page_ready(&mut self, web: usize) {
+        let Some(web) = self.index_of_web(web).and_then(|i| self.w.tabs[i].web.clone()).filter(|w| unsafe { w.superview() }.is_none()) else { return };
+        let content = &self.w.content;
+        still(|| {
+            web.setFrame(content.bounds());
+            content.addSubview_positioned_relativeTo(&web, NSWindowOrderingMode::Below, None);
+        });
+        if self.w.dragging && self.on_screen().len() == 1 && self.w.under.is_none() {
+            self.w.under = Some(web);
+        } else {
+            self.take_out(&web);
+        }
+    }
+
     /// Where a tab dragged to `at` would go on the page: to its right or its
     /// left, and which part of the window that is.
     fn split_target(&self, id: u32, at: NSPoint) -> Option<(bool, NSRect)> {
         if !self.can_split() || self.on_screen().iter().any(|&i| self.w.tabs[i].id == id) {
             return None;
         }
-        let (left, right) = if self.shown_split().is_some() { (self.w.content.frame(), self.w.aside.frame()) } else { halves(self.page_area(), 0.5) };
+        let (left, right) = halves(self.w.area, self.shown_split().map_or(0.5, |s| s.share));
         let on_right = at.x > right.origin.x - PAGE_GAP / 2.0;
         Some((on_right, if on_right { right } else { left }))
     }
 
-    /// A tab is held over the window at `at` (none: not over the page). Shows
-    /// the half of the page it would take. True if there is one.
+    /// A tab is held over the window at `at` (none: not over the page). The
+    /// page makes room for it where it would go. True if there is such a place.
     pub(super) fn offer_split(&mut self, id: u32, at: Option<NSPoint>) -> bool {
         let at = at.filter(|at| self.over_page(*at));
         if at.is_none() {
@@ -332,30 +474,48 @@ impl App {
         let side = target.map(|t| t.0);
         if side != self.w.drop_side {
             self.w.drop_side = side;
-            self.w.drop_hint.setHidden(side.is_none());
-            if side.is_some() {
-                self.tap(NSHapticFeedbackPattern::Alignment);
+            match target {
+                Some((_, frame)) => {
+                    self.show_place(frame);
+                    self.tap(NSHapticFeedbackPattern::Alignment);
+                }
+                None => self.w.drop_place.view.setHidden(true),
             }
-        }
-        if let Some((_, frame)) = target {
-            let color = self.w.spaces.get(self.w.space).map_or(ACCENT, |s| s.color);
-            self.w.drop_hint.setFrame(frame);
-            set_bg(&self.w.drop_hint, &rgb(color, 0.28));
-            set_border(&self.w.drop_hint, &rgb(color, 1.0), 2.0);
+            self.animated(|a| a.layout());
         }
         side.is_some()
+    }
+
+    fn show_place(&self, frame: NSRect) {
+        let p = &self.w.drop_place;
+        let color = self.w.spaces.get(self.w.space).map_or(ACCENT, |s| s.color);
+        set_bg(&p.view, &rgb(color, 0.14));
+        p.line.setStrokeColor(Some(&rgb(color, 0.8).CGColor()));
+        p.put(frame);
+        p.view.setHidden(false);
+        if self.motion() {
+            Self::glide(&p.view, 0.0, true);
+        }
+    }
+
+    /// The page has filled the place it was dropped in.
+    pub(super) fn poured(&self) {
+        if self.w.drop_side.is_none() {
+            self.w.drop_place.view.setHidden(true);
+        }
     }
 
     /// A tab whose page made way while it was dragged is the active one again.
     fn put_back(&mut self) {
         if let Some(i) = self.w.lifted.take().and_then(|id| self.index_of(id)).filter(|&i| self.w.tabs[i].space == self.w.space) {
+            self.hold_shown();
             self.activate(i);
         }
     }
 
-    /// It was let go. True if it was over the page, and is beside it now.
-    pub(super) fn drop_split(&mut self, id: u32) -> bool {
-        self.w.drop_hint.setHidden(true);
+    /// It was let go at a point of the window. True if that was over the page:
+    /// it is beside it now.
+    pub(super) fn drop_split(&mut self, id: u32, at: NSPoint) -> bool {
         let Some(right) = self.w.drop_side.take() else {
             self.put_back();
             return false;
@@ -365,7 +525,19 @@ impl App {
         let shown = self.on_screen();
         let keep = if right { shown.first() } else { shown.last() }.map(|&i| self.w.tabs[i].id);
         if let Some(keep) = keep {
+            self.w.drop_at = Some(at);
             self.join(keep, id, right);
+            // In the list it is where it belongs at once: it was not there to
+            // be seen on its way.
+            if let Some(pill) = self.index_of(id).map(|i| &self.w.tabs[i].view.pill).filter(|_| self.motion()) {
+                rest(pill);
+                Self::glide(pill, 0.0, true);
+            }
+        }
+        if self.w.drop_at.take().is_some() {
+            // It could not be, after all.
+            self.poured();
+            self.layout();
         }
         true
     }
@@ -403,8 +575,24 @@ impl App {
         if self.w.aside.isHidden() == shown || self.w.split_resize.isHidden() == shown {
             out.push(format!("second card hidden {}, split {shown}", self.w.aside.isHidden()));
         }
-        if !self.w.drop_hint.isHidden() || self.w.drop_side.is_some() {
+        if !self.w.drop_place.view.isHidden() || self.w.drop_side.is_some() {
             out.push("a place offered to a tab that is not dragged".into());
+        }
+        // Nothing is left of a motion that is over.
+        let pages = self.w.content.subviews().iter().filter(|v| v.downcast_ref::<WKWebView>().is_some()).count();
+        if pages > 1 || self.w.under.is_some() {
+            out.push(format!("{pages} pages in one card"));
+        }
+        for (k, card) in self.cards().iter().enumerate() {
+            // (An open panel takes its place out of the page.)
+            let cut = self.w.drawer.open().is_none() && card.layer().is_some_and(|l| l.mask().is_some());
+            // (Painting ink hides them.)
+            if card.alphaValue() != 1.0 && !self.painting_here() || cut {
+                out.push(format!("card {k} at {:.2}, cut {cut}", card.alphaValue()));
+            }
+        }
+        if !self.w.palette.open && !self.w.palette.scrim.isHidden() {
+            out.push("a closed palette on screen".into());
         }
         if shown {
             let (a, b) = (self.w.content.frame(), self.w.aside.frame());

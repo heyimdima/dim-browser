@@ -29,6 +29,9 @@ impl App {
                 // tab just moved elsewhere must not pull its page back.
                 if let Some(i) = self.index_of(arg).filter(|&i| self.w.tabs[i].space == self.w.space) {
                     self.w.pressed_from = self.w.tabs.get(self.w.active).map(|t| t.id);
+                    if crate::views::TAB_PRESS.get().is_some() {
+                        self.stay_awake();
+                    }
                     self.activate(i);
                 }
             }

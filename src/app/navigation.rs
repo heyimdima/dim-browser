@@ -408,7 +408,7 @@ impl App {
             tab.pending = Some(tab.url.clone());
             tab.loading = false;
             tab.reset_nav();
-            tab.drop_web(&self.handler);
+            tab.drop_web(&self.handler, false);
             tab.ext.sleeps_at(&tab.url, &tab.title);
             return self.paint_tabs();
         }

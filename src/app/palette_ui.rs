@@ -152,12 +152,24 @@ impl App {
         let attrs: Retained<NSDictionary<NSAttributedStringKey, AnyObject>> = NSDictionary::from_slices(&[unsafe { NSForegroundColorAttributeName }, unsafe { NSFontAttributeName }], &[&*color as &AnyObject, &*face as &AnyObject]);
         let text = unsafe { NSAttributedString::new_with_attributes(&ns(placeholder), &attrs) };
         self.w.palette.input.setPlaceholderAttributedString(Some(&text));
+        let closed = self.w.palette.scrim.isHidden();
+        self.w.palette.scrim.set_on(true);
         self.w.palette.scrim.setHidden(false);
         self.w.window.makeFirstResponder(Some(&self.w.palette.input));
         if let Some(editor) = self.w.palette.input.currentEditor() {
             unsafe { editor.selectAll(None) };
         }
         self.palette_changed();
+        // It can be typed in from the first moment; only the look settles.
+        let panel = &self.w.palette.panel;
+        if !self.motion() {
+            panel.setAlphaValue(1.0);
+        } else {
+            if closed {
+                still(|| panel.setAlphaValue(0.0));
+            }
+            Self::settle(panel, true, 0.04, || {});
+        }
     }
 
     pub(super) fn close_palette(&mut self) {
@@ -165,9 +177,22 @@ impl App {
             return;
         }
         self.w.palette.open = false;
-        self.w.palette.scrim.setHidden(true);
+        self.w.palette.scrim.set_on(false);
+        if self.motion() {
+            let id = self.w.id;
+            Self::settle(&self.w.palette.panel, false, 0.02, move || dispatch_to(Some(id), Event::PaletteGone));
+        } else {
+            self.palette_gone();
+        }
         if let Some(web) = self.page() {
             self.w.window.makeFirstResponder(Some(web));
+        }
+    }
+
+    /// It has faded away, unless it was opened again meanwhile.
+    pub(super) fn palette_gone(&self) {
+        if !self.w.palette.open {
+            self.w.palette.scrim.setHidden(true);
         }
     }
 

@@ -83,8 +83,26 @@ pub(super) fn still(f: impl FnOnce()) {
     NSAnimationContext::endGrouping();
 }
 
+/// Put a view at `frame` at once, also when it was on its way elsewhere.
+pub(super) fn jump(view: &NSView, frame: NSRect) {
+    still(|| view.setFrame(frame));
+    if let Some(layer) = view.layer() {
+        for path in ["position.x", "position.y", "bounds.size.width", "bounds.size.height"] {
+            layer.removeAnimationForKey(&ns(path));
+        }
+    }
+}
+
+/// Have a view and all in it where they belong, without the way there.
+pub(super) fn rest(view: &NSView) {
+    if let Some(layer) = view.layer() {
+        layer.removeAllAnimations();
+    }
+    view.subviews().iter().for_each(|v| rest(&v));
+}
+
 /// Dim's one duration and curve, for a number of a layer's.
-fn ease(path: &str, from: f64, to: f64) -> Retained<objc2_quartz_core::CABasicAnimation> {
+pub(super) fn ease(path: &str, from: f64, to: f64) -> Retained<objc2_quartz_core::CABasicAnimation> {
     let anim = objc2_quartz_core::CABasicAnimation::animationWithKeyPath(Some(&ns(path)));
     unsafe {
         anim.setFromValue(Some(&NSNumber::new_f64(from)));
@@ -137,7 +155,16 @@ impl App {
     /// seen, moved by the display itself, however busy Dim or a page is.
     /// Returns where that is from.
     pub(super) fn slide(&self, view: &NSView, frame: NSRect) -> NSRect {
-        let Some(layer) = view.layer().filter(|_| self.in_motion) else {
+        Self::slide_if(self.in_motion, view, frame)
+    }
+
+    /// The same for something that moves by itself, not as part of a layout.
+    pub(super) fn slide_now(&self, view: &NSView, frame: NSRect) {
+        Self::slide_if(self.motion(), view, frame);
+    }
+
+    fn slide_if(moves: bool, view: &NSView, frame: NSRect) -> NSRect {
+        let Some(layer) = view.layer().filter(|_| moves) else {
             view.setFrame(frame);
             return frame;
         };
@@ -221,6 +248,87 @@ impl App {
         for (path, from, to) in moves {
             layer.addAnimation_forKey(&ease(path, from, to), Some(&ns(&format!("dim-{path}"))));
         }
+    }
+
+    /// The same from below or above too, over what it passes.
+    pub(super) fn fly(view: &NSView, dx: f64, dy: f64) {
+        let Some(layer) = view.layer() else { return };
+        for (path, from, to) in [("transform.translation.x", dx, 0.0), ("transform.translation.y", dy, 0.0), ("zPosition", 1.0, 1.0)] {
+            layer.addAnimation_forKey(&ease(path, from, to), Some(&ns(&format!("dim-{path}"))));
+        }
+    }
+
+    /// Fade a page in over the one it takes the place of, which goes once that
+    /// is covered. The new one is on top from the start, so clicks and
+    /// scrolling are its own at once.
+    pub(super) fn fade_over(&self, old: &WKWebView, new: &WKWebView, clear: bool) {
+        use objc2_quartz_core::CATransaction;
+        let (id, ptr) = (self.w.id, old as *const WKWebView as usize);
+        let done = RcBlock::new(move || dispatch_to(Some(id), Event::PageGone(ptr)));
+        CATransaction::begin();
+        unsafe { CATransaction::setCompletionBlock(Some(&done)) };
+        Self::glide(new, 0.0, true);
+        // Through a see-through page it would show until the end.
+        if let Some(layer) = old.layer().filter(|_| clear) {
+            let out = ease("opacity", 1.0, 0.0);
+            out.setFillMode(unsafe { objc2_quartz_core::kCAFillModeForwards });
+            out.setRemovedOnCompletion(false);
+            layer.addAnimation_forKey(&out, Some(ns_string!("dim-out")));
+        }
+        CATransaction::commit();
+    }
+
+    pub(super) fn page_gone(&mut self, web: usize) {
+        let Some(old) = self.w.under.take_if(|w| Retained::as_ptr(w) as usize == web) else { return };
+        if let Some(layer) = old.layer() {
+            layer.removeAnimationForKey(ns_string!("dim-out"));
+        }
+        self.take_out(&old);
+    }
+
+    /// Take a page that was under another out of this window, unless it is the
+    /// one on screen by now, or in another window.
+    pub(super) fn take_out(&self, old: &WKWebView) {
+        let here = unsafe { old.superview() }.is_some_and(|v| std::ptr::eq(&*v, &*self.w.content));
+        if here && !self.on_screen().iter().any(|&i| self.w.tabs[i].holds(old as *const WKWebView as usize)) {
+            old.removeFromSuperview();
+        }
+    }
+
+    /// The page on screen is about to make way for another in the same space:
+    /// it stays under that one while that fades in.
+    pub(super) fn keep_under(&mut self) {
+        // (Two pages at a time are enough.)
+        if let Some(old) = self.w.under.take() {
+            self.take_out(&old);
+        }
+        if self.motion() && !self.in_motion && !self.w.dragging && self.on_screen().len() == 1 {
+            self.w.under = self.page().cloned();
+        }
+    }
+
+    /// Fade a view in, or out (`come`), while it grows or shrinks by `by` about
+    /// its middle; then `done`.
+    pub(super) fn settle(view: &NSView, come: bool, by: f64, done: impl Fn() + 'static) {
+        let Some(layer) = view.layer() else { return done() };
+        // One that has not left yet comes back from where it is.
+        let seen = unsafe { layer.presentationLayer() }.map_or(0.0, |l| f64::from(l.opacity()));
+        let (size, anchor) = (layer.bounds().size, layer.anchorPoint());
+        let (from, to) = if come { (1.0 - by, 1.0) } else { (1.0, 1.0 - by) };
+        let off = |scale: f64, length: f64, at: f64| (0.5 - at) * length * (1.0 - scale);
+        let done = RcBlock::new(done);
+        still(|| view.setAlphaValue(if come { 1.0 } else { 0.0 }));
+        objc2_quartz_core::CATransaction::begin();
+        unsafe { objc2_quartz_core::CATransaction::setCompletionBlock(Some(&done)) };
+        for (path, from, to) in [
+            ("opacity", if come { seen } else { 1.0 }, if come { 1.0 } else { 0.0 }),
+            ("transform.scale", from, to),
+            ("transform.translation.x", off(from, size.width, anchor.x), off(to, size.width, anchor.x)),
+            ("transform.translation.y", off(from, size.height, anchor.y), off(to, size.height, anchor.y)),
+        ] {
+            layer.addAnimation_forKey(&ease(path, from, to), Some(&ns(&format!("dim-{path}"))));
+        }
+        objc2_quartz_core::CATransaction::commit();
     }
 
     /// A light tap on the trackpad (felt only while a finger is on it), for

@@ -109,6 +109,10 @@ define_class!(
         // children (the × inside a tab).
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, point: NSPoint) -> *const NSView {
+            // (On its way out, the palette's no longer stops a click.)
+            if self.role() == Role::Scrim && !self.ivars().on.get() {
+                return std::ptr::null();
+            }
             let hit: *const NSView = unsafe { msg_send![super(self), hitTest: point] };
             if hit.is_null() || self.role() == Role::None {
                 return hit;

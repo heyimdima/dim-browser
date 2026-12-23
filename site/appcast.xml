@@ -4,19 +4,20 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.6.15</title>
-      <pubDate>Wed, 23 Dec 2026 09:55:03 +0000</pubDate>
-      <sparkle:version>0.6.15</sparkle:version>
-      <sparkle:shortVersionString>0.6.15</sparkle:shortVersionString>
+      <title>Dim 0.6.16</title>
+      <pubDate>Wed, 23 Dec 2026 11:53:50 +0000</pubDate>
+      <sparkle:version>0.6.16</sparkle:version>
+      <sparkle:shortVersionString>0.6.16</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul>
-<li><b>Split view.</b> Two pages side by side: drag a tab onto the page, right-click a tab, or press ⇧⌘D. Drag the gap between them to share out the width.</li>
-<li><b>A speaker on tabs that make sound.</b> Click it to mute the tab, and again to hear it.</li>
-<li>The blocker no longer hides things it should not, such as Google's holiday logos. The filter lists are made anew once, after this update.</li>
-<li>In a full tab bar, a click on a small tab always goes to it. It could close it before.</li>
-<li>Looking for updates follows your choice in Settings again.</li>
-</ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.15/Dim.dmg" sparkle:edSignature="q4nzR95E2hdD9WqbXzRImkNtr71/0rf9+nIbkAhTTfXtyJC391BTABfLoYda43Rfzx8+Aa7LZrnwHE0UASpxAA==" length="5534074" type="application/octet-stream"/>
+<li><b>Split view moves with your hand.</b> Drag a tab over the page: it lifts off, the page makes room, and it falls into place like a drop. The active one of two has more of their row in the sidebar.</li>
+<li><b>Pages fade</b> into each other when you switch tabs, and the command bar settles in.</li>
+<li><b>A ring around a tab's icon</b> while its page loads, and <b>moving bars</b> on tabs that make sound. Click the bars to mute the tab.</li>
+<li>Going from a split to a single page, or between spaces, the page has its whole width at once. It could show up at half of it for a moment before.</li>
+<li>Dragging the tab you are on out of the sidebar no longer catches at the edge.</li>
+</ul>
+<p>All of the motion is short, and off if you turn animations off in Settings.</p>]]></description>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.16/Dim.dmg" sparkle:edSignature="UIoqms9rK/3A2i4pdgt1LcCspopBwkJ60jni0uhkLR92hijWsspqxX01sCigRoiB/36FwA0PLHJxPlZgcTR9AQ==" length="5598407" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

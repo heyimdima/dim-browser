@@ -332,15 +332,12 @@ pub(super) fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, 
         root.addSubview(&card);
         card
     };
+    let drop_place = DropPlace::new(mtm, &root);
     let (content, aside) = (card(), card());
     aside.setHidden(true);
     let split_resize = DimView::new(mtm, Role::SplitResize, 0);
     split_resize.setHidden(true);
     root.addSubview(&split_resize);
-    let drop_hint = DimView::new(mtm, Role::None, 0);
-    set_radius(&drop_hint, PAGE_RADIUS);
-    drop_hint.setHidden(true);
-    root.addSubview(&drop_hint);
     let progress = NSView::new(mtm);
     set_bg(&progress, &rgb(ACCENT, 1.0));
     progress.setHidden(true);
@@ -435,7 +432,11 @@ pub(super) fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, 
         before: None,
         pressed_from: None,
         lifted: None,
-        drop_hint,
+        area: rect(0.0, 0.0, 0.0, 0.0),
+        under: None,
+        awake: Vec::new(),
+        drop_place,
+        drop_at: None,
         progress,
         status,
         back,
@@ -454,8 +455,7 @@ pub(super) fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, 
         rows: Vec::new(),
         drag_origin: None,
         dragging: false,
-        drag_ghost: None,
-        drag_grab: (0.0, 0.0),
+        held: None,
         ink,
         clear: false,
         spaces: Vec::new(),
@@ -914,7 +914,7 @@ impl App {
             _ => window.map(|n| self.focus(n)).unwrap_or(false),
         };
         // About a window that is gone by now, or was never one of ours.
-        if !placed && window.is_some() && matches!(ev, Event::SpaceMenu { .. } | Event::WindowClosing | Event::Focused | Event::Layout) {
+        if !placed && window.is_some() && matches!(ev, Event::SpaceMenu { .. } | Event::WindowClosing | Event::Focused | Event::Layout | Event::PaletteGone | Event::PageGone(_) | Event::PageReady(_) | Event::Poured) {
             return;
         }
         if !placed {
@@ -1083,7 +1083,7 @@ impl App {
         while !self.w.tabs.is_empty() {
             let mut tab = self.w.tabs.remove(0);
             unsafe { self.ext_controller.didCloseTab_windowIsClosing(&ExtTab::proto(&tab.ext), true) };
-            tab.drop_web(&self.handler);
+            tab.drop_web(&self.handler, false);
         }
         if self.w.private {
             perms::forget_window(self.w.id);

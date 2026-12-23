@@ -95,8 +95,9 @@ impl Tab {
         }
     }
 
-    /// Let go of the page and all that WebKit keeps for it.
-    pub(super) fn drop_web(&mut self, handler: &Handler) {
+    /// Let go of the page and all that WebKit keeps for it. It may still be
+    /// seen (`under` another) for a moment.
+    pub(super) fn drop_web(&mut self, handler: &Handler, under: bool) {
         self.ext.set_web(None);
         self.clear = false;
         self.playing = false;
@@ -110,7 +111,11 @@ impl Tab {
             web.setUIDelegate(None);
             web.stopLoading();
         }
-        web.removeFromSuperview();
+        if under {
+            hush(&web, true);
+        } else {
+            web.removeFromSuperview();
+        }
     }
 }
 
@@ -233,6 +238,7 @@ impl App {
         pill.addSubview(&title);
         pill.addSubview(&hint);
         pill.addSubview(&close);
+        let marks = Marks::new(&pill);
         if self.config.vertical_tabs {
             self.w.strip.addSubview(&pill);
         } else {
@@ -264,7 +270,7 @@ impl App {
             folder: None,
             home: None,
             home_title: None,
-            view: TabView { pill, icon, title, hint, close, close_icon, sound, sound_icon, look: RefCell::new(None) },
+            view: TabView { pill, icon, title, hint, close, close_icon, sound, sound_icon, marks, look: RefCell::new(None) },
         });
         self.sync_ext();
         unsafe { self.ext_controller.didOpenTab(&ExtTab::proto(&ext_tab)) };
@@ -331,6 +337,10 @@ impl App {
         if let Some(old) = self.w.tabs.get(self.w.active).filter(|_| self.w.active != i) {
             self.w.before = Some(old.id);
         }
+        let from = self.w.active;
+        if from < self.w.tabs.len() && from != i && self.w.tabs[i].space == self.w.space {
+            self.keep_under();
+        }
         self.w.active = i;
         self.w.space = self.w.tabs[i].space;
         self.w.space_last.insert(self.w.space, self.w.tabs[i].id);
@@ -342,6 +352,9 @@ impl App {
         }
         if other_cards {
             self.layout();
+        } else if from != i && self.mate(i) == Some(from) && self.config.vertical_tabs {
+            // The active one of two has more of their row.
+            self.animated(|a| a.layout());
         } else {
             self.refresh();
         }
@@ -386,7 +399,7 @@ impl App {
         tab.progress = 0.0;
         tab.blocked = 0;
         tab.reset_nav();
-        tab.drop_web(&self.handler);
+        tab.drop_web(&self.handler, false);
         tab.ext.sleeps_at(&tab.url, &tab.title);
     }
 
@@ -418,11 +431,15 @@ impl App {
             return;
         }
         let mate = self.mate(i).map(|m| self.w.tabs[m].id);
+        if i == self.w.active {
+            self.keep_under();
+        }
         let mut tab = self.w.tabs.remove(i);
         if !tab.url.is_empty() && !tab.url.starts_with("about:") {
             self.note_closed(tab.url.clone());
         }
-        tab.drop_web(&self.handler);
+        let under = tab.web.clone().filter(|w| self.w.under.as_ref() == Some(w));
+        tab.drop_web(&self.handler, under.is_some());
         tab.view.pill.removeFromSuperview();
         self.sync_ext();
         unsafe { self.ext_controller.didCloseTab_windowIsClosing(&ExtTab::proto(&tab.ext), self.w.tabs.is_empty()) };

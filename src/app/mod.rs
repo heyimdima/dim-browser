@@ -32,15 +32,18 @@ mod downloads;
 mod drawer;
 mod extensions;
 mod folders;
+mod held;
 mod icons;
 mod ink_store;
 mod ink_ui;
 mod internal;
 mod layout;
+mod marks;
 mod motion;
 mod naming;
 mod navigation;
 mod palette_ui;
+mod pour;
 mod preferences;
 mod session;
 mod site_data;
@@ -64,7 +67,9 @@ use palette_ui::*;
 use drawer::{Drawer, Panel};
 use space_panel::SpacePanel;
 use spaces::*;
-use split::{Half, Split};
+use split::{DropPlace, Half, Split, rest_now};
+use held::Held;
+use marks::Marks;
 use actions::swap_with;
 use folders::*;
 pub use downloads::download_target;
@@ -225,6 +230,13 @@ pub enum Event {
     PopupBlocked(usize, String),
     Closed(usize),
     Layout,
+    /// What was seen to leave is out of sight: the palette; the page (its web
+    /// view) that was there before; what a drop was falling on.
+    PaletteGone,
+    PageGone(usize),
+    /// A page (its web view) is awake and can be put into the window.
+    PageReady(usize),
+    Poured,
     PaletteText,
     /// A folder's or space's name is being typed in place, or that is over
     /// (the field's tag, and whether to keep what was typed).
@@ -260,6 +272,8 @@ struct TabView {
     /// The speaker, while its page makes sound or is muted.
     sound: Retained<DimView>,
     sound_icon: Retained<NSImageView>,
+    /// The ring of a page that loads, and the bars of one that is heard.
+    marks: Marks,
     /// What it was last painted as.
     look: RefCell<Option<TabLook>>,
 }
@@ -274,6 +288,8 @@ struct TabLook {
     compact: bool,
     half: Option<Half>,
     sound: Sound,
+    /// Its bars move: they do while Dim is the app in front.
+    lively: bool,
     icon: usize,
     tone: Option<bool>,
     hue: [f64; 2],
@@ -369,10 +385,8 @@ pub struct Win {
     rows: Vec<(f64, f64, RowTarget)>,
     drag_origin: Option<(f64, f64)>,
     dragging: bool,
-    /// A picture of the dragged tab that follows the pointer, and where
-    /// in the tab it was grabbed.
-    drag_ghost: Option<Retained<NSWindow>>,
-    drag_grab: (f64, f64),
+    /// The dragged tab, as it follows the pointer.
+    held: Option<Held>,
     /// The picture behind the chrome, when the space has one.
     ink: InkUi,
     spaces: Vec<SpaceDef>,
@@ -416,7 +430,15 @@ pub struct Win {
     splits: Vec<Split>,
     /// The two tabs the cards were last laid out for.
     paired: Option<(u32, u32)>,
-    /// The half of the page a dragged tab is held over (right?), lit up.
+    /// The room of the page, or of two.
+    area: NSRect,
+    /// The page that was there before this one, still under it while this one
+    /// fades in.
+    under: Option<Retained<WKWebView>>,
+    /// Pages that stay awake out of the window while a tab is held, as they may
+    /// be back in a moment.
+    awake: Vec<Retained<WKWebView>>,
+    /// The half of the page a dragged tab is held over (right?), made free.
     drop_side: Option<bool>,
     /// The tab that was active before the one that is now.
     before: Option<u32>,
@@ -425,7 +447,9 @@ pub struct Win {
     pressed_from: Option<u32>,
     /// A dragged tab whose own page made way for the one it may join.
     lifted: Option<u32>,
-    drop_hint: Retained<DimView>,
+    drop_place: DropPlace,
+    /// Where one was just let go over the page.
+    drop_at: Option<NSPoint>,
     progress: Retained<NSView>,
     status: Retained<DimView>,
     back: (Retained<DimView>, Retained<NSImageView>),
@@ -708,8 +732,14 @@ impl App {
                     }
                 }
             }
-            Event::Active => self.sync_default(),
-            Event::Inactive => self.save_all(),
+            Event::Active => {
+                self.sync_default();
+                self.each_win(|a| a.paint_tabs());
+            }
+            Event::Inactive => {
+                self.save_all();
+                self.each_win(|a| a.paint_tabs());
+            }
             Event::Reopen => {
                 if self.w.gone {
                     self.new_window(false);
@@ -788,6 +818,10 @@ impl App {
                 }
             }
             Event::Layout => self.layout(),
+            Event::PaletteGone => self.palette_gone(),
+            Event::PageGone(web) => self.page_gone(web),
+            Event::PageReady(web) => self.page_ready(web),
+            Event::Poured => self.poured(),
             Event::PaletteText => self.palette_changed(),
             Event::NameText => self.name_typed(),
             Event::NameDone(tag, keep) => {

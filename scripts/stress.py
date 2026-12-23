@@ -73,6 +73,9 @@ def step(site):
         (1, "ink open"), (2, f"ink drop {x} {y}"), (1, "ink undo"), (2, "ink close"), (1, "ink remove"),
         (1, f"window focus {pick.choice(windows['numbers'])}"), (1, f"tab move-window {tab} {pick.choice(windows['numbers'] + ['new'])}"), (2, "folder end"), (1, "folder cancel"), (2, f"space name {space}"), (3, f"space panel {space}"), (3, f"space click {space}"), (3, f"space opacity {n(101) / 100}"), (3, "pick " + pick.choice(["Teal", "Gray", "Dusk", "Paper", "Match the color", "Rename", "Paint Your Own…"])), (2, f"folder type {pick.choice(['A', 'A longer name', ' '])}"),
     ]
+    if tabs:
+        # (With the mouse, which goes to the tab before it is dragged.)
+        can += [(5, f"mouse drag {s['tabs'][tab]['at']} {x} {y}")]
     if tabs < 40:
         can += [(6, f"open {site}/{n(999)}"), (2, f"open-bg {site}/{n(999)}"), (3, "cmd reopen-closed-tab"), (2, "cmd duplicate-tab")]
     if spaces < 7:
