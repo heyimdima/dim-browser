@@ -927,6 +927,11 @@ ev '(()=>{const d=[];let l=performance.now();const f=()=>{const n=performance.no
 until_ev 'window.fast>0' true 5
 check "pages draw as often as the display ($RATE Hz)" true "$(ev "window.fast>$RATE*0.75")"
 
+# (A scroll bar that is always there, as with a mouse, lies on that color.)
+under() { q open "data:text/html,<title>$1</title><body style='background:$1;height:4000px'>"; until_is "a['title']" "$1"; sleep 0.5; "$CTL" under-page | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])'; q cmd close-tab; }
+check "a light page lies on its own color" 1.0 "$(under white)"
+check "and a dark one on its own" 0.0 "$(under black)"
+
 echo "start page and tour"
 BEFORE=$(j "len(T)"); WAS=$(j "s['layout']['vertical']")
 q cmd welcome; until_is "a['title']" "Welcome to Dim" 5

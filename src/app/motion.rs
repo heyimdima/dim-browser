@@ -70,18 +70,6 @@ pub(super) fn wheel_step(dx: f64, dy: f64, precise: bool) -> f64 {
 /// How long to wait at most for a page to draw itself at a new size.
 const HOLD: f64 = 0.6;
 
-/// The background of the page in a web view, which Dim otherwise covers with
-/// its own where a page is pulled past its end.
-fn page_color(web: &WKWebView) -> Retained<NSColor> {
-    unsafe {
-        let ours = web.underPageBackgroundColor();
-        web.setUnderPageBackgroundColor(None);
-        let color = web.underPageBackgroundColor();
-        web.setUnderPageBackgroundColor(Some(&ours));
-        color
-    }
-}
-
 /// Do something without animating it, in the middle of what is.
 pub(super) fn still(f: impl FnOnce()) {
     NSAnimationContext::beginGrouping();
@@ -194,7 +182,7 @@ impl App {
         layer.addAnimation_forKey(&along, Some(ns_string!("dim-still")));
         // Where the page does not reach yet, the card has the page's color.
         if let Some(card) = self.w.content.layer().filter(|_| !self.w.clear) {
-            let color = page_color(web).CGColor();
+            let color = unsafe { web.underPageBackgroundColor() }.CGColor();
             let color: &AnyObject = (*color).as_ref();
             let fill = objc2_quartz_core::CABasicAnimation::animationWithKeyPath(Some(ns_string!("backgroundColor")));
             unsafe {

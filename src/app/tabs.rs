@@ -153,7 +153,6 @@ impl App {
             if self.test && web.respondsToSelector(sel!(_setWindowOcclusionDetectionEnabled:)) {
                 let _: () = msg_send![&*web, _setWindowOcclusionDetectionEnabled: false];
             }
-            web.setUnderPageBackgroundColor(Some(&rgb(BG, 1.0)));
             // Until its first page is drawn it is Dim's color too, not WebKit's
             // lighter grey, which flashes. (Not public.)
             if web.respondsToSelector(sel!(_setBackgroundColor:)) {

@@ -637,6 +637,11 @@ impl App {
                 if let Some(u) = &self.updater { u.probe() }
                 ok
             }
+            // How bright what lies behind the page (and its scroll bar) is.
+            "under-page" => {
+                let color = self.page().and_then(|web| unsafe { web.underPageBackgroundColor() }.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()));
+                format!(r#"{{"ok":true,"value":{:.1}}}"#, color.map_or(-1.0, |c| c.brightnessComponent()))
+            }
             "display-rate" => format!(r#"{{"ok":true,"value":{}}}"#, self.w.window.screen().map(|s| s.maximumFramesPerSecond()).unwrap_or(60)),
             _ => return None,
         })

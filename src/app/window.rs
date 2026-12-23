@@ -209,6 +209,13 @@ fn build_peek(mtm: MainThreadMarker) -> Peek {
     Peek { view: side_peek, shape: peek_shape, fx: Retained::into_super(peek_fx), tint: peek_tint, mask: peek_mask, line: peek_line }
 }
 
+/// Would enough of the top of a window at `f` be on a screen to drag it by?
+fn in_reach(f: NSRect, screen: NSRect) -> bool {
+    let (left, right) = (f.origin.x.max(screen.origin.x), (f.origin.x + f.size.width).min(screen.origin.x + screen.size.width));
+    let top = f.origin.y + f.size.height;
+    right - left >= 200.0 && top - 32.0 >= screen.origin.y && top <= screen.origin.y + screen.size.height
+}
+
 /// Build one browser window and its chrome (no tabs yet).
 pub(super) fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, bounds: Option<[i32; 4]>, dir: Option<std::path::PathBuf>, private: bool) -> Win {
     let handler = handler_ref.clone();
@@ -229,6 +236,11 @@ pub(super) fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, 
             false,
         )
     };
+    // macOS makes every window on the main screen; one that was on another
+    // goes back there, if that screen is still connected.
+    if NSScreen::screens(mtm).iter().any(|s| in_reach(frame, s.frame())) {
+        window.setFrame_display(frame, false);
+    }
     unsafe { window.setReleasedWhenClosed(false) };
     window.setTitlebarAppearsTransparent(true);
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
@@ -1131,6 +1143,18 @@ mod tests {
             std::fs::write(dir.join(path), text).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn a_window_only_goes_back_to_a_screen_that_is_there() {
+        let (main, left) = (rect(0.0, 0.0, 1920.0, 1080.0), rect(-1728.0, -37.0, 1728.0, 1117.0));
+        let was = rect(-1500.0, 120.0, 1280.0, 800.0);
+        assert!(in_reach(was, left));
+        assert!(!in_reach(was, main));
+        // Its title bar above the screen, or below it.
+        assert!(!in_reach(rect(100.0, 400.0, 1280.0, 800.0), main));
+        assert!(!in_reach(rect(100.0, -790.0, 1280.0, 800.0), main));
+        assert!(in_reach(rect(100.0, -600.0, 1280.0, 800.0), main));
     }
 
     #[test]
