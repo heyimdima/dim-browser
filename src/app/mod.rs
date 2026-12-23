@@ -37,6 +37,7 @@ mod ink_ui;
 mod internal;
 mod layout;
 mod motion;
+mod naming;
 mod navigation;
 mod palette_ui;
 mod preferences;
@@ -53,13 +54,14 @@ use session::*;
 use navigation::Nav;
 use tabs::*;
 use motion::*;
+use naming::Named;
 use extensions::*;
 use downloads::*;
 use palette_ui::*;
 use spaces::*;
 use folders::*;
 pub use downloads::download_target;
-pub use folders::NAMING;
+pub use naming::NAMING;
 pub use navigation::{cert_accepted_for, cert_allowed, own_page_expected, page_host};
 pub use spaces::pick;
 pub use tabs::{bring_to_front, extension_tab, popup_tab, private_window};
@@ -210,10 +212,10 @@ pub enum Event {
     Closed(usize),
     Layout,
     PaletteText,
-    /// A folder's name is being typed in its row, or that is over (its id,
-    /// and whether to keep what was typed).
+    /// A folder's or space's name is being typed in place, or that is over
+    /// (the field's tag, and whether to keep what was typed).
     NameText,
-    NameDone(u32, bool),
+    NameDone(isize, bool),
     PaletteKey(Key),
     Cmd(Command),
     Open { url: String, background: bool },
@@ -326,8 +328,8 @@ pub struct Win {
     peek_line: Retained<objc2_quartz_core::CAShapeLayer>,
     folders: Vec<FolderDef>,
     folder_views: Vec<FolderView>,
-    /// The folder being named in place, and the field over its name.
-    naming: Option<(u32, Retained<NSTextField>)>,
+    /// The folder or space being named in place, and the field over its name.
+    naming: Option<(Named, Retained<NSTextField>)>,
     folder_add: Retained<DimView>,
     folder_add_icon: Retained<NSImageView>,
     folder_add_text: Retained<NSTextField>,
@@ -722,19 +724,9 @@ impl App {
             }
             Event::Layout => self.layout(),
             Event::PaletteText => self.palette_changed(),
-            Event::NameText => {
-                if let Some((id, field)) = &self.w.naming {
-                    if let Some(fi) = self.w.folders.iter().position(|f| f.id == *id) {
-                        // The hidden name keeps up: a chip on top is as wide as it.
-                        set_text(&self.w.folder_views[fi].name, &field.stringValue().to_string());
-                    }
-                    if !self.config.vertical_tabs {
-                        self.layout();
-                    }
-                }
-            }
-            Event::NameDone(id, keep) => {
-                if self.w.naming.as_ref().is_some_and(|n| n.0 == id) {
+            Event::NameText => self.name_typed(),
+            Event::NameDone(tag, keep) => {
+                if self.w.naming.as_ref().is_some_and(|n| n.0.tag() == tag) {
                     self.finish_naming(keep);
                 }
             }

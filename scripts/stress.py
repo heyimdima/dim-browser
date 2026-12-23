@@ -70,7 +70,7 @@ def step(site):
         (3, "cmd new-tab"), (2, "cmd find"), (3, "key escape"), (2, "type " + pick.choice(["page", "127", "set"])), (2, "key down"), (1, "key enter"), (2, "downloads toggle"),
         (2, "cmd back"), (2, "cmd forward"), (2, "cmd reload"), (2, "cmd zoom-in"), (1, "cmd zoom-reset"), (2, f"wheel {n(-9, 9)}"),
         (1, "ink open"), (2, f"ink drop {x} {y}"), (1, "ink undo"), (2, "ink close"), (1, "ink remove"),
-        (1, f"window focus {pick.choice(windows['numbers'])}"), (1, f"tab move-window {tab} {pick.choice(windows['numbers'] + ['new'])}"), (2, "folder end"), (1, "folder cancel"),
+        (1, f"window focus {pick.choice(windows['numbers'])}"), (1, f"tab move-window {tab} {pick.choice(windows['numbers'] + ['new'])}"), (2, "folder end"), (1, "folder cancel"), (2, f"space name {space}"), (2, f"folder type {pick.choice(['A', 'A longer name', ' '])}"),
     ]
     if tabs < 40:
         can += [(6, f"open {site}/{n(999)}"), (2, f"open-bg {site}/{n(999)}"), (3, "cmd reopen-closed-tab"), (2, "cmd duplicate-tab")]

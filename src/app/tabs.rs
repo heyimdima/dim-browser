@@ -154,6 +154,11 @@ impl App {
                 let _: () = msg_send![&*web, _setWindowOcclusionDetectionEnabled: false];
             }
             web.setUnderPageBackgroundColor(Some(&rgb(BG, 1.0)));
+            // Until its first page is drawn it is Dim's color too, not WebKit's
+            // lighter grey, which flashes. (Not public.)
+            if web.respondsToSelector(sel!(_setBackgroundColor:)) {
+                let _: () = msg_send![&*web, _setBackgroundColor: &*rgb(BG, 1.0)];
+            }
             for key in WATCHED {
                 web.addObserver_forKeyPath_options_context(&self.handler, &ns(key), NSKeyValueObservingOptions::New, id as usize as *mut c_void);
             }

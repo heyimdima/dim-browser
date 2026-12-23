@@ -303,7 +303,7 @@ impl App {
                     "toggle" => self.click(Role::Folder, id),
                     "rename" => self.rename_folder(id, a2),
                     // Naming in place: folder name <id>, type <text>, end, cancel.
-                    "name" => self.name_folder(id),
+                    "name" => self.start_naming(Named::Folder(id)),
                     "type" => {
                         if let Some((_, field)) = &self.w.naming {
                             set_text(field, format!("{a1} {a2}").trim());
@@ -330,6 +330,8 @@ impl App {
                     "new" => self.new_space(&format!("{a1} {a2}")),
                     "switch" => self.switch_space(index),
                     "rename" => self.rename_space(index, a2),
+                    // (Then folder type, end and cancel.)
+                    "name" => self.start_naming(Named::Space(index)),
                     "delete" => self.delete_space(index),
                     "color" => self.picked(pick::COLOR, index as u32, a2.parse().unwrap_or(0)),
                     "swipe" => {
@@ -723,7 +725,7 @@ impl App {
             self.full.len(),
             self.full_building,
             self.w.drag_ghost.is_some(),
-            self.w.naming.as_ref().map_or("null".into(), |n| format!(r#"{{"id":{},"text":{},"focused":{}}}"#, n.0, json(&n.1.stringValue().to_string()), n.1.currentEditor().is_some())),
+            self.w.naming.as_ref().map_or("null".into(), |n| format!(r#"{{"id":{},"space":{},"text":{},"focused":{}}}"#, if let Named::Folder(id) = n.0 { id as i64 } else { -1 }, if let Named::Space(i) = n.0 { i as i64 } else { -1 }, json(&n.1.stringValue().to_string()), n.1.currentEditor().is_some())),
             serde_json::to_string(&self.w.folders).unwrap_or_else(|_| "[]".into()),
             self.w.space,
             self.w.drop_space.map(|d| d as i64).unwrap_or(-1),

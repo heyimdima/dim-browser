@@ -611,6 +611,17 @@ check "one wheel notch down goes to the next space" 1 "$(j "s['spaces']['active'
 check "space remembers its tab" two "$(j "a['title']")"
 q space rename 1 Office
 check "rename" Office "$(j "s['spaces']['list'][1]['name']")"
+q context space 1; q pick Rename
+check "a space is renamed in its chip, without a dialog" "1 Office True None" "$(j "str(s['naming']['space'])+' '+s['naming']['text']+' '+str(s['naming']['focused'])+' '+str(s['dialog'])")"
+q folder type Studio; q folder end
+check "the typed name is kept" "Studio None" "$(j "s['spaces']['list'][1]['name']+' '+str(s['naming'])")"
+q space name 0; q folder type Nope; q folder cancel
+check "Escape keeps the old name of a space" Home "$(j "s['spaces']['list'][0]['name']")"
+q space name 1; q folder type "   "; q folder end
+check "a space is never left without a name" Studio "$(j "s['spaces']['list'][1]['name']")"
+q space name 1; q folder type Office; q cmd palette; sleep 0.3
+check "typing elsewhere keeps a space's name too" "Office None" "$(j "s['spaces']['list'][1]['name']+' '+str(s['naming'])")"
+q key esc
 SIZE=$(j "str(s['window']['bounds']['width'])+'x'+str(s['window']['bounds']['height'])")
 q title-double-click; sleep 0.6
 check "double-clicking the top bar fills the screen" True "$(j "s['window']['bounds']['width']>1280 or s['window']['bounds']['height']>820")"

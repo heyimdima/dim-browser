@@ -68,18 +68,6 @@ pub(super) struct SpaceChip {
 }
 
 impl App {
-    pub(super) fn prompt(&self, title: &str, current: &str) -> Option<String> {
-        let alert = NSAlert::new(self.mtm);
-        alert.setMessageText(&ns(title));
-        alert.addButtonWithTitle(ns_string!("OK"));
-        alert.addButtonWithTitle(ns_string!("Cancel"));
-        let field = NSTextField::textFieldWithString(&ns(current), self.mtm);
-        field.setFrame(rect(0.0, 0.0, 240.0, 24.0));
-        alert.setAccessoryView(Some(&field));
-        alert.window().setInitialFirstResponder(Some(&field));
-        (alert.runModal() == NSAlertFirstButtonReturn).then(|| field.stringValue().to_string())
-    }
-
     pub(super) fn rebuild_space_chips(&mut self) {
         for c in self.w.space_chips.drain(..) {
             c.chip.removeFromSuperview();
@@ -101,7 +89,10 @@ impl App {
     pub(super) fn layout_spaces(&self) {
         let bar = self.w.spacebar.bounds().size;
         let (h, gap) = (20.0, 4.0);
-        let widths: Vec<f64> = self.w.space_chips.iter().map(|c| 8.0 + 8.0 + 6.0 + c.name.fittingSize().width.ceil() + 8.0).collect();
+        let naming = |i: usize| self.w.naming.as_ref().is_some_and(|n| n.0 == Named::Space(i));
+        // (While it is typed, a name has room for the cursor after it.)
+        let name_w = |i: usize, c: &SpaceChip| c.name.fittingSize().width.ceil() + if naming(i) { 6.0 } else { 0.0 };
+        let widths: Vec<f64> = self.w.space_chips.iter().enumerate().map(|(i, c)| 8.0 + 8.0 + 6.0 + name_w(i, c) + 8.0).collect();
         let total: f64 = widths.iter().sum::<f64>() + gap * widths.len() as f64 + 22.0;
         // Centred on the window, not on the bar (which starts after the
         // traffic lights).
@@ -125,7 +116,7 @@ impl App {
             set_radius(&c.dot, 4.0);
             // The current space is lit; the others are dimmed.
             set_bg(&c.dot, &rgb(color, if active || target { 1.0 } else { 0.6 }));
-            c.name.setHidden(false);
+            c.name.setHidden(naming(i));
             c.name.setTextColor(Some(&self.tone(if active || target { TEXT } else { MUTED })));
             place(&c.name, 22.0, h / 2.0, widths[i] - 28.0);
             x += widths[i] + gap;
@@ -133,6 +124,7 @@ impl App {
         self.w.space_add.setHidden(false);
         self.w.space_add.setFrame(rect(x, y, 22.0, h));
         self.w.space_add_icon.setFrame(rect(0.0, 0.0, 22.0, h));
+        self.layout_naming();
     }
 
     pub(super) fn switch_space(&mut self, i: usize) {
@@ -170,6 +162,7 @@ impl App {
     }
 
     pub(super) fn new_space(&mut self, name: &str) {
+        self.finish_naming(true);
         let color = SPACE_COLORS[self.w.spaces.len() % SPACE_COLORS.len()].1;
         let name = if name.trim().is_empty() { format!("Space {}", self.w.spaces.len() + 1) } else { name.trim().to_string() };
         self.w.spaces.push(SpaceDef { name, color, ink: None });
@@ -197,6 +190,7 @@ impl App {
             return;
         }
         self.close_ink();
+        self.finish_naming(true);
         // Its tabs move to the neighbouring space rather than being closed.
         for tab in &mut self.w.tabs {
             tab.space = after_delete(i, tab.space);
@@ -258,7 +252,7 @@ impl App {
         let menu = NSMenu::new(self.mtm);
         let add = |title: &str, code: isize| menu.addItem(&self.pick_item(title, code, i as u32, 0));
         let rule = || menu.addItem(&NSMenuItem::separatorItem(self.mtm));
-        add("Rename…", pick::RENAME_SPACE);
+        add("Rename", pick::RENAME_SPACE);
         add("Ink Theme…", pick::INK);
         if space.ink.is_some() {
             add("Remove Ink Theme", pick::REMOVE_INK);
@@ -293,14 +287,9 @@ impl App {
             (pick::NEW_SPACE, _) => self.new_space(""),
             (pick::NEW_FOLDER, _) => {
                 let f = self.new_folder("");
-                self.name_folder(f);
+                self.start_naming(Named::Folder(f));
             }
-            (pick::RENAME_SPACE, _) => {
-                let Some(current) = self.w.spaces.get(space).map(|s| s.name.clone()) else { return };
-                if let Some(name) = self.prompt("Rename Space", &current) {
-                    self.rename_space(space, &name);
-                }
-            }
+            (pick::RENAME_SPACE, _) => self.start_naming(Named::Space(space)),
             (pick::DELETE_SPACE, _) => self.delete_space(space),
             (pick::INK, _) => {
                 self.switch_space(space);
@@ -325,12 +314,12 @@ impl App {
                 self.set_folder(t, Some(f));
                 self.layout();
                 self.save_session();
-                self.name_folder(f);
+                self.start_naming(Named::Folder(f));
             }
             (pick::TO_SPACE, Some(t)) => self.move_tab_to_space(t, arg as usize),
             (pick::TO_WINDOW, Some(t)) => self.move_tab_to_window(t, Some(arg)),
             (pick::TO_NEW_WINDOW, Some(t)) => self.move_tab_to_window(t, None),
-            (pick::RENAME_FOLDER, _) => self.name_folder(id),
+            (pick::RENAME_FOLDER, _) => self.start_naming(Named::Folder(id)),
             (pick::DELETE_FOLDER, _) => self.delete_folder(id),
             _ => {}
         }

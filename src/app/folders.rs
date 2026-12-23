@@ -1,4 +1,4 @@
-//! Folders, naming them in place, and dragging tabs.
+//! Folders, and dragging tabs.
 
 use super::*;
 
@@ -11,9 +11,6 @@ pub(super) struct FolderDef {
     pub(super) space: usize,
     pub(super) open: bool,
 }
-
-/// The field naming folder `id` has this tag plus `id`.
-pub const NAMING: isize = 1 << 40;
 
 pub(super) struct FolderView {
     pub(super) row: Retained<DimView>,
@@ -216,61 +213,6 @@ impl App {
         // The other tabs glide out of the way, with a tick for each slot.
         self.animated(|a| a.layout());
         self.tap(NSHapticFeedbackPattern::Alignment);
-    }
-
-    /// Name a folder where it stands: its name becomes a field, with all of
-    /// it selected. Return, or a click elsewhere, keeps what was typed.
-    pub(super) fn name_folder(&mut self, id: u32) {
-        self.finish_naming(true);
-        let Some(f) = self.w.folders.iter().find(|f| f.id == id) else { return };
-        let field = NSTextField::new(self.mtm);
-        field.setBezeled(false);
-        field.setBordered(false);
-        field.setDrawsBackground(false);
-        field.setFocusRingType(NSFocusRingType::None);
-        field.setFont(Some(&font(12.0, false, true)));
-        field.setTextColor(Some(&self.tone(TEXT)));
-        field.setUsesSingleLineMode(true);
-        if let Some(cell) = field.cell() {
-            cell.setScrollable(true);
-        }
-        set_text(&field, &f.name);
-        field.setTag(NAMING + id as isize);
-        unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*self.handler))) };
-        let parent: &NSView = if self.config.vertical_tabs { &self.w.strip } else { &self.w.tabbar };
-        parent.addSubview(&field);
-        // A hidden sidebar comes out for it.
-        if self.config.vertical_tabs && !self.config.sidebar_visible {
-            self.w.peeking = true;
-        }
-        self.w.naming = Some((id, field.clone()));
-        self.layout();
-        field.scrollRectToVisible(field.bounds());
-        self.w.window.makeFirstResponder(Some(&field));
-        if let Some(editor) = field.currentEditor() {
-            unsafe { editor.selectAll(None) };
-        }
-    }
-
-    pub(super) fn finish_naming(&mut self, keep: bool) {
-        let Some((id, field)) = self.w.naming.take() else { return };
-        let typed = field.stringValue().to_string();
-        // Back to the page, unless something else already has the keyboard.
-        let focused = field.currentEditor().is_some();
-        field.removeFromSuperview();
-        if let (true, Some(web)) = (focused, self.page()) {
-            self.w.window.makeFirstResponder(Some(web));
-        }
-        let Some(fi) = self.w.folders.iter().position(|f| f.id == id) else { return };
-        if keep && !typed.trim().is_empty() {
-            self.w.folders[fi].name = typed.trim().to_string();
-        }
-        let fv = &self.w.folder_views[fi];
-        set_text(&fv.name, &self.w.folders[fi].name);
-        fv.name.setHidden(false);
-        set_border(&fv.row, &rgb(0, 0.0), 0.0);
-        self.layout();
-        self.save_session();
     }
 
     pub(super) fn rename_folder(&mut self, id: u32, name: &str) {

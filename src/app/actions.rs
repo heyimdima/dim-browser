@@ -82,7 +82,7 @@ impl App {
             }
             Role::FolderAdd => {
                 let id = self.new_folder("");
-                self.name_folder(id);
+                self.start_naming(Named::Folder(id));
             }
             Role::ExtAction => {
                 if let Some((_, ctx)) = self.extensions.get(arg as usize) {

@@ -4,22 +4,16 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.6.10</title>
-      <pubDate>Wed, 23 Dec 2026 02:30:13 +0000</pubDate>
-      <sparkle:version>0.6.10</sparkle:version>
-      <sparkle:shortVersionString>0.6.10</sparkle:shortVersionString>
+      <title>Dim 0.6.11</title>
+      <pubDate>Wed, 23 Dec 2026 03:07:45 +0000</pubDate>
+      <sparkle:version>0.6.11</sparkle:version>
+      <sparkle:shortVersionString>0.6.11</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul>
-<li><b>Quicker throughout.</b> Opening and closing tabs, switching spaces and showing the sidebar take about half the time with many tabs open.</li>
-<li><b>A steadier sidebar.</b> The page no longer drifts as the sidebar opens and closes.</li>
-<li><b>Smoother mouse-wheel scrolling</b>, and maps and slide decks move one step per notch.</li>
-<li><b>Your things are safer.</b> Tabs, spaces and ink are saved as you go, a damaged file is set aside instead of overwritten, and ⇧⌘T brings back a closed window with its spaces.</li>
-<li><b>Safer browsing.</b> Pop-ups you did not ask for are blocked, pages without a secure connection say so, and an extension that wants more access after an update has to ask.</li>
-<li>Ad blocking lists refresh while Dim is running.</li>
-<li>Removing an extension also removes its data.</li>
-<li>VoiceOver can read and use Dim's controls, and ink themes respect Reduce Transparency and Increase Contrast.</li>
+<li><b>Rename spaces in place.</b> Right-click a space, choose Rename, and type right in the top bar. Return keeps the name, Esc cancels.</li>
+<li><b>No more flash on new pages.</b> New spaces and tabs are dark from the first moment.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.10/Dim.dmg" sparkle:edSignature="/pL1xSd1zFYu5/BfdSSahE18hSUySPca7kBEyY1I4LcAp5CoHi9uTrMCfWNSwdzbnb4vea0wjZPVX98hqFpBAw==" length="5065132" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.6.11/Dim.dmg" sparkle:edSignature="R0ETgx2zwkviRPFzMpGT1bPjd2b16ULwpauyZF9nDqMVnvdgNi2Hvq0BcxU8YiRml9+TMBaH++7ZJ/TYf50kAw==" length="5064363" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

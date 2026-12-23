@@ -286,19 +286,6 @@ impl App {
         x
     }
 
-    /// A folder being named: the field lies over its name.
-    fn layout_naming(&self) {
-        if let Some((id, field)) = &self.w.naming
-            && let Some(fi) = self.w.folders.iter().position(|f| f.id == *id) {
-                let fv = &self.w.folder_views[fi];
-                let (row, name) = (fv.row.frame(), fv.name.frame());
-                fv.name.setHidden(true);
-                set_border(&fv.row, &rgb(ACCENT, 1.0), 1.5);
-                // (An editable field sets its text 2 points in, like a label.)
-                field.setFrame(rect(row.origin.x + name.origin.x, row.origin.y + name.origin.y, name.size.width + 4.0, name.size.height));
-            }
-    }
-
     fn layout_status(&self, w: f64) {
         let by = ((STATUS_H - 22.0) / 2.0).floor();
         let cy = by + 11.0;

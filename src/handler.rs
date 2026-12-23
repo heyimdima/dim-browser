@@ -167,14 +167,14 @@ fn page_dialog(web: &WKWebView, frame: &WKFrameInfo, text: &NSString, field: Opt
     dialogs::ask(web.mtm(), id, &host, web.window(), Question { title, text: text.to_string(), buttons, field, mute }, done);
 }
 
-/// The window and folder of the field a notification is about, if that is
-/// one naming a folder.
-fn named(object: Option<Retained<AnyObject>>) -> Option<(Option<isize>, u32)> {
+/// The window and tag of the field a notification is about, if that is one
+/// naming a folder or a space.
+fn named(object: Option<Retained<AnyObject>>) -> Option<(Option<isize>, isize)> {
     let field = object?.downcast::<NSTextField>().ok()?;
-    (field.tag() >= NAMING).then(|| (field.window().map(|w| w.windowNumber()), (field.tag() - NAMING) as u32))
+    (field.tag() >= NAMING).then(|| (field.window().map(|w| w.windowNumber()), field.tag()))
 }
 
-/// A press outside the field naming a folder ends that. (Most of Dim's views
+/// A press outside the field naming a folder or a space ends that. (Most of Dim's views
 /// never take the keyboard, so the field would not notice by itself.)
 pub fn press(ev: &NSEvent) {
     let Some(window) = MainThreadMarker::new().and_then(|m| ev.window(m)) else { return };
@@ -186,7 +186,7 @@ pub fn press(ev: &NSEvent) {
             let b = field.bounds();
             let inside = p.x >= 0.0 && p.y >= 0.0 && p.x <= b.size.width && p.y <= b.size.height;
             if field.tag() >= NAMING && !inside {
-                dispatch_to(Some(window.windowNumber()), Event::NameDone((field.tag() - NAMING) as u32, true));
+                dispatch_to(Some(window.windowNumber()), Event::NameDone(field.tag(), true));
             }
             return;
         }
@@ -369,8 +369,8 @@ define_class!(
         // The keyboard went elsewhere: keep the name as typed.
         #[unsafe(method(controlTextDidEndEditing:))]
         fn text_ended(&self, n: &NSNotification) {
-            if let Some((window, id)) = named(n.object()) {
-                dispatch_to(window, Event::NameDone(id, true));
+            if let Some((window, tag)) = named(n.object()) {
+                dispatch_to(window, Event::NameDone(tag, true));
             }
         }
 
@@ -379,7 +379,7 @@ define_class!(
             if control.tag() >= NAMING {
                 let (enter, escape) = (selector == sel!(insertNewline:), selector == sel!(cancelOperation:));
                 if enter || escape {
-                    dispatch_to(control.window().map(|w| w.windowNumber()), Event::NameDone((control.tag() - NAMING) as u32, enter));
+                    dispatch_to(control.window().map(|w| w.windowNumber()), Event::NameDone(control.tag(), enter));
                 }
                 return (enter || escape).into();
             }
