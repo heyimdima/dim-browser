@@ -1,4 +1,4 @@
-//! Spaces, their chips in the top bar and their menu.
+//! Spaces and their chips in the top bar.
 
 use super::*;
 
@@ -21,12 +21,28 @@ pub(super) struct SpaceDef {
     /// Its theme, if one was painted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) ink: Option<InkDef>,
+    /// How much of the ink of its color shows, if that was changed. (What was
+    /// painted has its own.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) opacity: Option<f64>,
 }
 
 impl SpaceDef {
+    /// The ink it shows: painted, or that of its color.
+    pub(super) fn shown_ink(&self) -> InkDef {
+        self.ink.clone().unwrap_or_else(|| self.own_ink())
+    }
+
+    /// The ink of its color.
+    pub(super) fn own_ink(&self) -> InkDef {
+        let mut ink = InkDef::stock(self.color);
+        ink.opacity = self.opacity.map_or(ink.opacity, |v| v.clamp(0.0, 1.0));
+        ink
+    }
+
     /// The space a new window starts with.
     pub(super) fn home() -> Self {
-        Self { name: "Home".into(), color: SPACE_COLORS[0].1, ink: None }
+        Self { name: "Home".into(), color: SPACE_COLORS[0].1, ink: None, opacity: None }
     }
 }
 
@@ -37,12 +53,6 @@ pub mod pick {
     pub const PREV_SPACE: isize = 2;
     pub const NEW_SPACE: isize = 3;
     pub const NEW_FOLDER: isize = 4;
-    // About a space.
-    pub const RENAME_SPACE: isize = 10;
-    pub const DELETE_SPACE: isize = 11;
-    pub const INK: isize = 12;
-    pub const REMOVE_INK: isize = 13;
-    pub const COLOR: isize = 14;
     // About a tab.
     pub const CLOSE_TAB: isize = 20;
     pub const LEAVE_FOLDER: isize = 21;
@@ -69,6 +79,8 @@ pub(super) struct SpaceChip {
 
 impl App {
     pub(super) fn rebuild_space_chips(&mut self) {
+        // It hangs from one of them.
+        self.close_drawer();
         for c in self.w.space_chips.drain(..) {
             c.chip.removeFromSuperview();
         }
@@ -100,17 +112,18 @@ impl App {
         let mut x = ((window_w - total) / 2.0 - 84.0).max(4.0).round();
         let y = ((bar.height - h) / 2.0).round();
         for (i, c) in self.w.space_chips.iter().enumerate() {
-            let active = i == self.w.space;
+            let open = self.w.drawer.is(Panel::Space(i));
+            let active = open || i == self.w.space;
             // A dragged tab held over a space: that is where it will land.
             let target = self.w.drop_space == Some(i);
             let color = self.w.spaces.get(i).map(|s| s.color).unwrap_or(MUTED);
-            c.chip.set_on(active);
+            c.chip.set_on(i == self.w.space);
             c.chip.setFrame(rect(x, y, widths[i], h));
             set_radius(&c.chip, h / 2.0);
             if target {
                 set_bg(&c.chip, &rgb(color, 0.34));
             } else {
-                set_bg(&c.chip, &self.wash(if active { 0.12 } else { 0.0 }));
+                set_bg(&c.chip, &self.wash(if open { 0.24 } else if active { 0.12 } else { 0.0 }));
             }
             c.dot.setFrame(rect(8.0, (h - 8.0) / 2.0, 8.0, 8.0));
             set_radius(&c.dot, 4.0);
@@ -133,6 +146,10 @@ impl App {
         }
         self.close_ink();
         self.finish_naming(true);
+        // (Its own panel may be what asked for this.)
+        if !self.w.drawer.is(Panel::Space(i)) {
+            self.close_drawer();
+        }
         let forward = i > self.w.space;
         self.w.space = i;
         let last = self.w.space_last.get(&i).and_then(|id| self.index_of(*id)).filter(|&t| self.w.tabs[t].space == i);
@@ -165,7 +182,7 @@ impl App {
         self.finish_naming(true);
         let color = SPACE_COLORS[self.w.spaces.len() % SPACE_COLORS.len()].1;
         let name = if name.trim().is_empty() { format!("Space {}", self.w.spaces.len() + 1) } else { name.trim().to_string() };
-        self.w.spaces.push(SpaceDef { name, color, ink: None });
+        self.w.spaces.push(SpaceDef { name, color, ink: None, opacity: None });
         let was: Vec<f64> = self.w.space_chips.iter().map(|c| c.chip.frame().origin.x).collect();
         let add = self.w.space_add.frame().origin.x;
         self.rebuild_space_chips();
@@ -246,40 +263,10 @@ impl App {
         }
     }
 
-    /// Right-click on a space: rename, recolor, delete.
-    pub(super) fn space_context_menu(&mut self, i: usize) {
-        let (Some(chip), Some(space)) = (self.w.space_chips.get(i).map(|c| c.chip.clone()), self.w.spaces.get(i)) else { return };
-        let menu = NSMenu::new(self.mtm);
-        let add = |title: &str, code: isize| menu.addItem(&self.pick_item(title, code, i as u32, 0));
-        let rule = || menu.addItem(&NSMenuItem::separatorItem(self.mtm));
-        add("Rename", pick::RENAME_SPACE);
-        add("Ink Theme…", pick::INK);
-        if space.ink.is_some() {
-            add("Remove Ink Theme", pick::REMOVE_INK);
-        }
-        rule();
-        for (c, (name, color)) in SPACE_COLORS.iter().enumerate() {
-            let swatch = NSImage::imageWithSystemSymbolName_accessibilityDescription(ns_string!("circle.fill"), None).and_then(|img| {
-                let colors = NSArray::from_retained_slice(&[rgb(*color, 1.0)]);
-                img.imageWithSymbolConfiguration(&NSImageSymbolConfiguration::configurationWithPaletteColors(&colors))
-            });
-            let it = self.pick_item(name, pick::COLOR, i as u32, c as isize);
-            it.setImage(swatch.as_deref());
-            it.setState(if space.color == *color { 1 } else { 0 });
-            menu.addItem(&it);
-        }
-        rule();
-        add("New Space", pick::NEW_SPACE);
-        if self.w.spaces.len() > 1 {
-            add("Delete Space", pick::DELETE_SPACE);
-        }
-        self.pop_up(menu, NSPoint::new(0.0, chip.bounds().size.height + 6.0), &chip);
-    }
-
     /// Something was chosen in one of those menus, or in the Spaces menu.
     /// `id` is the space's place, or the tab's or folder's id.
     pub(super) fn picked(&mut self, code: isize, id: u32, arg: isize) {
-        let (space, n) = (id as usize, self.w.spaces.len());
+        let n = self.w.spaces.len();
         let tab = self.index_of(id);
         match (code, tab) {
             (pick::NEXT_SPACE, _) => self.switch_space((self.w.space + 1) % n.max(1)),
@@ -288,20 +275,6 @@ impl App {
             (pick::NEW_FOLDER, _) => {
                 let f = self.new_folder("");
                 self.start_naming(Named::Folder(f));
-            }
-            (pick::RENAME_SPACE, _) => self.start_naming(Named::Space(space)),
-            (pick::DELETE_SPACE, _) => self.delete_space(space),
-            (pick::INK, _) => {
-                self.switch_space(space);
-                self.open_ink();
-            }
-            (pick::REMOVE_INK, _) => self.remove_ink(space),
-            (pick::COLOR, _) => {
-                if let (Some(s), Some(color)) = (self.w.spaces.get_mut(space), SPACE_COLORS.get(arg as usize)) {
-                    s.color = color.1;
-                    self.layout_spaces();
-                    self.save_session();
-                }
             }
             (pick::CLOSE_TAB, Some(t)) => self.remove_tab(t),
             (pick::LEAVE_FOLDER, Some(t)) => {

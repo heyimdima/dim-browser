@@ -131,6 +131,7 @@ pub(super) fn build_palette(mtm: MainThreadMarker, root: &DimView, handler: &Han
 
 impl App {
     pub(super) fn open_palette(&mut self, mode: PaletteMode) {
+        self.close_drawer();
         self.w.palette.mode = mode;
         self.w.palette.open = true;
         self.w.palette.found = None;
@@ -323,7 +324,7 @@ impl App {
         p.fx.setFrame(rect(0.0, 0.0, w, h));
         // The window's ink, as if the box were a hole in the page.
         let at = p.panel.frame().origin;
-        self.w.ink.cards[ink_ui::PALETTE].view.setFrame(rect(-at.x, at.y + h - size.height, size.width, size.height));
+        self.w.ink.card.view.setFrame(rect(-at.x, at.y + h - size.height, size.width, size.height));
         let from_top = |y: f64, hh: f64| h - y - hh;
         p.glass.setFrame(rect(14.0, from_top(0.0, INPUT_H), 22.0, INPUT_H));
         let ih = p.input.fittingSize().height;

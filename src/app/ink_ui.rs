@@ -21,10 +21,24 @@ pub struct InkDef {
     light: f64,
     /// How much of it shows round the page: 0 is a trace, 1 all of it.
     #[serde(default = "full")]
-    opacity: f64,
+    pub(super) opacity: f64,
+    /// Which of `MOODS` it is, if it was poured and then left alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mood: Option<usize>,
 }
 
 impl InkDef {
+    /// The ink of a space of this color that was not painted.
+    pub(super) fn stock(color: u32) -> InkDef {
+        let [l, a, b] = ink::lab(color);
+        let far = |hex: u32| {
+            let [x, y, z] = ink::lab(hex);
+            (x - l).powi(2) + (y - a).powi(2) + (z - b).powi(2)
+        };
+        let near = (0..SPACE_COLORS.len()).min_by(|p, q| far(SPACE_COLORS[*p].1).total_cmp(&far(SPACE_COLORS[*q].1)));
+        InkDef { id: near.unwrap_or(0) as u64 + 1, day: false, grain: 0.4, texture: 0, light: middle(), opacity: FAINT_INK, mood: None }
+    }
+
     pub(super) fn id(&self) -> u64 {
         self.id
     }
@@ -603,9 +617,6 @@ pub struct Card {
     grain: Retained<CALayer>,
     veil: Retained<CAShapeLayer>,
 }
-pub const PALETTE: usize = 0;
-pub const DOWNLOADS: usize = 1;
-pub const EXTENSIONS: usize = 2;
 
 /// The picture behind a window's chrome, once docked and once more inside
 /// the floating sidebar.
@@ -616,8 +627,8 @@ pub struct InkUi {
     peek: Retained<NSView>,
     peek_pic: Retained<CALayer>,
     peek_grain: Retained<CALayer>,
-    /// And behind each box that opens: the palette, downloads, extensions.
-    pub cards: [Card; 3],
+    /// And behind the palette.
+    pub card: Card,
     /// Calms the ink behind text. While painting, only where text will be.
     veil: Retained<CAShapeLayer>,
     peek_veil: Retained<CAShapeLayer>,
@@ -629,9 +640,9 @@ pub struct InkUi {
     grainy: f64,
     /// The ink's average hue, which text takes on.
     pub(super) hue: [f64; 2],
-    /// What is on show (the ink, or none).
+    /// What is on show (none only with Reduce Transparency).
     shown: Option<InkDef>,
-    /// Text colors: none for plain chrome, else whether the ink is bright.
+    /// Text colors: none for plain chrome (as above), else whether the ink is bright.
     pub tone: Option<bool>,
     /// Colored for the system's Increase Contrast.
     strong: bool,
@@ -691,13 +702,11 @@ impl InkUi {
         };
         let (host, pic, grain, veil) = make();
         let (peek, peek_pic, peek_grain, peek_veil) = make();
-        let cards = [(); 3].map(|_| {
-            let (view, pic, grain, veil) = make();
-            Card { view, pic, grain, veil }
-        });
+        let (view, card_pic, card_grain, card_veil) = make();
+        let card = Card { view, pic: card_pic, grain: card_grain, veil: card_veil };
         root.addSubview_positioned_relativeTo(&host, NSWindowOrderingMode::Above, Some(below));
         peek_shape.addSubview(&peek);
-        InkUi { host, pic, grain, peek, peek_pic, peek_grain, cards, veil, peek_veil, glass, opacity: 1.0, grainy: 0.0, hue: [0.0; 2], shown: None, tone: None, strong: false, inks: Inks::default() }
+        InkUi { host, pic, grain, peek, peek_pic, peek_grain, card, veil, peek_veil, glass, opacity: 1.0, grainy: 0.0, hue: [0.0; 2], shown: None, tone: None, strong: false, inks: Inks::default() }
     }
 }
 
@@ -710,7 +719,7 @@ struct Press {
 
 /// How much of a new ink shows in the bars and the sidebar: little, so they
 /// stand apart from the page.
-const FAINT_INK: f64 = 0.2;
+pub(super) const FAINT_INK: f64 = 0.2;
 
 /// Inks the first-run tour offers: a name, the sheet's color and its dyes.
 pub const MOODS: [(&str, u32, [usize; 4]); 6] = [
@@ -756,12 +765,14 @@ pub struct InkSession {
     back: [f32; 3],
     /// The ink itself changed since the panel opened.
     touched: bool,
+    /// Which of `MOODS` is on the sheet, and nothing else.
+    mood: Option<usize>,
     /// Poured by the tour: no panel, and it is kept once dry.
     tour: bool,
 }
 
 /// A deep sheet in the space's own color, and inks that go with it.
-fn starting(color: u32) -> ([f32; 3], Vec<usize>) {
+pub(super) fn starting(color: u32) -> ([f32; 3], Vec<usize>) {
     let [_, a, b] = ink::lab(color);
     let mut near: Vec<usize> = (1..9).collect();
     let far = |i: usize| {
@@ -769,7 +780,9 @@ fn starting(color: u32) -> ([f32; 3], Vec<usize>) {
         (x - a).hypot(y - b)
     };
     near.sort_by(|p, q| far(*p).total_cmp(&far(*q)));
-    ([0.24, a * 0.45, b * 0.45], vec![near[0], near[1], near[2], near[0]])
+    // No dye is grey, but white and midnight make a silver.
+    let inks = if a.hypot(b) < 0.03 { vec![0, 9, 0, 0] } else { vec![near[0], near[1], near[2], near[0]] };
+    ([0.24, a * 0.45, b * 0.45], inks)
 }
 
 fn strength(base: u32) -> f64 {
@@ -822,27 +835,10 @@ impl App {
         })
     }
 
-    /// Dress a panel that opens from a button in the status line: the ink
-    /// continues in it from the window below.
-    pub(super) fn dress_panel(&self, card: usize, popover: &NSPopover, button: &NSView, size: NSSize) {
-        let name = unsafe { if self.w.ink.tone == Some(true) { NSAppearanceNameAqua } else { NSAppearanceNameDarkAqua } };
-        popover.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
-        popover.setContentSize(size);
-        let all = self.w.root.bounds().size;
-        let x = self.panel_left(button, size.width);
-        self.w.ink.cards[card].view.setFrame(rect(-x, -(all.height - STATUS_H - size.height), all.width, all.height));
-    }
-
-    /// Where such a panel starts: over its button, but inside the window.
-    fn panel_left(&self, button: &NSView, width: f64) -> f64 {
-        let f = button.frame();
-        (f.origin.x + (f.size.width - width) / 2.0).min(self.w.root.bounds().size.width - width - PAGE_GAP).max(0.0)
-    }
-
-    pub(super) fn open_panel(&self, popover: &NSPopover, button: &NSView, width: f64) {
-        let f = button.frame();
-        let middle = self.panel_left(button, width) + width / 2.0;
-        popover.showRelativeToRect_ofView_preferredEdge(rect(middle - 1.0, f.origin.y, 2.0, f.size.height), &self.w.status, NSRectEdge::MinY);
+    /// A line in a panel: a little of the text's color, so it shows on bright
+    /// ink too, where white does not.
+    pub(super) fn trace(&self, alpha: f64) -> Retained<NSColor> {
+        self.tone(TEXT).colorWithAlphaComponent(alpha)
     }
 
     /// The colors of a switch: its track and its knob.
@@ -863,7 +859,7 @@ impl App {
         let color = NSColor::colorWithSRGBRed_green_blue_alpha(shade, shade, shade, strength);
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        for v in [&ui.veil, &ui.peek_veil].into_iter().chain(ui.cards.iter().map(|c| &c.veil)) {
+        for v in [&ui.veil, &ui.peek_veil, &ui.card.veil] {
             v.setFillColor(Some(&color.CGColor()));
         }
         CATransaction::commit();
@@ -904,11 +900,15 @@ impl App {
         self.refresh();
         self.refresh_downloads();
         self.refresh_ext_panel();
+        self.refresh_space_panel();
+        self.light_anchor();
     }
 
-    /// The ink to show behind the chrome.
+    /// The ink to show behind the chrome: always some, unless the user asked
+    /// macOS for less.
     fn ink_wanted(&self) -> Option<InkDef> {
-        self.ink_def().filter(|_| !sight().plain)
+        let space = self.w.spaces.get(self.w.space).filter(|_| !sight().plain)?;
+        Some(space.shown_ink()).map(|d| if self.w.ink.inks.is_lost(d.id) { space.own_ink() } else { d })
     }
 
     /// The accessibility settings for the display changed.
@@ -927,17 +927,25 @@ impl App {
         });
     }
 
-    /// The ink of the space on screen.
+    /// What was painted for the space on screen, if anything.
     fn ink_def(&self) -> Option<InkDef> {
         self.w.spaces.get(self.w.space).and_then(|s| s.ink.clone())
     }
 
-    fn tour_pouring(&self) -> bool {
+    pub(super) fn tour_pouring(&self) -> bool {
         self.ink.as_ref().is_some_and(|s| s.tour)
     }
 
-    /// The tour's page chose an ink (its place in `MOODS`).
-    pub(super) fn tour_ink(&mut self, mood: usize) {
+    /// What space `i` is painted with, or is being: none if it was not, and
+    /// which of `MOODS` if it is one.
+    pub(super) fn painted(&self, i: usize) -> Option<Option<usize>> {
+        let wet = self.ink.as_ref().filter(|s| s.win == self.w.id && s.space == i).map(|s| s.mood);
+        wet.or_else(|| Some(self.w.spaces.get(i)?.ink.as_ref()?.mood))
+    }
+
+    /// Pour an ink behind the page (its place in `MOODS`), for the tour or
+    /// the panel of the space on show.
+    pub(super) fn pour_mood(&mut self, mood: usize) {
         if mood < MOODS.len() {
             self.paint(Start::Mood(mood));
         }
@@ -972,9 +980,25 @@ impl App {
         CATransaction::setDisableActions(true);
         ui.host.setFrame(all);
         ui.peek.setFrame(rect(0.0, -under, size.width, size.height));
-        for l in [&ui.pic, &ui.grain, &ui.peek_pic, &ui.peek_grain].into_iter().chain(ui.cards.iter().flat_map(|c| [&c.pic, &c.grain])) {
+        for l in [&ui.pic, &ui.grain, &ui.peek_pic, &ui.peek_grain, &ui.card.pic, &ui.card.grain] {
             l.setFrame(all);
         }
+        if let Some(s) = self.ink.as_ref().filter(|s| s.win == self.w.id) {
+            s.studio.layer.setFrame(all);
+            s.pad.setFrame(all);
+            s.panel.setFrame(rect((size.width - PANEL_W - 22.0).max(8.0), self.w.title_h + 14.0, PANEL_W, PANEL_H));
+        }
+        CATransaction::commit();
+        self.veil_shape();
+        if !self.painting_here() {
+            self.show_ink();
+        }
+    }
+
+    /// Calm the ink wherever there will be words over it.
+    pub(super) fn veil_shape(&self) {
+        let (ui, size) = (&self.w.ink, self.w.root.bounds().size);
+        let all = rect(0.0, 0.0, size.width, size.height);
         let whole = CGMutablePath::new();
         let around = CGMutablePath::new();
         unsafe {
@@ -986,25 +1010,20 @@ impl App {
             if hole.size.width > 2.0 * PAGE_RADIUS && hole.size.height > 2.0 * PAGE_RADIUS {
                 CGMutablePath::add_rounded_rect(Some(&around), std::ptr::null(), hole, PAGE_RADIUS, PAGE_RADIUS);
             }
+            if let Some(drawer) = self.drawer_shape(|x, y| (x, size.height - y)) {
+                CGMutablePath::add_path(Some(&around), std::ptr::null(), Some(&drawer));
+            }
         }
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
         ui.veil.setPath(Some(if self.w.clear || (self.painting_here() && !self.tour_pouring()) { &around } else { &whole }));
         ui.peek_veil.setPath(Some(&whole));
-        for c in &ui.cards {
-            c.veil.setPath(Some(&whole));
-        }
-        if let Some(s) = self.ink.as_ref().filter(|s| s.win == self.w.id) {
-            s.studio.layer.setFrame(all);
-            s.pad.setFrame(all);
-            s.panel.setFrame(rect((size.width - PANEL_W - 22.0).max(8.0), self.w.title_h + 14.0, PANEL_W, PANEL_H));
-        }
+        ui.card.veil.setPath(Some(&whole));
         CATransaction::commit();
-        if !self.painting_here() {
-            self.show_ink();
-        }
     }
 
     pub(super) fn show_ink(&mut self) {
-        let want = self.ink_wanted();
+        let mut want = self.ink_wanted();
         if want == self.w.ink.shown {
             if self.w.ink.strong != sight().strong {
                 self.retint();
@@ -1016,14 +1035,20 @@ impl App {
         if self.motion() && self.w.window.isVisible() && want.as_ref().is_some_and(|d| self.ink_coming(d.id)) {
             return;
         }
-        let pic = want.as_ref().and_then(|d| self.ink_picture(d.id));
+        let mut pic = want.as_ref().and_then(|d| self.ink_picture(d.id));
+        if let (Some(d), None) = (&want, &pic) {
+            // Its files are gone or damaged: the space's own ink, then.
+            self.w.ink.inks.lose(d.id);
+            want = self.ink_wanted();
+            pic = want.as_ref().and_then(|d| self.ink_picture(d.id));
+        }
         let fresh = self.w.ink.shown.is_none();
         CATransaction::begin();
         // From one ink to another it fades, as spaces slide; else it is just there.
         CATransaction::setDisableActions(fresh || !self.motion());
         CATransaction::setAnimationDuration(MOTION);
         let ui = &self.w.ink;
-        for l in [&ui.pic, &ui.peek_pic].into_iter().chain(ui.cards.iter().map(|c| &c.pic)) {
+        for l in [&ui.pic, &ui.peek_pic, &ui.card.pic] {
             unsafe { l.setContents(pic.as_ref().map(|p| p.sheet.contents())) };
         }
         CATransaction::commit();
@@ -1046,9 +1071,7 @@ impl App {
         }
         self.w.ink.host.setHidden(on);
         self.w.ink.peek.setHidden(on);
-        for c in &self.w.ink.cards {
-            c.view.setHidden(on);
-        }
+        self.w.ink.card.view.setHidden(on);
     }
 
     fn show_grain(&mut self, texture: usize, amount: f64) {
@@ -1057,7 +1080,7 @@ impl App {
         let tile = tile(texture);
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        for l in [&self.w.ink.grain, &self.w.ink.peek_grain].into_iter().chain(self.w.ink.cards.iter().map(|c| &c.grain)) {
+        for l in [&self.w.ink.grain, &self.w.ink.peek_grain, &self.w.ink.card.grain] {
             l.setBackgroundColor(tile.as_ref().map(|c| c.CGColor()).as_deref());
             l.setOpacity(ink::grain_strength(amount) as f32);
         }
@@ -1072,6 +1095,7 @@ impl App {
             return self.close_ink();
         }
         self.close_palette();
+        self.close_drawer();
         self.paint(Start::Panel);
     }
 
@@ -1099,6 +1123,7 @@ impl App {
         }
         if let (Some((_, back, inks)), Some(s)) = (mood, &mut self.ink) {
             s.touched = true;
+            s.mood = match start { Start::Mood(m) => Some(m), _ => None };
             s.back = ink::lab(back);
             let back = s.back;
             s.studio.clear(back);
@@ -1204,7 +1229,7 @@ impl App {
         s.link.invalidate();
         self.ink_last = s.studio.set.clone();
         let old = self.w.spaces.get(s.space).and_then(|d| d.ink.clone());
-        let mut def = InkDef { id: 0, day: s.studio.want_day, grain: s.grain, texture: s.texture, light: s.studio.set.light as f64, opacity: self.w.ink.opacity };
+        let mut def = InkDef { id: 0, day: s.studio.want_day, grain: s.grain, texture: s.texture, light: s.studio.set.light as f64, opacity: self.w.ink.opacity, mood: s.mood };
         let changed = s.touched || old.as_ref().is_none_or(|o| o.light != def.light);
         if let (false, Some(o)) = (changed, &old) {
             (def.id, def.day) = (o.id, o.day);
@@ -1236,18 +1261,50 @@ impl App {
         self.set_notice("the graphics chip stopped: the ink is as it was before");
     }
 
-    /// Back to plain glass.
+    /// How much of the ink of space `i` shows.
+    pub(super) fn opacity_of(&self, i: usize) -> f64 {
+        if self.painting_here() && i == self.w.space {
+            return self.w.ink.opacity;
+        }
+        self.w.spaces.get(i).map_or(FAINT_INK, |s| s.shown_ink().opacity)
+    }
+
+    /// Show this much of the ink of the space on screen.
+    pub(super) fn set_opacity(&mut self, v: f64) {
+        let v = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        self.feel(self.opacity_of(self.w.space), v);
+        if let Some(s) = self.w.spaces.get_mut(self.w.space) {
+            match &mut s.ink {
+                Some(d) => d.opacity = v,
+                None => s.opacity = Some(v),
+            }
+        }
+        if self.w.ink.tone.is_some() {
+            self.w.ink.opacity = v;
+            if let Some(d) = &mut self.w.ink.shown {
+                d.opacity = v;
+            }
+            self.veil();
+        }
+    }
+
+    /// Forget what was painted: the space is back to the ink of its color,
+    /// showing as much of it.
     pub(super) fn remove_ink(&mut self, space: usize) {
         if self.ink.as_ref().is_some_and(|s| s.win == self.w.id && s.space != space) {
             self.close_ink();
         }
+        let shows = self.opacity_of(space);
         if self.painting_here()
             && let Some(s) = self.ink.take() {
                 s.link.invalidate();
                 self.ink_last = s.studio.set.clone();
                 self.end_painting(s);
             }
-        let old = self.w.spaces.get_mut(space).and_then(|s| s.ink.take());
+        let old = self.w.spaces.get_mut(space).and_then(|s| {
+            s.opacity = Some(shows);
+            s.ink.take()
+        });
         self.layout();
         self.save_session();
         if let Some(o) = old {
@@ -1354,7 +1411,7 @@ impl App {
         pad.setAccessibilityElement(true);
         pad.setAccessibilityLabel(Some(ns_string!("Ink: click for a drop, drag to stir")));
         panel.setAccessibilityElement(false);
-        InkSession { win: self.w.id, space, studio, pad, panel, link, drop, flow, light, grit, opacity, dyes, undo, buttons, press: None, grain, texture, back, touched: false, tour: false }
+        InkSession { win: self.w.id, space, studio, pad, panel, link, drop, flow, light, grit, opacity, dyes, undo, buttons, press: None, grain, texture, back, touched: false, mood: self.ink_def().and_then(|d| d.mood), tour: false }
     }
 
     /// Bring the panel in step with the ink.
@@ -1453,6 +1510,7 @@ impl App {
             Ink::Down(..) => {
                 s.studio.keep();
                 s.touched = true;
+                s.mood = None;
                 s.press = Some(Press { from: at, at: Instant::now(), pouring: false, stirring: false });
             }
             Ink::Move(..) => {
@@ -1549,6 +1607,9 @@ impl App {
         self.focus(win);
         let mut settle = 0;
         let Some(s) = &mut self.ink else { return };
+        if matches!(tag, FRESH | LUCKY) {
+            s.mood = None;
+        }
         match tag {
             UNDO => return self.ink_event(Ink::Undo),
             FRESH => {
@@ -1640,9 +1701,10 @@ impl App {
             [text(v.accessibilityRole()), text(v.accessibilityLabel()), text(v.accessibilityValueDescription())].join("|")
         });
         format!(
-            r#"{{"ok":true,"live":{},"id":{},"shown":{},"glass":{},"opacity":{:.2},"page":{},"tone":{},"text":{},"ready":{},"focus":{}}}"#,
+            r#"{{"ok":true,"live":{},"id":{},"stock":{},"shown":{},"glass":{},"opacity":{:.2},"page":{},"tone":{},"text":{},"ready":{},"focus":{}}}"#,
             live.unwrap_or_else(|| "null".into()),
             self.ink_def().map_or(0, |d| d.id),
+            self.w.ink.shown.as_ref().map_or(0, |d| if d.id <= SPACE_COLORS.len() as u64 { d.id } else { 0 }),
             self.w.ink.shown.is_some(),
             !self.w.ink.glass[0].isHidden(),
             self.w.ink.opacity,

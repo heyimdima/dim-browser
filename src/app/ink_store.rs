@@ -13,13 +13,32 @@ use dispatch2::{DispatchQueue, DispatchRetained, GlobalQueueIdentifier};
 use objc2::rc::autoreleasepool;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 /// Ink as it is shown, and its average hue where the chrome is.
 #[derive(Clone)]
 pub struct Picture {
     pub sheet: Sheet,
     pub hue: [f64; 2],
+}
+
+/// Ink that comes with Dim, one for each color a space can have: what a space
+/// shows until it is painted. (`pour_stock` below makes them.)
+static STOCK: [&[u8]; SPACE_COLORS.len()] = [
+    include_bytes!("../../resources/ink/1.jpg"),
+    include_bytes!("../../resources/ink/2.jpg"),
+    include_bytes!("../../resources/ink/3.jpg"),
+    include_bytes!("../../resources/ink/4.jpg"),
+    include_bytes!("../../resources/ink/5.jpg"),
+    include_bytes!("../../resources/ink/6.jpg"),
+    include_bytes!("../../resources/ink/7.jpg"),
+    include_bytes!("../../resources/ink/8.jpg"),
+];
+
+/// Stock ink goes by its place there, from 1. (Painted ink is numbered by the
+/// clock.)
+fn stock(id: u64) -> Option<&'static [u8]> {
+    STOCK.get((id as usize).checked_sub(1)?).copied()
 }
 
 /// The two files of an ink: as seen (`jpg`), and the ink itself (`png`).
@@ -98,6 +117,18 @@ fn unpack(bytes: &[u8]) -> Option<Sheet> {
     autoreleasepool(|_| Sheet::of(&*NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(bytes))?.CGImage()?))
 }
 
+fn unpack_stock(bytes: &[u8]) -> Option<Sheet> {
+    autoreleasepool(|_| Sheet::small(&*NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(bytes))?.CGImage()?))
+}
+
+/// Stock ink ready to show. It is small (one megabyte) and every window can
+/// use it, so once read it stays.
+fn stock_picture(id: u64) -> Option<Picture> {
+    static READ: [OnceLock<Option<Picture>>; STOCK.len()] = [const { OnceLock::new() }; STOCK.len()];
+    let bytes = stock(id)?;
+    READ[id as usize - 1].get_or_init(|| unpack_stock(bytes).and_then(picture)).clone()
+}
+
 fn picture(sheet: Sheet) -> Option<Picture> {
     let hue = ink::hue(&*sheet.picture()?);
     Some(Picture { sheet, hue })
@@ -129,11 +160,23 @@ impl Inks {
     pub fn count(&self) -> usize {
         self.ready.len()
     }
+
+    /// Its picture could not be read.
+    pub fn is_lost(&self, id: u64) -> bool {
+        self.lost.contains(&id)
+    }
+
+    pub fn lose(&mut self, id: u64) {
+        self.lost.insert(id);
+    }
 }
 
 impl App {
     /// The picture of an ink of this window, read now if it was not yet.
     pub(super) fn ink_picture(&mut self, id: u64) -> Option<Picture> {
+        if stock(id).is_some() {
+            return stock_picture(id);
+        }
         let inks = &self.w.ink.inks;
         if let Some(p) = inks.ready.get(&id) {
             return Some(p.clone());
@@ -152,7 +195,8 @@ impl App {
     /// says when it is there.
     pub(super) fn ink_coming(&mut self, id: u64) -> bool {
         let inks = &self.w.ink.inks;
-        if inks.ready.contains_key(&id) || inks.lost.contains(&id) {
+        // (Stock ink is read in no time.)
+        if stock(id).is_some() || inks.ready.contains_key(&id) || inks.lost.contains(&id) {
             return false;
         }
         self.prepare_inks();
@@ -172,7 +216,13 @@ impl App {
     /// them is instant, and let go of the others.
     pub(super) fn prepare_inks(&mut self) {
         let at = self.w.space;
-        let near: Vec<u64> = self.w.spaces.iter().enumerate().filter(|(i, _)| i.abs_diff(at) <= 1).filter_map(|(_, s)| Some(s.ink.as_ref()?.id)).collect();
+        let near: Vec<u64> = self.w.spaces.iter().enumerate().filter(|(i, _)| i.abs_diff(at) <= 1).filter_map(|(_, s)| Some(s.ink.as_ref()?.id())).collect();
+        // Stock ink for them, and for the next new space.
+        let next = SPACE_COLORS[self.w.spaces.len() % SPACE_COLORS.len()].1;
+        let unpainted = self.w.spaces.iter().enumerate().filter(|(i, s)| i.abs_diff(at) <= 1 && s.ink.is_none()).map(|(_, s)| s.color);
+        for id in unpainted.chain([next]).map(|c| InkDef::stock(c).id()) {
+            DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(dispatch2::DispatchQoS::Utility)).exec_async(move || drop(stock_picture(id)));
+        }
         let Inks { ready, coming, loose, lost } = &mut self.w.ink.inks;
         ready.retain(|id, _| near.contains(id));
         for id in near {
@@ -209,7 +259,7 @@ impl App {
         if picture.is_none() {
             self.w.ink.inks.lost.insert(id);
         }
-        let near = self.w.spaces.iter().enumerate().any(|(i, s)| i.abs_diff(self.w.space) <= 1 && s.ink.as_ref().is_some_and(|d| d.id == id));
+        let near = self.w.spaces.iter().enumerate().any(|(i, s)| i.abs_diff(self.w.space) <= 1 && s.ink.as_ref().is_some_and(|d| d.id() == id));
         if let (true, Some(p)) = (near, picture) {
             self.w.ink.inks.ready.entry(id).or_insert(p);
         }
@@ -357,6 +407,37 @@ mod tests {
         assert!(write(&dir, 8, &files).is_err());
         assert!(!file(&dir, 8, "jpg").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_color_has_its_stock() {
+        for (i, (name, color)) in SPACE_COLORS.iter().enumerate() {
+            assert_eq!(InkDef::stock(*color).id(), i as u64 + 1, "{name}");
+            assert!(stock_picture(i as u64 + 1).is_some(), "{name}");
+        }
+    }
+
+    /// Makes the pictures in `resources/ink` anew:
+    /// `cargo test pour_stock -- --ignored`
+    #[test]
+    #[ignore]
+    fn pour_stock() {
+        for (i, (name, color)) in SPACE_COLORS.iter().enumerate() {
+            let (back, inks) = super::super::ink_ui::starting(*color);
+            // Mostly the space's own color, and as bright as light text allows.
+            let [own, second, third, _] = inks[..] else { panic!() };
+            let dry = [0.5, 0.4, 0.3, 0.2, 0.1].iter().find_map(|light| {
+                let mut s = Studio::new(None, back, false, 11 + 7 * i as u64).unwrap();
+                s.set_light(*light);
+                s.pour(&[own, second, own]);
+                s.pour(&[own, 9, third, own]);
+                s.settle(240);
+                s.finish().filter(|_| !s.want_day)
+            });
+            let dry = dry.unwrap_or_else(|| panic!("{name} is too bright for light text"));
+            let small = Sheet::small(&dry.seen.picture().unwrap()).unwrap();
+            std::fs::write(format!("resources/ink/{}.jpg", i + 1), pack(&small, "jpg").unwrap()).unwrap();
+        }
     }
 
     #[test]

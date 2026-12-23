@@ -154,26 +154,9 @@ pub(super) fn is_1password(path: &str) -> bool {
     is_bridge(path) || path.ends_with("/1Password.appex")
 }
 
-/// A popover holding `panel`, without the arrow, which could not be colored
-/// like the rest.
-pub(super) fn panel_popover(mtm: MainThreadMarker, panel: &DimView) -> Retained<NSPopover> {
-    let controller = NSViewController::new(mtm);
-    controller.setView(panel);
-    let popover = NSPopover::new(mtm);
-    popover.setContentViewController(Some(&controller));
-    popover.setBehavior(NSPopoverBehavior::Transient);
-    // No animation, like the rest of Dim: it opens and closes at once.
-    popover.setAnimates(false);
-    if popover.respondsToSelector(sel!(setShouldHideAnchor:)) {
-        let _: () = unsafe { msg_send![&*popover, setShouldHideAnchor: true] };
-    }
-    popover.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
-    popover
-}
-
 /// The panel the extensions button opens. Its rows are made anew each time.
 pub(super) struct ExtPanel {
-    pub(super) popover: Retained<NSPopover>,
+    pub(super) panel: Retained<DimView>,
     pub(super) title: Retained<NSTextField>,
     pub(super) scroll: Retained<NSScrollView>,
     pub(super) list: Retained<DimView>,
@@ -188,10 +171,8 @@ pub(super) const EXT_ROW_H: f64 = 44.0;
 pub(super) const EXT_ADD_H: f64 = 30.0;
 
 impl ExtPanel {
-    pub(super) fn new(mtm: MainThreadMarker, card: &NSView) -> Self {
+    pub(super) fn new(mtm: MainThreadMarker) -> Self {
         let panel = DimView::new(mtm, Role::None, 0);
-        set_bg(&panel, &rgb(BG, 0.72));
-        panel.addSubview(card);
         let title = label(mtm, "Extensions", &font(12.0, false, true), &rgb(TEXT, 1.0));
         panel.addSubview(&title);
         let scroll = NSScrollView::new(mtm);
@@ -202,7 +183,7 @@ impl ExtPanel {
         let list = DimView::new(mtm, Role::None, 0);
         scroll.setDocumentView(Some(&list));
         panel.addSubview(&scroll);
-        ExtPanel { popover: panel_popover(mtm, &panel), title, scroll, list, parts: RefCell::default(), said: RefCell::default() }
+        ExtPanel { panel, title, scroll, list, parts: RefCell::default(), said: RefCell::default() }
     }
 }
 
@@ -453,16 +434,11 @@ impl App {
     }
 
     pub(super) fn toggle_ext_panel(&mut self) {
-        let popover = self.w.ext_panel.popover.clone();
-        if popover.isShown() {
-            return popover.close();
-        }
-        self.fill_ext_panel();
-        self.open_panel(&popover, &self.w.ext_all.0, EXT_W);
+        self.toggle_drawer(Panel::Extensions);
     }
 
     pub(super) fn refresh_ext_panel(&self) {
-        if self.w.ext_panel.popover.isShown() {
+        if self.w.drawer.is(Panel::Extensions) {
             self.fill_ext_panel();
         }
     }
@@ -538,7 +514,7 @@ impl App {
             y += 44.0;
         }
         let rule = NSView::new(mtm);
-        set_bg(&rule, &self.wash(0.08));
+        set_bg(&rule, &self.trace(0.12));
         rule.setFrame(rect(14.0, y + 5.0, EXT_W - 28.0, 1.0));
         p.list.addSubview(&rule);
         y += 11.0;
@@ -555,12 +531,12 @@ impl App {
             said.push(title);
             y += EXT_ADD_H;
         }
-        let shown = y.min(self.w.root.bounds().size.height - 120.0).clamp(80.0, 440.0);
+        let shown = y.min(self.room() - head - 6.0).clamp(80.0, 440.0);
         p.title.setTextColor(Some(&self.tone(TEXT)));
         place(&p.title, 14.0, head / 2.0 + 2.0, 160.0);
         p.scroll.setFrame(rect(0.0, head, EXT_W, shown));
         p.list.setFrame(rect(0.0, 0.0, EXT_W, y));
-        self.dress_panel(ink_ui::EXTENSIONS, &p.popover, &self.w.ext_all.0, NSSize::new(EXT_W, head + shown + 6.0));
+        self.size_drawer(NSSize::new(EXT_W, head + shown + 6.0));
         *p.parts.borrow_mut() = parts;
         *p.said.borrow_mut() = said;
     }

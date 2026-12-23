@@ -75,7 +75,7 @@ footer button{padding:10px 18px;border-radius:12px;font-weight:600}
   <h1 tabindex="-1">Pick your ink</h1>
   <p>It runs behind your tabs, then dries. Click anywhere to add a drop.</p>
   <div class="inks" id="inks"></div>
-  <p>To paint your own later, right-click a space and choose Ink Theme.</p>
+  <p>To paint one yourself later, right-click a space and choose Paint Your Own.</p>
 </section>
 <section>
   <h1 tabindex="-1">Where should tabs live?</h1>
@@ -124,8 +124,7 @@ const send = link => { location.href = "dim://welcome-" + link; };
 function tone(t) { document.documentElement.className = t; }
 tone(now.tone);
 const drop = c => `radial-gradient(circle at 30% 24%,#ffffff80,#fff0 34%),conic-gradient(from 210deg at 46% 54%,${c.join(",")},${c[0]})`;
-$("inks").innerHTML = now.inks.map(([name, colors], i) => `<button data-i="${i}"><i style="background:${drop(colors)}"></i>${name}</button>`).join("")
-  + `<button data-i="-1"><i style="background:linear-gradient(135deg,#3a3e48,#1b1d23)"></i>None</button>`;
+$("inks").innerHTML = now.inks.map(([name, colors], i) => `<button data-i="${i}"><i style="background:${drop(colors)}"></i>${name}</button>`).join("");
 $("engines").innerHTML = now.engines.map((e, i) => `<button data-i="${i}">${e}</button>`).join("");
 const press = (box, on) => box.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", +b.dataset.i === on));
 function show(moved) {

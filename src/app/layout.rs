@@ -110,6 +110,7 @@ impl App {
         }
         self.refresh();
         self.ink_layout();
+        self.layout_drawer();
         // Keep an open Settings window in step with changes made elsewhere.
         if let Some(ui) = self.settings.as_ref().filter(|ui| ui.window.isVisible()) {
             ui.sync(&self.config);
@@ -436,7 +437,7 @@ impl App {
         set_text(&self.w.info, &parts.join("  ·  "));
 
         // Progress hairline along the top of the page, between its corners.
-        let show = tab.loading && tab.progress < 1.0;
+        let show = tab.loading && tab.progress < 1.0 && !matches!(self.w.drawer.open(), Some(Panel::Space(_)));
         self.w.progress.setHidden(!show);
         if show {
             let f = self.w.content.frame();

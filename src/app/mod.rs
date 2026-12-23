@@ -29,6 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod actions;
 mod blocking;
 mod downloads;
+mod drawer;
 mod extensions;
 mod folders;
 mod icons;
@@ -43,6 +44,7 @@ mod palette_ui;
 mod preferences;
 mod session;
 mod site_data;
+mod space_panel;
 mod spaces;
 mod tabs;
 mod testing;
@@ -58,6 +60,8 @@ use naming::Named;
 use extensions::*;
 use downloads::*;
 use palette_ui::*;
+use drawer::{Drawer, Panel};
+use space_panel::SpacePanel;
 use spaces::*;
 use folders::*;
 pub use downloads::download_target;
@@ -195,6 +199,12 @@ pub enum Event {
     Click(Role, u32),
     Middle(Role, u32),
     Hover(Role, u32, bool),
+    /// The mouse went down in the window with this number, at this point,
+    /// while a drawer was open somewhere.
+    Pressed(isize, NSPoint),
+    CloseDrawer,
+    /// The slider in a space's panel is here; whether it was let go.
+    Opacity(f64, bool),
     /// A web view's title, URL, progress or loading state changed (tab id).
     Web(u32),
     /// A navigation began, or its page took the place of the last one (web
@@ -371,6 +381,9 @@ pub struct Win {
     /// The extensions button: opens the list of extensions and ways to add one.
     ext_all: (Retained<DimView>, Retained<NSImageView>),
     ext_panel: ExtPanel,
+    space_panel: SpacePanel,
+    /// The one of them that is open, out of its bar.
+    drawer: Drawer,
     dl: DownloadsUi,
     /// Holds the active web view. Not flipped: WebKit docks its inspector
     /// at this view's bottom edge.
@@ -589,7 +602,7 @@ impl App {
             }
             Event::Click(role, arg) => self.click(role, arg),
             Event::Drag(x, done) => self.drag_sidebar(x, done),
-            Event::Context(Role::Space, i) => self.space_context_menu(i as usize),
+            Event::Context(Role::Space, i) => self.toggle_space_panel(i as usize),
             Event::Context(role, id) => self.item_context_menu(role, id),
             Event::TabDrag { id, x, y, done } => self.tab_drag(id, x, y, done),
             Event::Scroll { dx, began, gesture, momentum } => self.space_scroll(dx, began, gesture, momentum),
@@ -708,6 +721,14 @@ impl App {
                 }
             }
             Event::Middle(..) => {}
+            // (A dialog or another app's panel is not one of `each_win`.)
+            Event::Pressed(id, at) => {
+                if std::iter::once(&self.w).chain(&self.others).any(|w| w.id == id) {
+                    self.each_win(|a| a.press_past_drawer((a.w.id == id).then_some(at)));
+                }
+            }
+            Event::CloseDrawer => self.close_drawer(),
+            Event::Opacity(v, done) => self.fade_space(v, done),
             Event::Hover(role, arg, inside) => self.hover(role, arg, inside),
             Event::Web(id) => self.web_changed(id),
             Event::Finished(ptr) => self.finished(ptr),

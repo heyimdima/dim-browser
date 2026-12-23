@@ -256,7 +256,7 @@ struct Drop {
     held: bool,
 }
 
-/// A picture of `W` x `H`, blue first with four bytes a pixel, in memory that
+/// A picture, mostly of `W` x `H`, blue first with four bytes a pixel, in memory that
 /// the graphics chip draws into and the screen shows as it is: nothing is
 /// copied on the way.
 #[derive(Clone)]
@@ -268,9 +268,13 @@ unsafe impl Sync for Sheet {}
 
 impl Sheet {
     pub fn new() -> Option<Sheet> {
+        Sheet::sized(W, H)
+    }
+
+    fn sized(w: usize, h: usize) -> Option<Sheet> {
         let bgra = i32::from_be_bytes(*b"BGRA");
         let n = |v: usize| CFNumber::new_i32(v as i32);
-        let (w, h, four, format) = (n(W), n(H), n(4), CFNumber::new_i32(bgra));
+        let (w, h, four, format) = (n(w), n(h), n(4), CFNumber::new_i32(bgra));
         let about = unsafe {
             CFDictionary::<CFType, CFType>::from_slices(
                 &[kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement, kIOSurfacePixelFormat],
@@ -284,13 +288,23 @@ impl Sheet {
         Some(Sheet(surface))
     }
 
-    /// Unpack a picture into a sheet. False if it has another size.
+    /// Unpack a picture into a sheet. None if it has another size.
     pub fn of(picture: &CGImage) -> Option<Sheet> {
         if CGImage::width(Some(picture)) != W || CGImage::height(Some(picture)) != H {
             return None;
         }
-        let sheet = Sheet::new()?;
-        sheet.with(false, |ctx| CGContext::draw_image(Some(ctx), whole_rect(W, H), Some(picture)))?;
+        Sheet::scaled(picture, W, H)
+    }
+
+    /// The same at a third of the size, which is plenty for soft ink that is
+    /// only shown, and faintly.
+    pub fn small(picture: &CGImage) -> Option<Sheet> {
+        Sheet::scaled(picture, W / 3, H / 3)
+    }
+
+    fn scaled(picture: &CGImage, w: usize, h: usize) -> Option<Sheet> {
+        let sheet = Sheet::sized(w, h)?;
+        sheet.with(false, |ctx| CGContext::draw_image(Some(ctx), whole_rect(w, h), Some(picture)))?;
         Some(sheet)
     }
 
@@ -300,7 +314,7 @@ impl Sheet {
         if unsafe { self.0.lock(how, std::ptr::null_mut()) } != 0 {
             return None;
         }
-        let ctx = unsafe { CGBitmapContextCreate(self.0.base_address().as_ptr(), W, H, 8, self.0.bytes_per_row(), srgb().as_deref(), bgr().0) };
+        let ctx = unsafe { CGBitmapContextCreate(self.0.base_address().as_ptr(), self.0.width(), self.0.height(), 8, self.0.bytes_per_row(), srgb().as_deref(), bgr().0) };
         let out = ctx.as_deref().map(f);
         drop(ctx);
         unsafe { self.0.unlock(how, std::ptr::null_mut()) };

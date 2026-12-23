@@ -152,13 +152,12 @@ impl App {
             (Some("welcome"), "dim://welcome-default") => self.handle(Event::MakeDefault),
             (Some("welcome"), "dim://welcome-hello") => {
                 if self.w.active == i && self.w.spaces[self.w.space].ink.is_none() && self.ink.is_none() {
-                    self.tour_ink(0);
+                    self.pour_mood(0);
                 }
             }
             (Some("welcome"), l) if l.starts_with("dim://welcome-ink?") && self.w.active == i => {
-                match l["dim://welcome-ink?".len()..].parse::<usize>() {
-                    Ok(mood) => self.tour_ink(mood),
-                    Err(_) => self.remove_ink(self.w.space),
+                if let Ok(mood) = l["dim://welcome-ink?".len()..].parse::<usize>() {
+                    self.pour_mood(mood);
                 }
             }
             (Some("welcome"), l) if l.starts_with("dim://welcome-drop?") && self.w.active == i => {

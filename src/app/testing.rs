@@ -103,6 +103,7 @@ impl App {
         if w.folders.len() != w.folder_views.len() || w.spaces.len() != w.space_chips.len() {
             out.push(format!("{} folders, {} rows; {} spaces, {} chips", w.folders.len(), w.folder_views.len(), w.spaces.len(), w.space_chips.len()));
         }
+        out.extend(self.drawer_fault());
         if w.drag_ghost.is_some() || w.drop_space.is_some() {
             out.push("a drag that never ended".into());
         }
@@ -333,7 +334,11 @@ impl App {
                     // (Then folder type, end and cancel.)
                     "name" => self.start_naming(Named::Space(index)),
                     "delete" => self.delete_space(index),
-                    "color" => self.picked(pick::COLOR, index as u32, a2.parse().unwrap_or(0)),
+                    // (Of the one whose panel is open.)
+                    "opacity" => self.fade_space(a1.parse().unwrap_or(0.0), true),
+                    "color" => self.color_space(index, a2.parse().unwrap_or(0)),
+                    "panel" => self.toggle_space_panel(index),
+                    "click" => self.click(Role::Space, index as u32),
                     "swipe" => {
                         let dx: f64 = a1.parse().unwrap_or(0.0);
                         self.space_scroll(dx / 2.0, true, true, false);
@@ -378,13 +383,13 @@ impl App {
                 self.tab_drag(id, v[1], h - v[2], true);
                 ok
             }
-            // context <tab|space|folder> <index or id>: right-click it.
-            // pick <title>: choose from the menu that gave.
+            // context <tab|folder> <index or id>: right-click it.
+            // pick <title>: choose from the menu that gave, or from a space's
+            // panel (space panel <index>).
             "context" => {
                 let (what, arg) = rest.split_once(' ').unwrap_or((rest, "0"));
                 let n: u32 = arg.parse().unwrap_or(0);
                 match what {
-                    "space" => self.space_context_menu(n as usize),
                     "folder" => self.item_context_menu(Role::Folder, n),
                     _ => {
                         if let Some(id) = self.w.tabs.get(n as usize).map(|t| t.id) {
@@ -396,6 +401,11 @@ impl App {
                 format!(r#"{{"ok":true,"items":{}}}"#, serde_json::to_string(&titles).unwrap_or_else(|_| "[]".into()))
             }
             "pick" => {
+                let part = matches!(self.w.drawer.open(), Some(Panel::Space(_))).then(|| self.w.space_panel.parts.borrow().iter().find(|(says, _)| says == rest).map(|(_, v)| (v.role(), v.arg()))).flatten();
+                if let Some((role, arg)) = part {
+                    self.click(role, arg);
+                    return Some(ok);
+                }
                 let item = self.context_menu.iter().flat_map(|m| menu_items(m)).find(|i| i.title().to_string() == rest);
                 if let Some((item, action)) = item.and_then(|i| i.action().map(|a| (i, a))) {
                     let app = NSApplication::sharedApplication(self.mtm);
@@ -564,6 +574,39 @@ impl App {
                 }
                 ok
             }
+            // mouse left|right <x> <y> | mouse drag <x> <y> <to x> <to y> | mouse escape: an event of Dim's own, by
+            // the way a real one takes once it is here (the system never sees it)
+            "mouse" if self.test => {
+                let mut it = rest.split(' ');
+                let what = it.next().unwrap_or("");
+                let mut n = || it.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                let at = self.w.root.convertPoint_toView(NSPoint::new(n(), n()), None);
+                let to = self.w.root.convertPoint_toView(NSPoint::new(n(), n()), None);
+                let half = NSPoint::new((at.x + to.x) / 2.0, (at.y + to.y) / 2.0);
+                let app = NSApplication::sharedApplication(self.mtm);
+                let kinds = match what {
+                    "left" => vec![(NSEventType::LeftMouseDown, at), (NSEventType::LeftMouseUp, at)],
+                    "right" => vec![(NSEventType::RightMouseDown, at), (NSEventType::RightMouseUp, at)],
+                    "drag" => vec![(NSEventType::LeftMouseDown, at), (NSEventType::LeftMouseDragged, half), (NSEventType::LeftMouseDragged, to), (NSEventType::LeftMouseUp, to)],
+                    _ => vec![],
+                };
+                for (kind, at) in kinds {
+                    let ev = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(kind, at, NSEventModifierFlags::empty(), 0.0, self.w.id, None, 0, 1, 1.0);
+                    if let Some(ev) = ev {
+                        app.postEvent_atStart(&ev, false);
+                    }
+                }
+                if what == "escape" {
+                    let esc = ns_string!("\u{1b}");
+                    let ev = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(NSEventType::KeyDown, NSPoint::ZERO, NSEventModifierFlags::empty(), 0.0, self.w.id, None, esc, esc, false, 53);
+                    if let Some(ev) = ev {
+                        app.postEvent_atStart(&ev, false);
+                    }
+                }
+                ok
+            }
+            // Where the open one is.
+            "drawer" => format!(r#"{{"ok":true,"frame":{}}}"#, serde_json::to_string(&self.drawer_frame()).unwrap_or_else(|_| "null".into())),
             "downloads" => {
                 // downloads toggle | downloads act <row> | downloads clear
                 let (what, arg) = rest.split_once(' ').unwrap_or((rest, "0"));
@@ -703,7 +746,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"not_secure":{},"info":{}}},"dialog":{},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"dragging":{},"naming":{},"folders":{},"spaces":{{"active":{},"drop":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"ext_panel":{{"open":{},"rows":{}}},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"not_secure":{},"info":{}}},"dialog":{},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"space_panel":{},"dragging":{},"naming":{},"folders":{},"spaces":{{"active":{},"drop":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"ext_panel":{{"open":{},"rows":{}}},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.w.palette.open,
             json(&self.w.palette.count.stringValue().to_string()),
@@ -724,6 +767,7 @@ impl App {
             self.config.block_trackers,
             self.full.len(),
             self.full_building,
+            serde_json::to_string(&self.space_panel_said()).unwrap_or_else(|_| "null".into()),
             self.w.drag_ghost.is_some(),
             self.w.naming.as_ref().map_or("null".into(), |n| format!(r#"{{"id":{},"space":{},"text":{},"focused":{}}}"#, if let Named::Folder(id) = n.0 { id as i64 } else { -1 }, if let Named::Space(i) = n.0 { i as i64 } else { -1 }, json(&n.1.stringValue().to_string()), n.1.currentEditor().is_some())),
             serde_json::to_string(&self.w.folders).unwrap_or_else(|_| "[]".into()),
@@ -760,10 +804,10 @@ impl App {
             serde_json::to_string(&self.settings.as_ref().map(|ui| ui.extension_texts()).unwrap_or_default()).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&self.config).unwrap_or_else(|_| "{}".into()),
             serde_json::to_string(&self.ext_menu.itemArray().iter().map(|i| i.title().to_string()).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
-            self.w.ext_panel.popover.isShown(),
+            self.w.drawer.is(Panel::Extensions),
             serde_json::to_string(&*self.w.ext_panel.said.borrow()).unwrap_or_else(|_| "[]".into()),
             !self.w.dl.button.isHidden(),
-            self.w.dl.popover.isShown(),
+            self.w.drawer.is(Panel::Downloads),
             json(&if self.w.dl.empty.isHidden() { String::new() } else { self.w.dl.empty.stringValue().to_string() }),
             self.w.dl.list.frame().size.height,
             self.w.dl.scroll.frame().size.height,

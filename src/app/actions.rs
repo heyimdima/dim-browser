@@ -46,9 +46,13 @@ impl App {
             Role::Address => self.run(Command::Palette(PaletteMode::Navigate)),
             Role::PaletteHint => self.run(Command::Palette(PaletteMode::All)),
             Role::Scrim => self.close_palette(),
-            Role::Space => self.switch_space(arg as usize),
+            Role::Space => {
+                self.close_drawer();
+                self.switch_space(arg as usize);
+            }
+            Role::SpaceColor | Role::SpaceInk | Role::SpaceDo => self.space_part(role, arg),
             Role::SpaceAdd => self.new_space(""),
-            Role::SpaceBar | Role::SideResize => {}
+            Role::SpaceBar | Role::SideResize | Role::SpaceOpacity => {}
             Role::Downloads => self.toggle_downloads(),
             Role::Extensions => self.toggle_ext_panel(),
             Role::ExtSwitch => self.ext_menu_action(((arg as isize) << 8) | 1),
@@ -60,14 +64,14 @@ impl App {
                 }
             }
             Role::ExtAdd => {
-                self.w.ext_panel.popover.close();
+                self.close_drawer();
                 self.ext_menu_action(arg as isize);
             }
             Role::ExtRow => {
                 // The same as its button in the bar.
                 let running = self.ext_items.get(arg as usize).and_then(|item| self.ext_paths.iter().position(|p| *p == item.path));
                 if let Some(i) = running {
-                    self.w.ext_panel.popover.close();
+                    self.close_drawer();
                     self.click(Role::ExtAction, i as u32);
                 }
             }
@@ -119,14 +123,24 @@ impl App {
             Role::Forward => set_bg(&self.w.forward.0, &self.wash(if inside { 0.08 } else { 0.0 })),
             Role::Reload => set_bg(&self.w.reload.0, &self.wash(if inside { 0.08 } else { 0.0 })),
             Role::SpaceBar => {}
+            Role::Space => {
+                if let Some(c) = self.w.space_chips.get(arg as usize) {
+                    if self.w.drawer.is(Panel::Space(arg as usize)) {
+                        return;
+                    }
+                    let on = arg as usize == self.w.space;
+                    set_bg(&c.chip, &self.wash(match (on, inside) { (true, true) => 0.17, (true, false) => 0.12, (false, true) => 0.06, _ => 0.0 }));
+                }
+            }
+            Role::SpaceColor | Role::SpaceInk | Role::SpaceDo => self.hover_space_part(role, arg, inside),
             Role::Folder => {
                 if let Some(fi) = self.w.folders.iter().position(|f| f.id == arg) {
                     set_bg(&self.w.folder_views[fi].row, &self.wash(if inside { 0.05 } else { 0.0 }));
                 }
             }
             Role::FolderAdd => set_bg(&self.w.folder_add, &self.wash(if inside { 0.12 } else { 0.0 })),
-            Role::Downloads => set_bg(&self.w.dl.button, &self.wash(if inside { 0.10 } else { 0.0 })),
-            Role::Extensions => set_bg(&self.w.ext_all.0, &self.wash(if inside { 0.10 } else { 0.0 })),
+            Role::Downloads if !self.w.drawer.is(Panel::Downloads) => set_bg(&self.w.dl.button, &self.wash(if inside { 0.10 } else { 0.0 })),
+            Role::Extensions if !self.w.drawer.is(Panel::Extensions) => set_bg(&self.w.ext_all.0, &self.wash(if inside { 0.10 } else { 0.0 })),
             Role::ExtRow | Role::ExtRemove | Role::ExtAdd => {
                 if let Some(v) = self.w.ext_panel.parts.borrow().iter().find(|v| v.role() == role && v.arg() == arg) {
                     set_bg(v, &self.wash(if !inside { 0.0 } else if role == Role::ExtRemove { 0.12 } else { 0.06 }));

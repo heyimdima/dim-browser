@@ -611,7 +611,44 @@ check "one wheel notch down goes to the next space" 1 "$(j "s['spaces']['active'
 check "space remembers its tab" two "$(j "a['title']")"
 q space rename 1 Office
 check "rename" Office "$(j "s['spaces']['list'][1]['name']")"
-q context space 1; q pick Rename
+P="s['space_panel']"
+at() { j "' '.join(str(round(v)) for v in s['spaces']['chips'][$1])"; }
+# (A left click on the title bar of an app that is not in front only brings it there.)
+q space click 1
+check "a click on the space on show leaves it alone" "1 None" "$(j "str(s['spaces']['active'])+' '+str($P)")"
+q mouse right $(at 0); until_is "$P is not None" True 3
+check "a right-click on another opens its panel, and stays here" "1 [Blue] [Match the color]" "$(j "str(s['spaces']['active'])+' '+' '.join(x for x in $P if x[0]=='[')")"
+q mouse left 700 600; until_is "$P" None 3
+check "a click elsewhere closes it" None "$(j "$P")"
+q space panel 0; q mouse escape; until_is "$P" None 3
+check "and so does Escape" None "$(j "$P")"
+q downloads toggle; q space click 0
+check "a click on a space closes what is open and goes there" "0 False" "$(j "str(s['spaces']['active'])+' '+str(s['dl']['open'])")"
+q space switch 1; q mouse right $(at 1); until_is "$P is not None" True 3
+check "a right-click on the space on show opens its panel" "[Red] [Match the color]" "$(j "' '.join(x for x in $P if x[0]=='[')")"
+q pick Teal
+check "which colors it" "6737100 [Teal]" "$(j "str(s['spaces']['list'][1]['color'])+' '+$P[5]")"
+q pick Ember; until_is "'[Ember]' in $P" True 5
+check "and pours an ink for it" "True True" "$(j "str('[Ember]' in $P)+' '+str(s['spaces']['list'][1].get('ink') is not None)")"
+q pick "Match the color"
+check "or goes back to the ink of its color" "True True" "$(j "str('[Match the color]' in $P)+' '+str(s['spaces']['list'][1].get('ink') is None)")"
+show() { c ink | python3 -c "import json,sys; print(json.load(sys.stdin)['opacity'])"; }
+DR=$(c drawer | python3 -c "import json,sys; x,y,w,h=json.load(sys.stdin)['frame']; print(x+90,y+156,x+160,y+156)")
+q mouse drag $DR; n=30; until grep -qs '"opacity": *0.5' "$DIM_DATA_DIR/spaces.json" || [ $n = 0 ]; do sleep 0.1; n=$((n-1)); done
+check "its slider sets how much of the ink shows, at once and for good" "0.5 0.5" "$(show) $(python3 -c "import json; print(json.load(open('$DIM_DATA_DIR/spaces.json'))['spaces'][1]['opacity'])")"
+OFF=$(c drawer | python3 -c "import json,sys; x,y,w,h=json.load(sys.stdin)['frame']; print(x+90,y+156,x+97,y+400)")
+q mouse drag $OFF; until_is "s['spaces']['list'][1].get('opacity')" 0.1 3
+check "it follows the pointer off its line, until let go" 0.1 "$(show)"
+q pick Dusk; q space opacity 0.7; q pick "Match the color"
+check "another ink and back leave it there" "0.7 0.7 None" "$(show) $(j "str(s['spaces']['list'][1]['opacity'])+' '+str(s['spaces']['list'][1].get('ink'))")"
+q space panel 1; q space panel 0; q space opacity 0.4
+check "for another space, one goes there to see it" "0 0.4 0.7" "$(j "str(s['spaces']['active'])+' '+str(s['spaces']['list'][0]['opacity'])+' '+str(s['spaces']['list'][1]['opacity'])")"
+q space opacity 0.2; q space switch 1; q space panel 1
+q pick Red; q space panel 1
+check "it closes again" None "$(j "$P")"
+q space panel 0; q pick Rename
+check "the panel of another space leaves this one on show" "1 0 None" "$(j "str(s['spaces']['active'])+' '+str(s['naming']['space'])+' '+str($P)")"
+q folder cancel; q space panel 1; q pick Rename
 check "a space is renamed in its chip, without a dialog" "1 Office True None" "$(j "str(s['naming']['space'])+' '+s['naming']['text']+' '+str(s['naming']['focused'])+' '+str(s['dialog'])")"
 q folder type Studio; q folder end
 check "the typed name is kept" "Studio None" "$(j "s['spaces']['list'][1]['name']+' '+str(s['naming'])")"
@@ -905,7 +942,7 @@ check "and so does choosing the top bar" False "$(j "s['layout']['vertical']")"
 [ "$WAS" = True ] && { ev 'document.getElementById("side").click(),1' >/dev/null; sleep 0.3; }
 ev 'document.getElementById("next").click(),1' >/dev/null
 WHAT="s['shown'],s['tone']"
-check "a tour opened later pours nothing by itself" "False plain" "$(inkj)"
+check "a tour opened later pours nothing by itself" "True night" "$(inkj)"
 ev 'document.querySelector("#inks [data-i=\"5\"]").click(),1' >/dev/null; until_ink "$WHAT" "True day"
 check "picking an ink dresses the window" "True day" "$(inkj)"
 until_ev 'document.documentElement.className' '"day"'
@@ -915,8 +952,8 @@ ev 'document.querySelector("main").dispatchEvent(new MouseEvent("click",{bubbles
 WHAT="str(s['id'])!=h,s['shown']"; check "a click on the page adds a drop" "True True" "$(inkj)"
 WHAT="s['id']"; until_named "$(inkj)"
 check "and only the new ink stays on disk" 2 "$(files)"
-ev 'document.querySelector("#inks [data-i=\"-1\"]").click(),1' >/dev/null; until_ink "s['shown'],s['tone']" "False plain"
-WHAT="s['shown'],s['tone']"; check "None goes back to plain" "False plain" "$(inkj)"
+check "there is no plain one to pick" 6 "$(ev 'document.querySelectorAll("#inks button").length')"
+q ink remove; WHAT="s['stock']>0,s['tone']"; check "without it the space has the ink of its color" "True night" "$(inkj)"
 ev 'document.querySelector("#engines [data-i=\"1\"]").click(),1' >/dev/null; sleep 0.3
 check "a search engine can be chosen" "https://duckduckgo.com/?q=" "$(python3 -c "import json; print(json.load(open('$DIM_DATA_DIR/config.json'))['search_url'])")"
 ev 'document.querySelector("#engines [data-i=\"0\"]").click(),1' >/dev/null; sleep 0.3
@@ -1097,8 +1134,9 @@ if section ink; then
 echo "ink themes"
 q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
 export DIM_DATA_DIR="$TMP/painted"; mkdir -p "$DIM_DATA_DIR"; launch
-WHAT="s['shown'],s['glass'],s['tone']"
-check "a space starts with plain glass" "False True plain" "$(inkj)"
+WHAT="s['stock'],s['glass'],s['tone']"
+check "a space starts with the ink of its color" "1 False night" "$(inkj)"
+q space color 0 4; check "which follows the color" "5 False night" "$(inkj)"; q space color 0 0
 WHAT="s['page'],s['glass'],l['undo']"
 check "painting puts the page aside" "0 False False" "$(inkj open)"
 WHAT="s['opacity']"
@@ -1114,7 +1152,7 @@ q ink dye 0; q ink knob 1 1; for at in "60 80" "60 400" "300 60" "700 60" "60 70
 WHAT="s['shown'],s['page'],s['tone']"
 check "done keeps it, with dark text on bright ink" "True 1 day" "$(inkj close)"
 q space new Other
-check "a new space is plain" "False 1 plain" "$(inkj)"
+check "a new space has ink too" "True 1 night" "$(inkj)"
 q space switch 0
 check "each space has its own" "True 1 day" "$(inkj)"
 q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
@@ -1182,8 +1220,8 @@ q ink close
 q ink remove
 q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
 launch
-WHAT="s['shown'],s['glass'],s['tone']"
-check "removing it brings the glass back" "False True plain 0" "$(inkj) $(files)"
+WHAT="s['stock'],s['glass'],s['tone']"
+check "removing it brings back the ink of its color" "1 False night 0" "$(inkj) $(files)"
 q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
 
 echo "ink in motion"
@@ -1210,12 +1248,12 @@ check "the tour pours while one watches" True "$(inkj)"
 until_ink "s['live'] is None and s['shown']" True 30
 WHAT="s['live'],s['shown']"; check "and lets it dry" "None True" "$(inkj)"
 WHAT="s['id']"; until_named "$(inkj)"
-q space new A; q space new B; until_ink "s['shown'],s['ready']" "False 0"; q space switch 0; until_ink "s['shown'],s['glass']" "True False"
-WHAT="s['shown'],s['glass'],s['ready']"
-check "jumping past a space brings its ink" "True False 1" "$(inkj)"
-q space switch 2; until_ink "s['shown'],s['ready']" "False 0"; rm "$DIM_DATA_DIR"/ink/*.jpg; q space switch 0; sleep 0.5
-WHAT="s['glass'],s['tone']"
-check "ink whose picture is gone leaves plain glass" "True plain" "$(inkj)"
+q space new A; q space new B; until_ink "s['stock'],s['ready']" "3 0"; q space switch 0; until_ink "s['stock'],s['ready']" "0 1"
+WHAT="s['stock'],s['glass'],s['ready']"
+check "jumping past a space brings its ink" "0 False 1" "$(inkj)"
+q space switch 2; until_ink "s['stock'],s['ready']" "3 0"; rm "$DIM_DATA_DIR"/ink/*.jpg; q space switch 0; sleep 0.5
+WHAT="s['stock'],s['glass'],s['tone']"
+check "ink whose picture is gone leaves that of the color" "1 False night" "$(inkj)"
 fi
 
 if section keeper; then

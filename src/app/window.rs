@@ -233,7 +233,8 @@ pub(super) fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, 
     window.setTitlebarAppearsTransparent(true);
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     window.setTitle(ns_string!("Dim"));
-    window.setMinSize(NSSize::new(480.0, 320.0));
+    // (Low enough for any panel to fit between the bars.)
+    window.setMinSize(NSSize::new(480.0, 360.0));
     window.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
     window.setBackgroundColor(Some(&rgb(BG, 1.0)));
     window.setDelegate(Some(ProtocolObject::from_ref(&*handler)));
@@ -357,11 +358,12 @@ pub(super) fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, 
     let glass: Vec<Retained<NSView>> = vec![Retained::into_super(fx), tint.clone(), peek.fx, peek.tint];
     let ink = InkUi::new(mtm, &root, &tint, &peek.shape, glass);
 
+    let drawer = Drawer::new(mtm, &root);
     let palette = build_palette(mtm, &root, &handler);
-    palette.fx.addSubview_positioned_relativeTo(&ink.cards[ink_ui::PALETTE].view, NSWindowOrderingMode::Below, Some(&palette.glass));
+    palette.fx.addSubview_positioned_relativeTo(&ink.card.view, NSWindowOrderingMode::Below, Some(&palette.glass));
     let dl = build_downloads(mtm, &status);
-    dl.panel.addSubview_positioned_relativeTo(&ink.cards[ink_ui::DOWNLOADS].view, NSWindowOrderingMode::Below, None);
-    let ext_panel = ExtPanel::new(mtm, &ink.cards[ink_ui::EXTENSIONS].view);
+    let ext_panel = ExtPanel::new(mtm);
+    let space_panel = SpacePanel::new(mtm);
     let ext_all = icon_button(mtm, Role::Extensions, "puzzlepiece.extension", 12.0, &rgb(MUTED, 1.0));
     ext_all.0.setToolTip(Some(ns_string!("Extensions")));
     status.addSubview(&ext_all.0);
@@ -397,6 +399,8 @@ pub(super) fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, 
         side_resize,
         ext_all,
         ext_panel,
+        space_panel,
+        drawer,
         dl,
         content,
         progress,
@@ -502,26 +506,39 @@ fn watch_mouse(mtm: MainThreadMarker) {
     std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &swipe) });
     // Lives as long as the app.
     std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDown, &monitor) });
-    // A pressed tab is followed here rather than by its own view: a view
-    // stops hearing about the pointer once it is over another window (the
-    // drag preview included), which left the drag hanging.
+    let drawers = RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+        if drawer::watch(unsafe { event.as_ref() }) { std::ptr::null_mut() } else { event.as_ptr() }
+    });
+    let mask = NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown | NSEventMask::KeyDown;
+    std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &drawers) });
+    // A pressed tab or slider is followed here rather than by its own view:
+    // that stops hearing about the pointer once it is over another window
+    // (the drag preview included) or, for the slider, just off its line.
     let follow = RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
         let ev = unsafe { event.as_ref() };
+        let done = ev.r#type() == NSEventType::LeftMouseUp;
+        // Where it is in the given window of ours. The event may be addressed
+        // to another one (or to none): go through screen coordinates.
+        let within = |window: &NSWindow| match ev.window(mtm) {
+            Some(w) if w.windowNumber() == window.windowNumber() => ev.locationInWindow(),
+            Some(w) => window.convertPointFromScreen(w.convertPointToScreen(ev.locationInWindow())),
+            None => window.convertPointFromScreen(ev.locationInWindow()),
+        };
         if let Some((number, id)) = crate::views::TAB_PRESS.get() {
-            let done = ev.r#type() == NSEventType::LeftMouseUp;
             if done {
                 crate::views::TAB_PRESS.set(None);
             }
             if let Some(window) = NSApplication::sharedApplication(mtm).windowWithWindowNumber(number) {
-                // The event may be addressed to another window of ours
-                // (or to none): go through screen coordinates.
-                let at = ev.locationInWindow();
-                let p = match ev.window(mtm) {
-                    Some(w) if w.windowNumber() == number => at,
-                    Some(w) => window.convertPointFromScreen(w.convertPointToScreen(at)),
-                    None => window.convertPointFromScreen(at),
-                };
+                let p = within(&window);
                 dispatch_to(Some(number), Event::TabDrag { id, x: p.x, y: p.y, done });
+            }
+        }
+        if let Some(slider) = crate::views::SLIDING.with_borrow(|s| s.clone()) {
+            if done {
+                crate::views::SLIDING.set(None);
+            }
+            if let Some(window) = slider.window() {
+                slider.slide(within(&window), done);
             }
         }
         event.as_ptr()
@@ -1020,6 +1037,7 @@ impl App {
         if self.w.gone {
             return;
         }
+        self.close_drawer();
         if self.painting_here() {
             self.close_ink();
         }

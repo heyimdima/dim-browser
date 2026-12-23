@@ -53,6 +53,12 @@ pub enum Role {
     ExtSwitch,
     ExtRemove,
     ExtAdd,
+    /// In a space's panel: one of its colors, one of its inks, a thing to do.
+    SpaceColor,
+    SpaceInk,
+    SpaceDo,
+    /// And how much of its ink shows, in percent.
+    SpaceOpacity,
 }
 
 pub struct ViewIvars {
@@ -66,6 +72,8 @@ pub struct ViewIvars {
 thread_local! {
     /// The tab being pressed or dragged: (window number, tab id).
     pub static TAB_PRESS: Cell<Option<(isize, u32)>> = const { Cell::new(None) };
+    /// The slider being dragged.
+    pub static SLIDING: RefCell<Option<Retained<DimView>>> = const { RefCell::new(None) };
 }
 
 define_class!(
@@ -120,6 +128,12 @@ define_class!(
                 // From here an app-wide monitor follows the pointer, so the
                 // drag keeps going (and ends) wherever the pointer is.
                 TAB_PRESS.set(self.window().map(|w| (w.windowNumber(), self.arg())));
+            }
+            if self.role() == Role::SpaceOpacity {
+                // Followed by the monitor too, however far off its line.
+                SLIDING.set(Some(objc2::Message::retain(self)));
+                self.slide(event.locationInWindow(), false);
+                return;
             }
             self.send(Event::Click(self.role(), self.arg()));
         }
@@ -237,8 +251,9 @@ define_class!(
 
         #[unsafe(method_id(accessibilityValue))]
         fn ax_value(&self) -> Option<Retained<AnyObject>> {
-            let has = matches!(self.role(), Role::Tab | Role::Space | Role::Folder | Role::ExtSwitch);
-            has.then(|| NSNumber::new_bool(self.ivars().on.get()).into_super().into_super().into_super())
+            let slides = (self.role() == Role::SpaceOpacity).then(|| NSString::from_str(&format!("{}%", self.arg())).into_super().into_super());
+            let has = matches!(self.role(), Role::Tab | Role::Space | Role::Folder | Role::ExtSwitch | Role::SpaceColor | Role::SpaceInk);
+            slides.or_else(|| has.then(|| NSNumber::new_bool(self.ivars().on.get()).into_super().into_super().into_super()))
         }
 
         #[unsafe(method(isAccessibilitySelected))]
@@ -261,6 +276,16 @@ define_class!(
         fn ax_press(&self) -> bool {
             self.send(Event::Click(self.role(), self.arg()));
             true
+        }
+
+        #[unsafe(method(accessibilityPerformIncrement))]
+        fn ax_more(&self) -> bool {
+            self.step(0.05)
+        }
+
+        #[unsafe(method(accessibilityPerformDecrement))]
+        fn ax_less(&self) -> bool {
+            self.step(-0.05)
         }
 
         #[unsafe(method(accessibilityPerformShowMenu))]
@@ -299,6 +324,21 @@ impl DimView {
         dispatch_to(window.map(|w| w.windowNumber()), ev);
     }
 
+    /// The pointer is at this point of a slider's window, with the slider in
+    /// hand. (Its ends are half its height from the edges.)
+    pub fn slide(&self, at: NSPoint, done: bool) {
+        let (x, size) = (self.convertPoint_fromView(at, None).x, self.bounds().size);
+        self.send(Event::Opacity(((x - size.height / 2.0) / (size.width - size.height).max(1.0)).clamp(0.0, 1.0), done));
+    }
+
+    fn step(&self, by: f64) -> bool {
+        let slides = self.role() == Role::SpaceOpacity;
+        if slides {
+            self.send(Event::Opacity((self.arg() as f64 / 100.0 + by).clamp(0.0, 1.0), true));
+        }
+        slides
+    }
+
     pub fn new(mtm: MainThreadMarker, role: Role, arg: u32) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ViewIvars {
             role: Cell::new(role),
@@ -323,6 +363,10 @@ impl DimView {
         self.ivars().arg.set(arg);
     }
 
+    pub fn is_on(&self) -> bool {
+        self.ivars().on.get()
+    }
+
     pub fn set_on(&self, on: bool) {
         self.ivars().on.set(on);
     }
@@ -333,9 +377,10 @@ impl DimView {
             match self.role() {
                 Role::None | Role::Scrim | Role::SideEdge | Role::SidePeek | Role::SpaceBar | Role::SideResize => return None,
                 // As in Safari and Finder: one of a group, of which one is on.
-                Role::Tab | Role::Space => NSAccessibilityRadioButtonRole,
+                Role::Tab | Role::Space | Role::SpaceColor | Role::SpaceInk => NSAccessibilityRadioButtonRole,
                 Role::Folder => NSAccessibilityDisclosureTriangleRole,
                 Role::ExtSwitch => NSAccessibilityCheckBoxRole,
+                Role::SpaceOpacity => NSAccessibilitySliderRole,
                 _ => NSAccessibilityButtonRole,
             }
         })
@@ -354,6 +399,7 @@ impl DimView {
             Role::PaletteHint => "Search tabs, commands and history".into(),
             Role::SpaceAdd => "New space".into(),
             Role::FolderAdd => "New folder".into(),
+            Role::SpaceOpacity => "Opacity".into(),
             // (The first is its symbol.)
             Role::Row => texts.get(1..).filter(|t| !t.is_empty())?.join(", "),
             Role::ExtRow => texts.join(", "),

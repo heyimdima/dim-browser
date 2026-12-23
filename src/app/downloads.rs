@@ -81,7 +81,6 @@ pub(super) struct DownloadRowView {
 pub(super) struct DownloadsUi {
     pub(super) button: Retained<DimView>,
     pub(super) button_icon: Retained<NSImageView>,
-    pub(super) popover: Retained<NSPopover>,
     pub(super) panel: Retained<DimView>,
     pub(super) title: Retained<NSTextField>,
     pub(super) clear: Retained<DimView>,
@@ -169,8 +168,6 @@ pub(super) fn build_downloads(mtm: MainThreadMarker, status: &DimView) -> Downlo
     status.addSubview(&button);
 
     let panel = DimView::new(mtm, Role::None, 0);
-    // Darken the popover's glass so text reads over a bright page.
-    set_bg(&panel, &rgb(BG, 0.72));
     let title = label(mtm, "Downloads", &font(12.0, false, true), &rgb(TEXT, 1.0));
     panel.addSubview(&title);
     let clear = DimView::new(mtm, Role::DownloadsClear, 0);
@@ -192,8 +189,7 @@ pub(super) fn build_downloads(mtm: MainThreadMarker, status: &DimView) -> Downlo
     scroll.setDocumentView(Some(&list));
     panel.addSubview(&scroll);
     let rows = Vec::new();
-    let popover = panel_popover(mtm, &panel);
-    DownloadsUi { button, button_icon, popover, panel, title, clear, clear_text, empty, scroll, list, rows, shown: Vec::new() }
+    DownloadsUi { button, button_icon, panel, title, clear, clear_text, empty, scroll, list, rows, shown: Vec::new() }
 }
 
 pub(super) fn download_row(mtm: MainThreadMarker, index: usize, list: &DimView) -> DownloadRowView {
@@ -397,7 +393,7 @@ impl App {
         }
         self.each_win(|a| {
             a.refresh_status();
-            if a.w.dl.popover.isShown() {
+            if a.w.drawer.is(Panel::Downloads) {
                 a.show_progress();
             }
         });
@@ -532,20 +528,14 @@ impl App {
     }
 
     pub(super) fn toggle_downloads(&mut self) {
-        if self.w.dl.popover.isShown() {
-            self.w.dl.popover.close();
-            return;
-        }
-        self.fill_downloads();
-        self.open_panel(&self.w.dl.popover, &self.w.dl.button, DL_W);
-        self.fill_downloads();
+        self.toggle_drawer(Panel::Downloads);
     }
 
     /// Color the button, and bring the panel up to date if it is open.
     pub(super) fn refresh_downloads(&mut self) {
         let active = !self.running().is_empty();
         self.w.dl.button_icon.setContentTintColor(Some(&*if active && self.w.ink.tone.is_none() { rgb(ACCENT, 1.0) } else { self.tone(if active { TEXT } else { MUTED }) }));
-        if self.w.dl.popover.isShown() {
+        if self.w.drawer.is(Panel::Downloads) {
             self.fill_downloads();
         }
     }
@@ -564,7 +554,7 @@ impl App {
     }
 
     /// Fill the downloads panel: running first, then stopped, then finished.
-    fn fill_downloads(&mut self) {
+    pub(super) fn fill_downloads(&mut self) {
         let mut shown: Vec<DownloadRow> = self.running().into_iter().map(DownloadRow::Active).collect();
         let (stopped, done) = self.past_downloads();
         let can_clear = !stopped.is_empty() || !done.is_empty();
@@ -576,13 +566,12 @@ impl App {
             self.w.dl.rows.push(row);
         }
         let head = 34.0;
-        let visible = n.min(DL_ROWS) as f64 * DL_ROW_H;
+        let visible = (n.min(DL_ROWS) as f64 * DL_ROW_H).min(self.room() - head - 6.0);
         let h = head + if n == 0 { 56.0 } else { visible + 6.0 };
         self.w.dl.scroll.setHidden(n == 0);
         self.w.dl.scroll.setFrame(rect(0.0, head, DL_W, visible));
         self.w.dl.list.setFrame(rect(0.0, 0.0, DL_W, n as f64 * DL_ROW_H));
-        // The popover places and sizes the panel itself.
-        self.dress_panel(ink_ui::DOWNLOADS, &self.w.dl.popover, &self.w.dl.button, NSSize::new(DL_W, h));
+        self.size_drawer(NSSize::new(DL_W, h));
         self.w.dl.title.setTextColor(Some(&self.tone(TEXT)));
         self.w.dl.clear_text.setTextColor(Some(&self.tone(MUTED)));
         self.w.dl.empty.setTextColor(Some(&self.tone(FAINT)));
