@@ -5,15 +5,17 @@
 #
 #   scripts/e2e.sh              debug build
 #   E2E_RELEASE=1 scripts/e2e.sh
+#   E2E_DIR=target/universal scripts/e2e.sh   the dim and dimctl in there, as they are
 #   E2E_ONLY="spaces folders" scripts/e2e.sh   run some sections (startup always runs)
 #   E2E_KEEP=1 scripts/e2e.sh          keep the throwaway profile for inspection
 
 cd "$(dirname "$0")/.." || exit 1
 HERE=$(pwd)
 BUILD=debug; [ -n "$E2E_RELEASE" ] && BUILD=release
-if [ "$BUILD" = release ]; then cargo build --release -q || exit 1; else cargo build -q || exit 1; fi
-DIMW="$HERE/target/$BUILD/dim"
-CTL="$HERE/target/$BUILD/dimctl"
+if [ -n "$E2E_DIR" ]; then :; elif [ "$BUILD" = release ]; then cargo build --release -q || exit 1; else cargo build -q || exit 1; fi
+BIN="$HERE/${E2E_DIR:-target/$BUILD}"
+DIMW="$BIN/dim"
+CTL="$BIN/dimctl"
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/dim-e2e.XXXXXX")
 export DIM_DATA_DIR="$TMP/profile" DIM_DOWNLOAD_DIR="$TMP/downloads"

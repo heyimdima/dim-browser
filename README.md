@@ -110,6 +110,7 @@ scripts/test.sh     # everything: lints, unit tests, end-to-end checks, a stress
 cargo test          # unit tests only
 scripts/e2e.sh      # end-to-end checks only; E2E_ONLY="spaces folders" for some
 scripts/stress.py   # random use with animations on, for as many seconds as you say
+scripts/check-app.sh  # a finished release: signed, notarized, starts on both kinds of Mac
 ```
 
 `scripts/e2e.sh` starts Dim in a throwaway profile against a local test
@@ -120,6 +121,9 @@ with `DIM_TEST` or `DIM_ALLOW_CONTROL` set; `target/<build>/dimctl` talks to it.
 After a few random steps at a time, `scripts/stress.py` lets the window check
 itself: one page as large as its card, every tab in its place, nothing left
 over from an animation.
+
+`scripts/bundle.sh --release` runs all of them on the program that ships, and
+writes the update entry only if they pass.
 
 ## Finding your way around
 

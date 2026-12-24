@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Use Dim at random, with its animations on, and let it check itself.
 
-    scripts/stress.py [seconds] [seed]      (E2E_RELEASE=1: the release build)
+    scripts/stress.py [seconds] [seed]      (E2E_RELEASE=1: the release build;
+                                            E2E_DIR=…: the one in there)
 
 After every few steps the window must come to rest exactly as it should be:
 one page, as large as its card, every tab in its place, nothing left over from
@@ -14,7 +15,7 @@ import http.server, json, os, random, shutil, socket, subprocess, sys, tempfile,
 SECONDS = float(sys.argv[1]) if len(sys.argv) > 1 else 30
 SEED = int(sys.argv[2]) if len(sys.argv) > 2 else random.randrange(10000)
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DIM = f"{HERE}/target/{'release' if os.environ.get('E2E_RELEASE') else 'debug'}/dim"
+DIM = f"{HERE}/{os.environ.get('E2E_DIR') or 'target/' + ('release' if os.environ.get('E2E_RELEASE') else 'debug')}/dim"
 pick = random.Random(SEED)
 profile = tempfile.mkdtemp(prefix="dim-stress.")
 

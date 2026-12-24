@@ -5,6 +5,7 @@
 #
 #   scripts/test.sh                 debug build
 #   E2E_RELEASE=1 scripts/test.sh   release build
+#   E2E_DIR=target/universal scripts/test.sh   what scripts/bundle.sh built to ship
 cd "$(dirname "$0")/.." || exit 1
 
 # Sections in a group build on what the ones before them opened.
@@ -22,8 +23,9 @@ for s in $(sed -n 's/^if section \([a-z]*\);.*/\1/p' scripts/e2e.sh); do
 done
 
 OUT=target/test-logs; mkdir -p "$OUT"; BAD=0
-FLAGS=(); [ -n "$E2E_RELEASE" ] && FLAGS=(--release)
-if ! { cargo clippy -q --all-targets -- -D warnings && cargo build -q "${FLAGS[@]}" && cargo test -q "${FLAGS[@]}"; } > "$OUT/unit.log" 2>&1; then
+FLAGS=(); [ -n "$E2E_RELEASE$E2E_DIR" ] && FLAGS=(--release)
+build() { [ -n "$E2E_DIR" ] || cargo build -q "${FLAGS[@]}"; }
+if ! { cargo clippy -q --all-targets -- -D warnings && build && cargo test -q "${FLAGS[@]}"; } > "$OUT/unit.log" 2>&1; then
   cat "$OUT/unit.log"; echo "FAIL  lints or unit tests"; exit 1
 fi
 grep "test result" "$OUT/unit.log" | head -1

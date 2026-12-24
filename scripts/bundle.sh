@@ -9,8 +9,10 @@
 #                              xcrun notarytool store-credentials dim-notary
 #   scripts/bundle.sh --release --no-notarize    sign and package only
 #
-# A release bundles the Sparkle updater and, once notarized, writes the
-# signed update entry to site/appcast.xml. Publish in this order:
+# A release bundles the Sparkle updater. While Apple notarizes it, every check
+# runs on the program that ships (scripts/test.sh), and then the finished app
+# is tried on both kinds of Mac (scripts/check-app.sh). Only if all is well is
+# the signed update entry written to site/appcast.xml. Publish in this order:
 #   1. create the GitHub release v<version> with target/dist/Dim.dmg
 #   2. push site/appcast.xml to main (that is what installed copies read)
 # Optional: --notes FILE  HTML shown in the update window.
@@ -36,7 +38,14 @@ if [ -n "$RELEASE" ]; then
   cargo build --release --target aarch64-apple-darwin
   cargo build --release --target x86_64-apple-darwin
   mkdir -p target/universal
-  lipo -create -output target/universal/dim target/aarch64-apple-darwin/release/dim target/x86_64-apple-darwin/release/dim
+  for b in dim dimctl; do
+    lipo -create -output "target/universal/$b" "target/aarch64-apple-darwin/release/$b" "target/x86_64-apple-darwin/release/$b"
+  done
+  if [ -n "$NOTARIZE" ]; then
+    # (Not the packed app: it would share its data with your own Dim.)
+    mkdir -p target/test-logs
+    E2E_DIR=target/universal scripts/test.sh > target/test-logs/all.log 2>&1 & TESTS=$!
+  fi
   BIN=target/universal/dim
 else
   cargo build --release
@@ -137,6 +146,9 @@ if [ -n "$NOTARIZE" ]; then
   xcrun notarytool submit "$DMG" --keychain-profile dim-notary --wait
   xcrun stapler staple "$DMG"
   xcrun stapler staple "$APP"
+  echo "checks on what ships:"
+  if wait "$TESTS"; then cat target/test-logs/all.log; else cat target/test-logs/all.log; echo "NOT ready: checks failed, site/appcast.xml is unchanged"; exit 1; fi
+  scripts/check-app.sh "$DMG" || { echo "NOT ready: the finished app failed, site/appcast.xml is unchanged"; exit 1; }
   # The update entry installed copies will read. Signed after stapling,
   # since stapling changes the file.
   SIG=$(vendor/Sparkle/bin/sign_update "$DMG")
