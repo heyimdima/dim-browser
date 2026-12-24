@@ -39,6 +39,11 @@ AUTO=true; [ "$(defaults read com.dimbrowser.dim SUEnableAutomaticChecks 2>/dev/
 export DIM_TEST=1 DIM_TEST_UPDATER=1 DIM_EPHEMERAL=1 DIM_TEST_PERMISSION=deny
 ARCHS="arm64 x86_64"; [ "$(uname -m)" = x86_64 ] && ARCHS=x86_64
 for arch in $ARCHS; do
+  # Running the Intel half makes macOS 27 say that Dim "includes a component that
+  # will not open in macOS 28". It means this run: people get the half for their Mac.
+  if [ $arch = x86_64 ] && [ "$(uname -m)" = arm64 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 28 ]; then
+    echo "  SKIP  x86_64: this macOS has no Rosetta, so try the Intel half on an Intel Mac"; continue
+  fi
   if ! arch "-$arch" /usr/bin/true 2>/dev/null; then
     BAD=1; echo "  FAIL  cannot try $arch: install Rosetta with softwareupdate --install-rosetta"; continue
   fi
