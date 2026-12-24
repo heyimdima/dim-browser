@@ -1,4 +1,4 @@
-//! The panel that opens with a right-click on a space's chip: its color, its ink, its name.
+//! The panel that opens with a right-click on a space's chip: its color, its ink, its pages, its name.
 
 use super::ink_ui::MOODS;
 use super::*;
@@ -24,6 +24,12 @@ const ROW: f64 = 30.0;
 /// The slider: how high it is, and its knob.
 const SLIDER: f64 = 22.0;
 const KNOB: f64 = 14.0;
+/// How pages can be, and what is kept of that.
+const PAGES: [(&str, Option<bool>, &str); 3] = [
+    ("Auto", None, "Light pages on bright ink, dark pages on dark ink"),
+    ("Light", Some(true), "Ask pages to be light"),
+    ("Dark", Some(false), "Ask pages to be dark"),
+];
 /// What `Role::SpaceDo` does.
 const PAINT: u32 = 0;
 const RENAME: u32 = 1;
@@ -139,14 +145,44 @@ impl App {
             let colors: Vec<u32> = dyes[..3].iter().map(|d| crate::ink::DYES[*d]).chain([*back]).collect();
             choice(Role::SpaceInk, m + 1, of, 111.0, 21.0, name, painted == Some(Some(m)), &drop_view(mtm, &colors, 21.0));
         }
-        // (Left out of a window too low for it.)
+        // (In a low window there is no room for both: the ink's own panel has
+        // the opacity too.)
         let mut y = 150.0;
-        let fits = self.room() >= 280.0;
+        let fits = self.room() >= 308.0;
         p.slider.setHidden(!fits);
         if fits {
             caption("Opacity", y + 6.0);
             p.slider.setFrame(rect(SIDE + 56.0, y - 5.0, inner - 56.0 + (SLIDER - KNOB) / 2.0, SLIDER));
             self.show_opacity(self.opacity_of(i));
+            y += 28.0;
+        }
+        if self.room() >= 280.0 {
+            caption("Pages", y + 6.0);
+            let track = NSView::new(mtm);
+            set_bg(&track, &self.trace(0.08));
+            set_radius(&track, SLIDER / 2.0);
+            let (x, w) = (SIDE + 56.0, inner - 56.0);
+            track.setFrame(rect(x, y - 5.0, w, SLIDER));
+            p.list.addSubview(&track);
+            let step = w / PAGES.len() as f64;
+            for (n, (name, light, tip)) in PAGES.iter().enumerate() {
+                let on = space.light == *light;
+                let v = DimView::new(mtm, Role::SpacePages, n as u32);
+                v.setFrame(rect(x + step * n as f64, y - 5.0, step, SLIDER));
+                set_radius(&v, SLIDER / 2.0);
+                v.setToolTip(Some(&ns(tip)));
+                v.setAccessibilityLabel(Some(&ns(&format!("Pages: {name}"))));
+                v.set_on(on);
+                if on {
+                    set_bg(&v, &self.tab_fill(true, false));
+                }
+                let text = label(mtm, name, &font(11.0, false, on), &*if on { self.tab_tone(true, TEXT) } else { self.tone(MUTED) });
+                text.setAlignment(NSTextAlignment::Center);
+                place(&text, 0.0, SLIDER / 2.0, step);
+                v.addSubview(&text);
+                p.list.addSubview(&v);
+                parts.push((format!("Pages: {name}"), v));
+            }
             y += 28.0;
         }
         let rule = NSView::new(mtm);
@@ -204,7 +240,8 @@ impl App {
     }
 
     pub(super) fn hover_space_part(&self, role: Role, arg: u32, inside: bool) {
-        if let Some((_, v)) = self.w.space_panel.parts.borrow().iter().find(|(_, v)| v.role() == role && v.arg() == arg) {
+        // (The chosen one of the pages is filled already.)
+        if let Some((_, v)) = self.w.space_panel.parts.borrow().iter().find(|(_, v)| v.role() == role && v.arg() == arg && !(role == Role::SpacePages && v.is_on())) {
             set_bg(v, &self.wash(if !inside { 0.0 } else if role == Role::SpaceDo { 0.06 } else { 0.12 }));
         }
     }
@@ -214,6 +251,7 @@ impl App {
         let Some(Panel::Space(i)) = self.w.drawer.open() else { return };
         match (role, arg) {
             (Role::SpaceColor, c) => self.color_space(i, c as usize),
+            (Role::SpacePages, n) => self.set_pages(i, PAGES.get(n as usize).and_then(|p| p.1)),
             (Role::SpaceInk, 0) => self.remove_ink(i),
             (Role::SpaceInk, m) => {
                 // It is poured where one can see it.
@@ -241,6 +279,15 @@ impl App {
         if let (Some(s), Some((_, color))) = (self.w.spaces.get_mut(i), SPACE_COLORS.get(color)) {
             s.color = *color;
             self.layout();
+            self.save_session();
+        }
+    }
+
+    /// Ask the pages of a space to be light or dark, or to go with its ink.
+    fn set_pages(&mut self, i: usize, light: Option<bool>) {
+        if let Some(s) = self.w.spaces.get_mut(i) {
+            s.light = light;
+            self.sync_pages();
             self.save_session();
         }
     }

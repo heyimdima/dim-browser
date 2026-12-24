@@ -869,6 +869,7 @@ impl App {
     fn retint(&mut self) {
         self.w.ink.strong = sight().strong;
         self.veil();
+        self.sync_pages();
         self.tell_tour();
         let (muted, faint) = (self.tone(MUTED), self.tone(FAINT));
         let w = &self.w;
@@ -909,6 +910,19 @@ impl App {
     fn ink_wanted(&self) -> Option<InkDef> {
         let space = self.w.spaces.get(self.w.space).filter(|_| !sight().plain)?;
         Some(space.shown_ink()).map(|d| if self.w.ink.inks.is_lost(d.id) { space.own_ink() } else { d })
+    }
+
+    /// Whether the ink of space `i` is bright, so that text on it is dark. Not
+    /// if the bars are plain: those are dark.
+    pub(super) fn bright_ink(&self, i: usize) -> bool {
+        let Some(space) = self.w.spaces.get(i).filter(|_| !sight().plain) else { return false };
+        // While it is poured behind a page, that goes along with the bars.
+        // (While one paints there is no page to see.)
+        if let Some(s) = self.ink.as_ref().filter(|s| s.tour && s.win == self.w.id && s.space == i) {
+            return s.studio.want_day;
+        }
+        let ink = space.shown_ink();
+        ink.day && !self.w.ink.inks.is_lost(ink.id)
     }
 
     /// The accessibility settings for the display changed.
@@ -990,6 +1004,7 @@ impl App {
         }
         CATransaction::commit();
         self.veil_shape();
+        self.sync_pages();
         if !self.painting_here() {
             self.show_ink();
         }

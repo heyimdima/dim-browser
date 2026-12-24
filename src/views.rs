@@ -61,6 +61,8 @@ pub enum Role {
     SpaceColor,
     SpaceInk,
     SpaceDo,
+    /// Whether its pages are light or dark.
+    SpacePages,
     /// And how much of its ink shows, in percent.
     SpaceOpacity,
 }
@@ -264,7 +266,7 @@ define_class!(
         #[unsafe(method_id(accessibilityValue))]
         fn ax_value(&self) -> Option<Retained<AnyObject>> {
             let slides = (self.role() == Role::SpaceOpacity).then(|| NSString::from_str(&format!("{}%", self.arg())).into_super().into_super());
-            let has = matches!(self.role(), Role::Tab | Role::Space | Role::Folder | Role::ExtSwitch | Role::SpaceColor | Role::SpaceInk);
+            let has = matches!(self.role(), Role::Tab | Role::Space | Role::Folder | Role::ExtSwitch | Role::SpaceColor | Role::SpaceInk | Role::SpacePages);
             slides.or_else(|| has.then(|| NSNumber::new_bool(self.ivars().on.get()).into_super().into_super().into_super()))
         }
 
@@ -389,7 +391,7 @@ impl DimView {
             match self.role() {
                 Role::None | Role::Scrim | Role::SideEdge | Role::SidePeek | Role::SpaceBar | Role::SideResize | Role::SplitResize => return None,
                 // As in Safari and Finder: one of a group, of which one is on.
-                Role::Tab | Role::Space | Role::SpaceColor | Role::SpaceInk => NSAccessibilityRadioButtonRole,
+                Role::Tab | Role::Space | Role::SpaceColor | Role::SpaceInk | Role::SpacePages => NSAccessibilityRadioButtonRole,
                 Role::Folder => NSAccessibilityDisclosureTriangleRole,
                 Role::ExtSwitch => NSAccessibilityCheckBoxRole,
                 Role::SpaceOpacity => NSAccessibilitySliderRole,

@@ -24,24 +24,24 @@ pub fn history(entries: &[Visit]) -> String {
     let data: Vec<serde_json::Value> = sorted.iter().take(5000).map(|v| serde_json::json!({"u": v.url, "t": v.title, "ts": v.last})).collect();
     let json = inline(&data);
     format!(
-        r#"<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="dark"><title>History</title>
+        r#"<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>History</title>
 <style>
-html,body{{margin:0;background:#0d0f12;color:#e3e7ed;font:14px -apple-system,sans-serif}}
-header{{position:sticky;top:0;background:#0d0f12;display:flex;gap:16px;align-items:center;padding:22px max(24px,calc(50% - 400px)) 14px;border-bottom:1px solid #1c2028}}
+html,body{{margin:0;background:light-dark(#f7f7f9,#0d0f12);color:light-dark(#1b1d22,#e3e7ed);font:14px -apple-system,sans-serif}}
+header{{position:sticky;top:0;background:light-dark(#f7f7f9,#0d0f12);display:flex;gap:16px;align-items:center;padding:22px max(24px,calc(50% - 400px)) 14px;border-bottom:1px solid light-dark(#e2e4e9,#1c2028)}}
 h1{{font:600 20px -apple-system;margin:0}}
-input{{flex:1;background:#16181d;border:1px solid #262b35;border-radius:7px;color:inherit;font:14px -apple-system;padding:7px 10px;outline:none}}
-input:focus{{border-color:#74a7ff}}
+input{{flex:1;background:light-dark(#fff,#16181d);border:1px solid light-dark(#d5d9e0,#262b35);border-radius:7px;color:inherit;font:14px -apple-system;padding:7px 10px;outline:none}}
+input:focus{{border-color:light-dark(#2463c9,#74a7ff)}}
 a{{color:inherit;text-decoration:none}}
-#clear{{color:#8f98a8;font-size:13px}} #clear:hover{{color:#f2777a}}
+#clear{{color:light-dark(#5a6270,#8f98a8);font-size:13px}} #clear:hover{{color:light-dark(#c0343a,#f2777a)}}
 main{{padding:6px max(24px,calc(50% - 400px)) 60px}}
-h2{{font:600 12px -apple-system;color:#8f98a8;text-transform:uppercase;letter-spacing:.06em;margin:26px 0 6px}}
+h2{{font:600 12px -apple-system;color:light-dark(#5a6270,#8f98a8);text-transform:uppercase;letter-spacing:.06em;margin:26px 0 6px}}
 .row{{display:flex;align-items:baseline;gap:12px;padding:5px 8px;border-radius:6px}}
-.row:hover{{background:#16181d}}
-time{{font:11.5px ui-monospace,Menlo;color:#5b6474;width:72px;flex:none;white-space:nowrap}}
-.t{{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}} .t:hover{{color:#74a7ff}}
-.h{{font:11.5px ui-monospace,Menlo;color:#5b6474;max-width:34%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
-.x{{color:#5b6474;padding:0 4px;visibility:hidden}} .row:hover .x{{visibility:visible}} .x:hover{{color:#f2777a}}
-.empty{{color:#5b6474;margin-top:40px;text-align:center}}
+.row:hover{{background:light-dark(#eceef2,#16181d)}}
+time{{font:11.5px ui-monospace,Menlo;color:light-dark(#6b7280,#5b6474);width:72px;flex:none;white-space:nowrap}}
+.t{{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}} .t:hover{{color:light-dark(#2463c9,#74a7ff)}}
+.h{{font:11.5px ui-monospace,Menlo;color:light-dark(#6b7280,#5b6474);max-width:34%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.x{{color:light-dark(#6b7280,#5b6474);padding:0 4px;visibility:hidden}} .row:hover .x{{visibility:visible}} .x:hover{{color:light-dark(#c0343a,#f2777a)}}
+.empty{{color:light-dark(#6b7280,#5b6474);margin-top:40px;text-align:center}}
 </style>
 <header><h1>History</h1><input id="q" placeholder="Search history" autofocus><a id="clear" href="dim://history-clear">Clear all…</a></header>
 <main id="list"></main>
@@ -78,26 +78,26 @@ pub fn start(sites: &[(String, String)], private: bool) -> String {
     START.replace("__SITES__", &json).replace("__NOTE__", note)
 }
 
-const START: &str = r##"<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="dark"><title>New Tab</title>
+const START: &str = r##"<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>New Tab</title>
 <style>
-html,body{height:100%;margin:0;background:#0d0f12;color:#8f98a8;font:13px -apple-system,sans-serif}
+html,body{height:100%;margin:0;background:light-dark(#f7f7f9,#0d0f12);color:light-dark(#5a6270,#8f98a8);font:13px -apple-system,sans-serif}
 body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px}
-b{font:600 40px -apple-system;color:#e3e7ed;letter-spacing:-1px}
-input{width:min(520px,76vw);box-sizing:border-box;background:#16181d;border:1px solid #262b35;border-radius:10px;color:#e3e7ed;font:15px -apple-system;padding:11px 14px;outline:none}
-input:focus{border-color:#74a7ff}
-input::placeholder{color:#5b6474}
+b{font:600 40px -apple-system;color:light-dark(#1b1d22,#e3e7ed);letter-spacing:-1px}
+input{width:min(520px,76vw);box-sizing:border-box;background:light-dark(#fff,#16181d);border:1px solid light-dark(#d5d9e0,#262b35);border-radius:10px;color:light-dark(#1b1d22,#e3e7ed);font:15px -apple-system;padding:11px 14px;outline:none}
+input:focus{border-color:light-dark(#2463c9,#74a7ff)}
+input::placeholder{color:light-dark(#6b7280,#5b6474)}
 #sites{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;width:472px;max-width:90vw}
 .site{width:100px}
 #sites:empty{display:none}
 a{color:inherit;text-decoration:none}
 .site{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 6px;border-radius:10px}
-.site:hover,.site:focus{background:#16181d;outline:none}
+.site:hover,.site:focus{background:light-dark(#eceef2,#16181d);outline:none}
 .site i{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;font:600 17px -apple-system;font-style:normal;color:#0d0f12}
 .site span{max-width:100px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
-.site:hover span{color:#e3e7ed}
-.keys{color:#5b6474}
-kbd{font:12px ui-monospace,Menlo;color:#8f98a8}
-.private{margin:0;color:#b79cff}
+.site:hover span{color:light-dark(#1b1d22,#e3e7ed)}
+.keys{color:light-dark(#6b7280,#5b6474)}
+kbd{font:12px ui-monospace,Menlo;color:light-dark(#5a6270,#8f98a8)}
+.private{margin:0;color:light-dark(#6d4bc4,#b79cff)}
 </style>
 <b>Dim</b>
 <input id="q" placeholder="Search or enter address" autocomplete="off" spellcheck="false" autofocus>
@@ -151,8 +151,8 @@ pub fn welcome(state: &Welcome) -> String {
 /// A page's source, shown as text.
 pub fn source(url: &str, html: &str) -> String {
     format!(
-        "<!doctype html><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"dark\"><title>Source of {}</title>\
-         <style>html,body{{margin:0;background:#0d0f12;color:#c8ced8}}pre{{margin:0;padding:18px 22px;font:12px/1.5 ui-monospace,Menlo;white-space:pre-wrap;word-break:break-word}}</style><pre>{}</pre>",
+        "<!doctype html><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\"><title>Source of {}</title>\
+         <style>html,body{{margin:0;background:light-dark(#f7f7f9,#0d0f12);color:light-dark(#2a2d34,#c8ced8)}}pre{{margin:0;padding:18px 22px;font:12px/1.5 ui-monospace,Menlo;white-space:pre-wrap;word-break:break-word}}</style><pre>{}</pre>",
         escape(url),
         escape(html)
     )
@@ -178,11 +178,11 @@ pub fn crashed(url: &str) -> String {
 
 fn trouble(title: &str, head: &str, message: &str, url: &str, extra: &str) -> String {
     format!(
-        "<!doctype html><meta charset=\"utf-8\"><meta name=color-scheme content=dark><title>{title}</title>\
-        <style>html,body{{height:100%;margin:0;background:#0d0f12;color:#8f98a8;font:14px -apple-system,sans-serif}}\
+        "<!doctype html><meta charset=\"utf-8\"><meta name=color-scheme content=\"light dark\"><title>{title}</title>\
+        <style>html,body{{height:100%;margin:0;background:light-dark(#f7f7f9,#0d0f12);color:light-dark(#5a6270,#8f98a8);font:14px -apple-system,sans-serif}}\
         body{{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center}}\
-        b{{font:600 20px -apple-system;color:#e3e7ed}}code{{font:12px ui-monospace,Menlo;color:#5b6474;max-width:80vw;overflow-wrap:anywhere}}\
-        .more{{margin-top:14px;max-width:460px}}a{{margin-top:10px;color:#74a7ff;font-size:13px}}</style>\
+        b{{font:600 20px -apple-system;color:light-dark(#1b1d22,#e3e7ed)}}code{{font:12px ui-monospace,Menlo;color:light-dark(#6b7280,#5b6474);max-width:80vw;overflow-wrap:anywhere}}\
+        .more{{margin-top:14px;max-width:460px}}a{{margin-top:10px;color:light-dark(#2463c9,#74a7ff);font-size:13px}}</style>\
         <b>{head}</b><div>{}</div><code>{}</code>{extra}",
         escape(message),
         escape(&crate::palette::truncate(url, 600))

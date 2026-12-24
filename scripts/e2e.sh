@@ -716,7 +716,7 @@ at() { j "' '.join(str(round(v)) for v in s['spaces']['chips'][$1])"; }
 q space click 1
 check "a click on the space on show leaves it alone" "1 None" "$(j "str(s['spaces']['active'])+' '+str($P)")"
 q mouse right $(at 0); until_is "$P is not None" True 3
-check "a right-click on another opens its panel, and stays here" "1 [Blue] [Match the color]" "$(j "str(s['spaces']['active'])+' '+' '.join(x for x in $P if x[0]=='[')")"
+check "a right-click on another opens its panel, and stays here" "1 [Blue] [Match the color] [Pages: Auto]" "$(j "str(s['spaces']['active'])+' '+' '.join(x for x in $P if x[0]=='[')")"
 q mouse left 700 600; until_is "$P" None 3
 check "a click elsewhere closes it" None "$(j "$P")"
 q space panel 0; q mouse escape; until_is "$P" None 3
@@ -724,7 +724,7 @@ check "and so does Escape" None "$(j "$P")"
 q downloads toggle; q space click 0
 check "a click on a space closes what is open and goes there" "0 False" "$(j "str(s['spaces']['active'])+' '+str(s['dl']['open'])")"
 q space switch 1; q mouse right $(at 1); until_is "$P is not None" True 3
-check "a right-click on the space on show opens its panel" "[Red] [Match the color]" "$(j "' '.join(x for x in $P if x[0]=='[')")"
+check "a right-click on the space on show opens its panel" "[Red] [Match the color] [Pages: Auto]" "$(j "' '.join(x for x in $P if x[0]=='[')")"
 q pick Teal
 check "which colors it" "6737100 [Teal]" "$(j "str(s['spaces']['list'][1]['color'])+' '+$P[5]")"
 q pick Ember; until_is "'[Ember]' in $P" True 5
@@ -1256,7 +1256,17 @@ q ink knob 3 0.5
 q ink dye 0; q ink knob 1 1; for at in "60 80" "60 400" "300 60" "700 60" "60 700" "1100 60" "200 250"; do q ink drop $at; done
 WHAT="s['shown'],s['page'],s['tone']"
 check "done keeps it, with dark text on bright ink" "True 1 day" "$(inkj close)"
+DAY='matchMedia("(prefers-color-scheme: light)").matches'
+check "pages are light on bright ink, Dim's own too" "true rgb(247, 247, 249)" "$(ev "$DAY+' '+getComputedStyle(document.body).backgroundColor" | tr -d '"')"
 q space new Other
+until_ev "document.title" '"New Tab"'; check "and dark on dark ink" "false rgb(13, 15, 18)" "$(ev "$DAY+' '+getComputedStyle(document.body).backgroundColor" | tr -d '"')"
+q space panel 1; q pick "Pages: Light"
+check "a space can have light pages on dark ink" "true [Pages: Light]" "$(ev "$DAY") $(j "' '.join(x for x in s['space_panel'] if x[:3]=='[Pa')")"
+q space switch 0; q space panel 0; q pick "Pages: Dark"
+check "and another dark ones on bright ink" false "$(ev "$DAY")"
+q pick "Pages: Auto"; q space panel 0
+check "or go back to following the ink" "true None" "$(ev "$DAY") $(j "s['spaces']['list'][0].get('light')")"
+q space switch 1
 check "a new space has ink too" "True 1 night" "$(inkj)"
 q space switch 0
 check "each space has its own" "True 1 day" "$(inkj)"
@@ -1264,8 +1274,11 @@ q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
 check "it is on disk" 2 "$(files)"
 launch
 check "and there after a restart" "True 1 day" "$(inkj)"
+check "with its light pages" true "$(ev "$DAY")"
+q space switch 1; check "and the choice made for the other space" "true True" "$(ev "$DAY") $(j "s['spaces']['list'][1].get('light')")"; q space switch 0
 q ink open; q ink knob 3 0; q ink close
 check "the light can be changed on dry ink" "True 1 night" "$(inkj)"
+check "and pages go with it" false "$(ev "$DAY")"
 WHAT="l['light'],l['undo']"
 check "and is remembered" "0.0 False" "$(inkj open)"
 WHAT="s['opacity'],s['tone'],s['page']"

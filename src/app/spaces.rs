@@ -25,6 +25,10 @@ pub(super) struct SpaceDef {
     /// painted has its own.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) opacity: Option<f64>,
+    /// Whether its pages are asked to be light or dark, if that was chosen;
+    /// else they go with the ink.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) light: Option<bool>,
 }
 
 impl SpaceDef {
@@ -42,7 +46,7 @@ impl SpaceDef {
 
     /// The space a new window starts with.
     pub(super) fn home() -> Self {
-        Self { name: "Home".into(), color: SPACE_COLORS[0].1, ink: None, opacity: None }
+        Self { name: "Home".into(), color: SPACE_COLORS[0].1, ink: None, opacity: None, light: None }
     }
 }
 
@@ -186,7 +190,7 @@ impl App {
         self.finish_naming(true);
         let color = SPACE_COLORS[self.w.spaces.len() % SPACE_COLORS.len()].1;
         let name = if name.trim().is_empty() { format!("Space {}", self.w.spaces.len() + 1) } else { name.trim().to_string() };
-        self.w.spaces.push(SpaceDef { name, color, ink: None, opacity: None });
+        self.w.spaces.push(SpaceDef { name, color, ink: None, opacity: None, light: None });
         let was: Vec<f64> = self.w.space_chips.iter().map(|c| c.chip.frame().origin.x).collect();
         let add = self.w.space_add.frame().origin.x;
         self.rebuild_space_chips();

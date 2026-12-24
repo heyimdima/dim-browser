@@ -81,6 +81,8 @@ pub use window::{addresses, should_close, should_quit, shutdown, start};
 
 // Look.
 const BG: u32 = 0x0D0F12;
+/// The same where pages are light.
+const BG_LIGHT: u32 = 0xF7F7F9;
 const TEXT: u32 = 0xE3E7ED;
 const MUTED: u32 = 0x8F98A8;
 const FAINT: u32 = 0x5B6474;
@@ -325,6 +327,8 @@ struct Tab {
     nav: Nav,
     /// Its page is see-through.
     clear: bool,
+    /// Its page is asked to be light, not dark.
+    light: bool,
     zoom: f64,
     /// Its page is making sound; and it was told to keep quiet, which lasts as
     /// long as the tab.
@@ -389,6 +393,8 @@ pub struct Win {
     held: Option<Held>,
     /// The picture behind the chrome, when the space has one.
     ink: InkUi,
+    /// The cards behind the pages are light, as those are asked to be.
+    light: bool,
     spaces: Vec<SpaceDef>,
     /// The space on screen.
     space: usize,

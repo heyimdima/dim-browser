@@ -80,6 +80,24 @@ fn hush(web: &WKWebView, muted: bool) {
     }
 }
 
+/// Have a page be light or dark, if it can be both: this is what it hears as
+/// `prefers-color-scheme`. macOS's own setting would only reach it through the
+/// window, which is always dark.
+fn ask_for(web: &WKWebView, light: bool) {
+    let name = unsafe { if light { NSAppearanceNameAqua } else { NSAppearanceNameDarkAqua } };
+    web.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+    // Until its first page is drawn it is Dim's color too, not WebKit's
+    // lighter grey, which flashes. (Not public.)
+    if web.respondsToSelector(sel!(_setBackgroundColor:)) {
+        let _: () = unsafe { msg_send![web, _setBackgroundColor: &*page_color(light)] };
+    }
+}
+
+/// What is there before a page is drawn.
+fn page_color(light: bool) -> Retained<NSColor> {
+    rgb(if light { BG_LIGHT } else { BG }, 1.0)
+}
+
 impl Tab {
     /// Is this its web view?
     pub(super) fn holds(&self, web: usize) -> bool {
@@ -130,8 +148,10 @@ impl App {
         if let Some(web) = &self.w.tabs[i].web {
             return web.clone();
         }
-        let web = self.make_web(self.w.tabs[i].id, &self.configuration());
+        let light = self.light_pages(self.w.tabs[i].space);
+        let web = self.make_web(self.w.tabs[i].id, &self.configuration(), light);
         let tab = &mut self.w.tabs[i];
+        tab.light = light;
         if tab.zoom != 1.0 {
             unsafe { web.setPageZoom(tab.zoom) };
         }
@@ -141,6 +161,40 @@ impl App {
         tab.ext.set_web(Some(&web));
         tab.web = Some(web.clone());
         web
+    }
+
+    /// Whether pages in space `i` are asked to be light: as was chosen for it,
+    /// or as bright as its ink. macOS's own setting has no say.
+    pub(super) fn light_pages(&self, i: usize) -> bool {
+        self.w.spaces.get(i).is_some_and(|s| s.light.unwrap_or_else(|| self.bright_ink(i)))
+    }
+
+    /// Have every page be as light or dark as its space says, also those not
+    /// on screen, so that none changes while one looks at it. Part of every
+    /// layout.
+    pub(super) fn sync_pages(&mut self) {
+        let light: Vec<bool> = (0..self.w.spaces.len()).map(|i| self.light_pages(i)).collect();
+        let of = |i: usize| light.get(i).copied().unwrap_or(false);
+        for tab in &mut self.w.tabs {
+            let want = of(tab.space);
+            if std::mem::replace(&mut tab.light, want) != want
+                && let Some(web) = &tab.web {
+                    ask_for(web, want);
+                }
+        }
+        let here = of(self.w.space);
+        if std::mem::replace(&mut self.w.light, here) != here {
+            self.paint_cards();
+        }
+    }
+
+    /// Color what is behind the pages, and the line around them.
+    pub(super) fn paint_cards(&self) {
+        for (card, clear) in self.cards().into_iter().zip([self.w.clear, false]) {
+            set_bg(card, &page_color(self.w.light).colorWithAlphaComponent(if clear { 0.0 } else { 1.0 }));
+            let line = if self.w.light { rgb(0, 0.1) } else { white(0.08) };
+            set_border(card, &line.colorWithAlphaComponent(if clear { 0.0 } else { line.alphaComponent() }), 1.0);
+        }
     }
 
     pub(super) fn configuration(&self) -> Retained<WKWebViewConfiguration> {
@@ -172,8 +226,8 @@ impl App {
         config
     }
 
-    /// A web view for the tab `id`.
-    fn make_web(&self, id: u32, config: &WKWebViewConfiguration) -> Retained<WKWebView> {
+    /// A web view for the tab `id`, asking pages to be light or dark.
+    fn make_web(&self, id: u32, config: &WKWebViewConfiguration, light: bool) -> Retained<WKWebView> {
         let mtm = self.mtm;
         let web = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), self.w.content.bounds(), config) };
         unsafe {
@@ -185,24 +239,21 @@ impl App {
             if self.test && web.respondsToSelector(sel!(_setWindowOcclusionDetectionEnabled:)) {
                 let _: () = msg_send![&*web, _setWindowOcclusionDetectionEnabled: false];
             }
-            // Until its first page is drawn it is Dim's color too, not WebKit's
-            // lighter grey, which flashes. (Not public.)
-            if web.respondsToSelector(sel!(_setBackgroundColor:)) {
-                let _: () = msg_send![&*web, _setBackgroundColor: &*rgb(BG, 1.0)];
-            }
             for key in watched(&web) {
                 web.addObserver_forKeyPath_options_context(&self.handler, &ns(key), NSKeyValueObservingOptions::New, id as usize as *mut c_void);
             }
         }
+        ask_for(&web, light);
         web.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         web
     }
 
     /// Create a tab at the end (not yet active). Returns its index.
     pub(super) fn insert_tab(&mut self, config: Option<&WKWebViewConfiguration>) -> usize {
+        let light = self.light_pages(self.w.space);
         let web = match config {
-            Some(c) => self.make_web(self.next_id, c),
-            None => self.make_web(self.next_id, &self.configuration()),
+            Some(c) => self.make_web(self.next_id, c, light),
+            None => self.make_web(self.next_id, &self.configuration(), light),
         };
         self.insert(Some(web))
     }
@@ -262,6 +313,7 @@ impl App {
             internal: None,
             nav: Nav::default(),
             clear: false,
+            light: self.light_pages(self.w.space),
             zoom: 1.0,
             playing: false,
             muted: false,

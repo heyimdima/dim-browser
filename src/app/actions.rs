@@ -59,7 +59,7 @@ impl App {
                 self.close_drawer();
                 self.switch_space(arg as usize);
             }
-            Role::SpaceColor | Role::SpaceInk | Role::SpaceDo => self.space_part(role, arg),
+            Role::SpaceColor | Role::SpaceInk | Role::SpacePages | Role::SpaceDo => self.space_part(role, arg),
             Role::SpaceAdd => self.new_space(""),
             Role::SpaceBar | Role::SideResize | Role::SplitResize | Role::SpaceOpacity => {}
             Role::Downloads => self.toggle_downloads(),
@@ -149,7 +149,7 @@ impl App {
                     set_bg(&c.chip, &self.wash(match (on, inside) { (true, true) => 0.17, (true, false) => 0.12, (false, true) => 0.06, _ => 0.0 }));
                 }
             }
-            Role::SpaceColor | Role::SpaceInk | Role::SpaceDo => self.hover_space_part(role, arg, inside),
+            Role::SpaceColor | Role::SpaceInk | Role::SpacePages | Role::SpaceDo => self.hover_space_part(role, arg, inside),
             Role::Folder => {
                 if let Some(fi) = self.w.folders.iter().position(|f| f.id == arg) {
                     set_bg(&self.w.folder_views[fi].row, &self.wash(if inside { 0.05 } else { 0.0 }));

@@ -80,8 +80,7 @@ impl App {
         if self.w.clear != clear {
             self.w.clear = clear;
             self.ink_layout();
-            set_bg(&self.w.content, &rgb(BG, if clear { 0.0 } else { 1.0 }));
-            set_border(&self.w.content, &white(if clear { 0.0 } else { 0.08 }), 1.0);
+            self.paint_cards();
         }
     }
 
