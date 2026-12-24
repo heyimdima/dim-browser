@@ -1,39 +1,48 @@
-// Renders Dim's app icon. Usage: swift scripts/make-icon.swift <out.iconset>
+// Renders Dim's icon, everywhere it is used, from resources/mac/blob.png: a
+// pool of ink on night blue, poured with Dim's own ink.
+// Usage: swift scripts/make-icon.swift   (from the top folder)
 import AppKit
 
-let out = URL(fileURLWithPath: CommandLine.arguments[1])
-try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+let art = NSBitmapImageRep(data: try! Data(contentsOf: URL(fileURLWithPath: "resources/mac/blob.png")))!
+let night = (top: NSColor(srgbRed: 0.088, green: 0.097, blue: 0.202, alpha: 1),
+             bottom: NSColor(srgbRed: 0.069, green: 0.076, blue: 0.159, alpha: 1))
 
-func render(_ px: Int) -> Data {
+/// `margin`: the empty edge macOS wants around an icon, as a part of its side.
+/// `corner`: how round the square is. `zoom`: how much larger the blob is.
+func icon(_ px: Int, margin: CGFloat = 0.1, corner: CGFloat = 0.225, zoom: CGFloat = 1) -> Data {
     let s = CGFloat(px)
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8,
                                samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    rep.size = NSSize(width: px, height: px)
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    // macOS icon grid: ~10% margin, continuous-corner rounded square.
-    let inset = s * 0.1, side = s - 2 * inset
-    let rect = NSRect(x: inset, y: inset, width: side, height: side)
-    let path = NSBezierPath(roundedRect: rect, xRadius: side * 0.225, yRadius: side * 0.225)
-    NSGradient(starting: NSColor(srgbRed: 0.10, green: 0.11, blue: 0.14, alpha: 1),
-               ending: NSColor(srgbRed: 0.04, green: 0.045, blue: 0.06, alpha: 1))!.draw(in: path, angle: -90)
-    NSColor(white: 1, alpha: 0.08).setStroke(); path.lineWidth = max(1, s / 256); path.stroke()
-    // Wordmark.
-    let font = NSFont.systemFont(ofSize: side * 0.34, weight: .semibold)
-    let text = NSAttributedString(string: "dim", attributes: [
-        .font: font, .foregroundColor: NSColor(srgbRed: 0.84, green: 0.86, blue: 0.89, alpha: 1), .kern: -side * 0.012])
-    let ts = text.size()
-    let dot = side * 0.075
-    let x = rect.midX - (ts.width + dot * 1.3) / 2
-    let y = rect.midY - ts.height / 2 + side * 0.02
-    text.draw(at: NSPoint(x: x, y: y))
-    NSColor(srgbRed: 0.455, green: 0.655, blue: 1.0, alpha: 1).setFill()
-    NSBezierPath(ovalIn: NSRect(x: x + ts.width + dot * 0.3, y: y + ts.height * 0.22, width: dot, height: dot)).fill()
+    NSGraphicsContext.current!.imageInterpolation = .high
+    let side = s * (1 - 2 * margin)
+    let rect = NSRect(x: s * margin, y: s * margin, width: side, height: side)
+    let path = NSBezierPath(roundedRect: rect, xRadius: side * corner, yRadius: side * corner)
+    path.addClip()
+    NSGradient(starting: night.top, ending: night.bottom)!.draw(in: rect, angle: -90)
+    art.draw(in: rect.insetBy(dx: side * (1 - zoom) / 2, dy: side * (1 - zoom) / 2), from: .zero,
+             operation: .sourceOver, fraction: 1, respectFlipped: false, hints: [.interpolation: NSImageInterpolation.high.rawValue])
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!
 }
 
-for base in [16, 32, 128, 256, 512] {
-    try! render(base).write(to: out.appendingPathComponent("icon_\(base)x\(base).png"))
-    try! render(base * 2).write(to: out.appendingPathComponent("icon_\(base)x\(base)@2x.png"))
+let set = FileManager.default.temporaryDirectory.appendingPathComponent("dim-\(getpid()).iconset")
+try! FileManager.default.createDirectory(at: set, withIntermediateDirectories: true)
+// Where the icon is small, the blob takes more of it. There is nothing under
+// 64 pixels: macOS takes those for an old kind of icon and puts them in a gray
+// frame, but makes good ones itself from the next size up.
+try! icon(64, zoom: 1.22).write(to: set.appendingPathComponent("icon_32x32@2x.png"))
+for base in [128, 256, 512] {
+    try! icon(base, zoom: 1.08).write(to: set.appendingPathComponent("icon_\(base)x\(base).png"))
+    try! icon(base * 2, zoom: 1.08).write(to: set.appendingPathComponent("icon_\(base)x\(base)@2x.png"))
 }
+let pack = try! Process.run(URL(fileURLWithPath: "/usr/bin/iconutil"), arguments: ["-c", "icns", set.path, "-o", "resources/mac/dim.icns"])
+pack.waitUntilExit()
+try! FileManager.default.removeItem(at: set)
+// The website: a browser tab, and a phone's home screen (which rounds it itself).
+try! icon(64, margin: 0, zoom: 1.25).write(to: URL(fileURLWithPath: "site/favicon.png"))
+try! icon(180, margin: 0, corner: 0).write(to: URL(fileURLWithPath: "site/apple-touch-icon.png"))
+exit(pack.terminationStatus)

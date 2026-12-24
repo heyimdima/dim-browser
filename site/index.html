@@ -15,8 +15,8 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#14162E">
 <link rel="canonical" href="https://dimbrowser.com/">
-<link rel="icon" type="image/png" href="/favicon.png">
-<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="/favicon.png?v=2">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2">
 <link rel="preload" href="/fonts/hedvig-serif.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/img/ink-home.webp" as="image">
 <style>
@@ -64,7 +64,8 @@
   .fall { position: absolute; width: 16px; height: 16px; margin: -8px; border-radius: 0 50% 50%; rotate: 45deg; pointer-events: none; animation: fall .17s ease-in both; }
   @keyframes fall { from { translate: 0 -90px; scale: .5; } }
   header { position: relative; display: flex; align-items: center; justify-content: space-between; height: 64px; }
-  .mark { font: 34px/1 var(--serif); text-decoration: none; }
+  .mark { display: flex; align-items: center; gap: 10px; font: 34px/1 var(--serif); text-decoration: none; }
+  .mark img { width: 34px; height: 34px; }
   header a:last-child { font-size: 16px; }
   .top { position: relative; padding: clamp(56px, 11vh, 120px) 0 clamp(300px, 34vw, 470px); }
   h1 { font-size: clamp(64px, 13.2vw, 190px); line-height: .88; letter-spacing: -.045em; margin-left: -.05em; }
@@ -224,7 +225,7 @@
   <canvas id="pool" aria-hidden="true"></canvas>
   <div class="veil"></div>
   <div class="wrap">
-    <header><a class="mark" href="/">dim</a><a href="https://github.com/heyimdima/dim-browser">GitHub</a></header>
+    <header><a class="mark" href="/"><img src="/img/blob.webp" width="34" height="34" alt="">dim</a><a href="https://github.com/heyimdima/dim-browser">GitHub</a></header>
     <div class="top">
       <h1>A browser you can stir</h1>
       <div class="under">
@@ -232,7 +233,7 @@
           <p class="lede">Dim is a small, fast browser for the Mac. Drop ink into it, swirl it around, and it dries into the background of your tabs.</p>
           <div class="get">
             <a class="button" href="https://github.com/heyimdima/dim-browser/releases/latest/download/Dim.dmg">Download for Mac</a>
-            <span class="needs">Free and open source. Under 6 MB, for macOS 15.4 or later.</span>
+            <span class="needs">Free and open source. About 6 MB, for macOS 15.4 or later.</span>
           </div>
         </div>
         <div class="tray">
