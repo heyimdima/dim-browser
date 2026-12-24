@@ -146,7 +146,7 @@
   .palette p { padding: 13px 22px; border-top: 1px solid #ffffff26; }
   .second { margin-top: 128px; grid-template-columns: 7fr 5fr; }
   .second > :first-child { order: 1; } .third { margin-top: 128px; }
-  .third img { order: 1; height: auto; border-radius: 10px; box-shadow: 0 26px 60px #4A0F1C66; }
+  .two img { height: auto; border-radius: 10px; box-shadow: 0 26px 60px #4A0F1C66; }
   .folder { padding: 14px; min-height: 300px; display: flex; flex-direction: column; background-position: 80% 70%; }
   .rows > * { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 4px 0 12px; border-radius: 9px; }
   .rows b { flex: none; width: 15px; height: 15px; border-radius: 4px; background: var(--c); }
@@ -232,7 +232,7 @@
           <p class="lede">Dim is a small, fast browser for the Mac. Drop ink into it, swirl it around, and it dries into the background of your tabs.</p>
           <div class="get">
             <a class="button" href="https://github.com/heyimdima/dim-browser/releases/latest/download/Dim.dmg">Download for Mac</a>
-            <span class="needs">Free and open source. About 5 MB, for macOS 15.4 or later.</span>
+            <span class="needs">Free and open source. Under 6 MB, for macOS 15.4 or later.</span>
           </div>
         </div>
         <div class="tray">
@@ -280,14 +280,14 @@
   <div class="wrap">
     <div class="say">
       <h2>Every space gets its own ink</h2>
-      <p class="body">Keep home, work and that one big project apart, each with its own tabs. Right-click a space and its panel grows out of the bar: pick a color and an ink, choose how much of it shows, or paint your own. Hold <kbd>⌘</kbd> and swipe, or turn a mouse wheel, to slide between spaces.</p>
+      <p class="body">Keep home, work and that one big project apart, each with its own tabs. Right-click a space and its panel grows out of the bar: pick a color and an ink, choose how much of it shows, or paint your own. Sites that come in light and dark follow the ink, or stay the way you set them. Hold <kbd>⌘</kbd> and swipe, or turn a mouse wheel, to slide between spaces.</p>
     </div>
     <div class="chips" id="chips" role="group" aria-label="Spaces"></div>
     <div class="shots" id="shots">
-      <img src="/img/dim-home.webp" width="2000" height="1250" loading="lazy" alt="Dim with coral, violet and orange ink around an article about the blue hour. The panel of the Home space hangs from the top bar, with colors, inks and an opacity slider." aria-hidden="true">
-      <img src="/img/dim-work.webp" width="2000" height="1250" loading="lazy" alt="Dim with dark orange and brown ink around the Rust book, and the panel of the Work space open." aria-hidden="true">
-      <img src="/img/dim-garden.webp" width="2000" height="1250" loading="lazy" alt="Dim with pale green, aqua and cream ink and dark text, around an article about garlic, and the panel of the Garden space open." aria-hidden="true">
-      <img class="on" src="/img/dim-late.webp" width="2000" height="1250" loading="lazy" alt="Dim with teal, violet and midnight ink around an article about the Milky Way, and the panel of the Late space open.">
+      <img src="/img/dim-home.webp" width="2000" height="1250" loading="lazy" alt="Dim with coral, violet and orange ink around an article about the blue hour. The panel of the Home space hangs from the top bar, with colors, inks, an opacity slider and a choice of light or dark pages. The article is dark, like the ink." aria-hidden="true">
+      <img src="/img/dim-work.webp" width="2000" height="1250" loading="lazy" alt="Dim with dark orange and brown ink around the Rust book in its dark version, and the panel of the Work space open." aria-hidden="true">
+      <img src="/img/dim-garden.webp" width="2000" height="1250" loading="lazy" alt="Dim with pale green, aqua and cream ink and dark text, around an article about garlic in its light version, and the panel of the Garden space open." aria-hidden="true">
+      <img class="on" src="/img/dim-late.webp" width="2000" height="1250" loading="lazy" alt="Dim with teal, violet and midnight ink around an article about the Milky Way in its dark version, and the panel of the Late space open.">
     </div>
     <p class="note" id="note" aria-live="polite">Runny ink, low light. It curls as it spreads.</p>
   </div>
@@ -308,17 +308,24 @@
     </div>
     <div class="two second">
       <div>
+        <h2>Two pages at once</h2>
+        <p class="body">Drag a tab onto the page and it makes room, or press <kbd>⇧⌘D</kbd>. Drag the gap to share out the width. The two stay together, in one row of the sidebar, until you part them.</p>
+      </div>
+      <img src="/img/dim-split.webp" width="2000" height="1250" loading="lazy" alt="Dim in split view: the Rust book on the left, the reference for String on the right, and both tabs sharing one row in the sidebar.">
+    </div>
+    <div class="two third">
+      <div>
         <h2>Folders, not bookmarks</h2>
         <p class="body">Drag a tab into a folder to keep it. Close it once and it goes to sleep. Close it again and it’s gone.</p>
       </div>
       <div class="piece folder" id="folder"><div class="rows"></div><p class="note2" aria-live="polite"></p></div>
     </div>
-    <div class="two third">
-      <img src="/img/dim-top.webp" width="2000" height="1250" loading="lazy" alt="Dim with its tabs in one row along the top and no sidebar.">
+    <div class="two second">
       <div>
         <h2>Tabs where you like them</h2>
         <p class="body">Down the side or along the top. Hide the sidebar with <kbd>⇧⌘S</kbd> and it floats back when you touch the left edge.</p>
       </div>
+      <img src="/img/dim-top.webp" width="2000" height="1250" loading="lazy" alt="Dim with its tabs in one row along the top and no sidebar.">
     </div>
   </div>
 </section>
@@ -344,7 +351,10 @@
       <div><dt>Your privacy</dt><dd>No telemetry. Dim checks for updates and refreshes its block lists each day, and you can switch both off.</dd></div>
       <div><dt>Private windows</dt><dd><kbd>⇧⌘N</kbd> opens a window that keeps no history and forgets its site data.</dd></div>
       <div><dt>Downloads</dt><dd>A panel grows out of the bottom bar with speed and progress. Pause a download and pick it up later.</dd></div>
+      <div><dt>Tabs with sound</dt><dd>Small bars move on a tab that’s playing. Click them to mute it, and again to hear it.</dd></div>
+      <div><dt>Loading</dt><dd>A ring closes around a tab’s icon while its page loads, so you can see which one is ready.</dd></div>
       <div><dt>Local work</dt><dd>Type <kbd>:3000</kbd> to open localhost. <kbd>⌥⌘I</kbd> opens the Web Inspector.</dd></div>
+      <div><dt>Displays and full screen</dt><dd>Windows reopen on the display they were on, and your spaces stay in reach in full screen.</dd></div>
     </dl>
     <div id="keys">
       <h2>Keys worth knowing</h2>
@@ -353,6 +363,7 @@
         <li><span>Go to an address</span><kbd>⌘L</kbd></li><li><span>Find in the page</span><kbd>⌘F</kbd></li>
         <li><span>Switch tabs</span><kbd>⌘1 to ⌘9</kbd></li><li><span>Switch spaces</span><kbd>⌘ and swipe or scroll</kbd></li>
         <li><span>Show or hide the sidebar</span><kbd>⇧⌘S</kbd></li><li><span>Reopen the last closed tab</span><kbd>⇧⌘T</kbd></li>
+        <li><span>Two pages side by side</span><kbd>⇧⌘D</kbd></li><li><span>New private window</span><kbd>⇧⌘N</kbd></li>
       </ul>
     </div>
   </div>
@@ -475,7 +486,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 
 // Spaces: the ink, the window and the words change together.
 {
-  const all = [['Home', '#F2777A', 'Go as loud as you like. The page itself is never tinted.'], ['Work', '#F99157', 'Thicker ink stays closer to where you put it.'], ['Garden', '#4FC3B8', 'Turn the light up and the text turns dark by itself.', 1], ['Late', '#74A7FF', 'Runny ink, low light. It curls as it spreads.']];
+  const all = [['Home', '#F2777A', 'Go as loud as you like. The page itself is never tinted.'], ['Work', '#F99157', 'Dark ink, so a site with a dark version shows that one.'], ['Garden', '#4FC3B8', 'Turn the light up, and the text turns dark and the pages light.', 1], ['Late', '#74A7FF', 'Runny ink, low light. It curls as it spreads.']];
   const box = $('#spaces'), chips = $('#chips'), inks = [...box.querySelectorAll('.still')], shots = [...$('#shots').children]; let now = 3, last = 0;
   const show = async i => {
     if (i < 0 || i >= all.length || i === now) return; now = i;
@@ -491,7 +502,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 
 // The palette.
 {
-  const all = [['New Tab', '⌘T'], ['New Window', '⌘N'], ['New Private Window', '⇧⌘N'], ['Reopen Closed Tab or Window', '⇧⌘T'], ['Reload', '⌘R'], ['Find in Page', '⌘F'],
+  const all = [['New Tab', '⌘T'], ['New Window', '⌘N'], ['New Private Window', '⇧⌘N'], ['Reopen Closed Tab or Window', '⇧⌘T'], ['Reload', '⌘R'], ['Find in Page', '⌘F'], ['Split View', '⇧⌘D'],
     ['Next Space', '⌃⌘]'], ['Previous Space', '⌃⌘['], ['Close Tab', '⌘W'], ['Close Other Tabs', ''], ['Sleep Other Tabs (free memory)', ''], ['Show History', '⌘Y'], ['Toggle Developer Tools', '⌥⌘I'], ['Settings…', '⌘,'], ['Ink Theme for This Space', ''], ['Welcome Tour', '']];
   const ask = $('#ask'), found = $('#found'); let hits = [], at = 0;
   // Letters in order, best when they sit together or start a word.
