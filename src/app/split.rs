@@ -7,6 +7,9 @@ use objc2_quartz_core::CAShapeLayer;
 
 /// Neither page gets narrower than this while the window has room for both.
 const LEAST_W: f64 = 240.0;
+/// How near the window's edge a dragged tab brings a floating sidebar back,
+/// and how far past the sidebar it sends it away.
+const EDGE: f64 = 12.0;
 
 /// Two tabs shown side by side. In the list of tabs the right one always
 /// comes straight after the left one (`tidy_splits`).
@@ -380,9 +383,12 @@ impl App {
     /// over it. (Tabs put in order there may stray a little over the page.)
     fn over_page(&self, at: NSPoint) -> bool {
         let area = self.w.area;
-        let side = self.w.sidebar.frame();
-        let from = if self.w.sidebar.isHidden() { 0.0 } else { side.origin.x + side.size.width };
-        at.x > area.origin.x.max(from) + 24.0 && at.x < area.origin.x + area.size.width && at.y > area.origin.y + 12.0 && at.y < area.origin.y + area.size.height
+        let from = match self.floating_side() {
+            Some(width) if self.w.peeking => width + 24.0,
+            Some(_) => EDGE,
+            None => area.origin.x + 24.0,
+        };
+        at.x > from && at.x < area.origin.x + area.size.width && at.y > area.origin.y + 12.0 && at.y < area.origin.y + area.size.height
     }
 
     /// The tab a dragged one would join when its own page is the one on
@@ -446,6 +452,32 @@ impl App {
         } else {
             self.take_out(&web);
         }
+    }
+
+    /// How wide the sidebar is, if it is one that floats over the page.
+    fn floating_side(&self) -> Option<f64> {
+        (self.config.vertical_tabs && !self.config.sidebar_visible).then(|| self.w.sidebar.frame().size.width)
+    }
+
+    /// A tab is dragged to `at`, or let go there. A floating sidebar would be
+    /// in the way of the page: it goes once the tab is past it, and comes back
+    /// at the window's edge. (The mouse does not say that it left while its
+    /// button is down.) True if there is no list to drag the tab in.
+    pub(super) fn side_makes_way(&mut self, at: NSPoint, done: bool) -> bool {
+        let Some(width) = self.floating_side() else { return false };
+        let area = self.w.area;
+        let beside = at.y >= area.origin.y && at.y <= area.origin.y + area.size.height;
+        let open = match (self.w.peeking, done) {
+            (true, false) => at.x <= width + EDGE,
+            (true, true) => beside && at.x >= 0.0 && at.x <= width + EDGE,
+            (false, false) => beside && at.x >= 0.0 && at.x <= EDGE,
+            (false, true) => false,
+        };
+        if self.w.peeking != open {
+            self.w.peeking = open;
+            self.animated(|a| a.layout());
+        }
+        !open
     }
 
     /// Where a tab dragged to `at` would go on the page: to its right or its

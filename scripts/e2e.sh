@@ -546,6 +546,23 @@ check "and from tabs at the side" "two links home*" "$(j "$ORDER")"
 check "the active one has more of their row" True "$(j "T[2]['w']>T[1]['w']*1.3")"
 q click tab 1; until_is "T[1]['w']>T[2]['w']*1.3" True 3
 check "whichever that is" True "$(j "T[1]['w']>T[2]['w']*1.3")"
+# A sidebar that floats over the page gets out of the way of a tab.
+q cmd split-view; q cmd toggle-sidebar; sleep 0.4; q peek; sleep 0.3
+SIDE="str(s['layout']['floating'])+' '+str(s['layout']['drop_side'])"; WAS="$(j "$ORDER")"; ROW="$(j "T[0]['at']")"
+q mouse hold $ROW 200 300; sleep 0.3
+check "a tab dragged in a floating sidebar keeps it open" "True None" "$(j "$SIDE")"
+q mouse move 900 300; until_is "$SIDE" "False right" 3
+check "past it, it closes" "False right" "$(j "$SIDE")"
+q mouse move 100 300; until_is "$SIDE" "False left" 3
+check "and the page is free where it was" "False left" "$(j "$SIDE")"
+q mouse move 4 300; until_is "$SIDE" "True None" 3
+check "the window's edge brings it back" "True None" "$(j "$SIDE")"
+q mouse move $ROW; sleep 0.3; q mouse drop $ROW; sleep 0.3
+check "to put the tab back in its place" "True $(echo $WAS | tr -d '*')" "$(j "str(s['layout']['floating'])+' '+$ORDER" | tr -d '*')"
+q mouse hold $ROW 900 300; until_is "$SIDE" "False right" 3; q mouse move 100 300; until_is "$SIDE" "False left" 3; q mouse drop 100 300; until_is "$L is not None" True 3
+check "let go on the page, it is beside the other, and the sidebar stays away" "False None True" "$(j "$SIDE+' '+str(T[$L[0]]['active'])")"
+check "with nothing out of place" "[]" "$("$CTL" check | python3 -c 'import json,sys; print(json.load(sys.stdin)["faults"])')"
+q cmd toggle-sidebar; sleep 0.4
 q click tab 2
 q cmd split-view; q cmd toggle-vertical-tabs; sleep 0.6
 check "nothing is out of place after that" "[]" "$("$CTL" check | python3 -c 'import json,sys; print(json.load(sys.stdin)["faults"])')"

@@ -141,6 +141,9 @@ impl App {
             if let Some(old) = self.w.under.take_if(|_| self.w.dragging) {
                 self.take_out(&old);
             }
+            if self.w.dragging {
+                self.side_makes_way(self.w.root.convertPoint_fromView(NSPoint::new(x, y), None), true);
+            }
             self.end_tab_drag(id, held, x, y);
             rest_now(awake);
             return;
@@ -190,9 +193,10 @@ impl App {
                 self.tap(NSHapticFeedbackPattern::Alignment);
             }
         }
+        let no_list = self.side_makes_way(at, false);
         // Over the page, that makes room: they will be side by side.
         let offered = self.offer_split(held, (!over_bar && !outside).then_some(at));
-        if offered || over_bar || outside {
+        if offered || over_bar || outside || no_list {
             return;
         }
         let vertical = self.config.vertical_tabs;
