@@ -1,6 +1,6 @@
 //! Pages Dim draws itself and shows in a tab.
 
-use crate::store::Visit;
+use crate::store::{Site, Visit};
 use objc2_foundation::{NSData, NSDataBase64EncodingOptions};
 
 /// JSON for a script inside a page. No `<` gets through: "</script>" would
@@ -68,54 +68,22 @@ render();
     )
 }
 
-/// The page a new tab opens on: a search box and the sites visited most.
-/// `sites` are (name, address) pairs. Searching goes through a `dim://go`
-/// link that the app resolves like the address bar does.
-pub fn start(sites: &[(String, String)], private: bool) -> String {
-    let data: Vec<serde_json::Value> = sites.iter().map(|(n, u)| serde_json::json!({"n": n, "u": u})).collect();
-    let json = inline(&data);
-    let note = if private { r#"<p class="private">Private window · history, cookies and site data are not kept</p>"# } else { "" };
-    START.replace("__SITES__", &json).replace("__NOTE__", note)
+fn base64(bytes: &[u8]) -> String {
+    NSData::with_bytes(bytes).base64EncodedStringWithOptions(NSDataBase64EncodingOptions(0)).to_string()
 }
 
-const START: &str = r##"<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>New Tab</title>
-<style>
-html,body{height:100%;margin:0;background:light-dark(#f7f7f9,#0d0f12);color:light-dark(#5a6270,#8f98a8);font:13px -apple-system,sans-serif}
-body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px}
-b{font:600 40px -apple-system;color:light-dark(#1b1d22,#e3e7ed);letter-spacing:-1px}
-input{width:min(520px,76vw);box-sizing:border-box;background:light-dark(#fff,#16181d);border:1px solid light-dark(#d5d9e0,#262b35);border-radius:10px;color:light-dark(#1b1d22,#e3e7ed);font:15px -apple-system;padding:11px 14px;outline:none}
-input:focus{border-color:light-dark(#2463c9,#74a7ff)}
-input::placeholder{color:light-dark(#6b7280,#5b6474)}
-#sites{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;width:472px;max-width:90vw}
-.site{width:100px}
-#sites:empty{display:none}
-a{color:inherit;text-decoration:none}
-.site{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 6px;border-radius:10px}
-.site:hover,.site:focus{background:light-dark(#eceef2,#16181d);outline:none}
-.site i{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;font:600 17px -apple-system;font-style:normal;color:#0d0f12}
-.site span{max-width:100px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
-.site:hover span{color:light-dark(#1b1d22,#e3e7ed)}
-.keys{color:light-dark(#6b7280,#5b6474)}
-kbd{font:12px ui-monospace,Menlo;color:light-dark(#5a6270,#8f98a8)}
-.private{margin:0;color:light-dark(#6d4bc4,#b79cff)}
-</style>
-<b>Dim</b>
-<input id="q" placeholder="Search or enter address" autocomplete="off" spellcheck="false" autofocus>
-__NOTE__
-<div id="sites"></div>
-<div class="keys"><kbd>⌘T</kbd> new tab &nbsp; <kbd>⌘L</kbd> address &nbsp; <kbd>⌘K</kbd> anything</div>
-<script>
-const SITES = __SITES__;
-const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"})[c]);
-const COLORS = ["#74a7ff","#f2777a","#8fd694","#f0c674","#b79cff","#6fd3d3","#f29e74","#e389b9"];
-const hue = n => { let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) >>> 0; return COLORS[h % COLORS.length]; };
-document.getElementById("sites").innerHTML = SITES.map(s =>
-  '<a class="site" href="' + esc(s.u) + '"><i style="background:' + hue(s.n) + '">' + esc(s.n.charAt(0).toUpperCase()) + '</i><span>' + esc(s.n) + '</span></a>').join("");
-document.getElementById("q").addEventListener("keydown", e => {
-  const v = e.target.value.trim();
-  if (e.key === "Enter" && v) location.href = "dim://go?q=" + encodeURIComponent(v);
-});
-</script>"##;
+/// The page a new tab opens on: a search box and the sites visited most, each
+/// with its icon if there is one. The page is clear, so the window's own ink
+/// shows through it, and `tone` says what that is like. Searching goes through
+/// a `dim://go` link that the app resolves like the address bar does.
+pub fn start(sites: &[(Site, Option<Vec<u8>>)], private: bool, tone: &str) -> String {
+    let data: Vec<serde_json::Value> = sites.iter().map(|(s, icon)| serde_json::json!({"n": s.name, "u": s.url, "i": icon.as_deref().map(base64)})).collect();
+    let note = if private { r#"<p class="private">Private window · history, cookies and site data are not kept</p>"# } else { "" };
+    include_str!("start.html")
+        .replacen("__TONE__", tone, 1)
+        .replacen("__NOTE__", note, 1)
+        .replacen("__SITES__", &inline(&data), 1)
+}
 
 /// What the tour starts from.
 #[derive(serde::Serialize)]
@@ -142,8 +110,7 @@ pub struct Welcome {
 /// through it. Choices are sent as `dim://welcome-…` links, which the app
 /// applies straight away.
 pub fn welcome(state: &Welcome) -> String {
-    let font = NSData::with_bytes(include_bytes!("../resources/fonts/hedvig-serif.woff2"));
-    let font = font.base64EncodedStringWithOptions(NSDataBase64EncodingOptions(0)).to_string();
+    let font = base64(include_bytes!("../resources/fonts/hedvig-serif.woff2"));
     let json = inline(state);
     include_str!("welcome.html").replacen("__FONT__", &font, 1).replacen("__STATE__", &json, 1)
 }
@@ -240,7 +207,7 @@ mod tests {
     fn history_page_cannot_be_broken_out_of() {
         for title in ["</script>", "<!--<script>", "\u{2028}"] {
             let v = Visit { url: "https://x.test/</script><b>".into(), title: title.into(), visits: 1, last: 1 };
-            for page in [history(&[v]), start(&[(title.into(), title.into())], false)] {
+            for page in [history(&[v]), start(&[(Site { name: title.into(), url: title.into() }, None)], false, "night")] {
                 assert_eq!(page.matches("</script>").count(), 1);
                 assert_eq!(page.matches("<script>").count(), 1);
                 assert!(!page.contains("<!--") && !page.contains('\u{2028}'));

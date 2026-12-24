@@ -9,32 +9,27 @@ impl App {
     }
 
     pub(super) fn show_start_page_in(&mut self, i: usize) {
-        let sites = self.top_sites(8);
-        let html = pages::start(&sites, self.w.private);
-        let Some(tab) = self.w.tabs.get_mut(i) else { return };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let sites: Vec<_> = store::top_sites(self.history.entries(), now, 8).into_iter().map(|s| (s.clone(), self.site_icon(&s))).collect();
+        let Some(tone) = self.w.tabs.get(i).map(|t| self.tone_of(t.space)) else { return };
+        let html = pages::start(&sites, self.w.private, tone);
+        let tab = &mut self.w.tabs[i];
         tab.internal = Some("start");
+        tab.told = tone;
         tab.failed = None;
         tab.url.clear();
         self.show_own(i, &html);
+        self.sync_clear();
     }
 
-    /// The sites visited most, one per host: (name, address).
-    pub(super) fn top_sites(&self, max: usize) -> Vec<(String, String)> {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let mut hosts: HashMap<String, (f64, String)> = HashMap::new();
-        for v in self.history.entries() {
-            let Some((scheme, _)) = v.url.split_once("://") else { continue };
-            // Host with its port, so a local server keeps working.
-            let host = v.url[scheme.len() + 3..].split(['/', '?', '#']).next().unwrap_or("").to_string();
-            if host.is_empty() || host.contains('@') || !(scheme == "https" || scheme == "http") {
-                continue;
-            }
-            let e = hosts.entry(host.clone()).or_insert((0.0, format!("{scheme}://{host}/")));
-            e.0 += v.rank(now);
+    /// What is behind a clear page in space `i`: dark ink (night), bright ink
+    /// (day) or, if the user asked macOS for less, none (plain).
+    fn tone_of(&self, i: usize) -> &'static str {
+        match (ink_ui::plain(), self.bright_ink(i)) {
+            (true, _) => "plain",
+            (_, true) => "day",
+            (_, false) => "night",
         }
-        let mut ranked: Vec<(String, (f64, String))> = hosts.into_iter().collect();
-        ranked.sort_by(|a, b| b.1 .0.partial_cmp(&a.1 .0).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
-        ranked.into_iter().take(max).map(|(host, (_, url))| (host.trim_start_matches("www.").to_string(), url)).collect()
     }
 
     /// The first-run tour, in tab `i`. `fresh` is the very first launch.
@@ -67,23 +62,45 @@ impl App {
         self.refresh();
     }
 
-    /// The tour's page is clear, for the ink behind it; every other page
-    /// has Dim's dark background.
+    /// The start page and the tour are clear, for the ink behind them; every
+    /// other page has a background. A start page also hears what that ink is
+    /// like when it changes, seen or not.
     pub(super) fn sync_clear(&mut self) {
-        let Some(tab) = self.w.tabs.get_mut(self.w.active) else { return };
-        let clear = tab.internal == Some("welcome");
-        if let Some(web) = tab.web.as_ref().filter(|_| tab.clear != clear) {
-            tab.clear = clear;
-            // (Not public: without it the tour has a plain background.)
-            if web.respondsToSelector(sel!(_setDrawsBackground:)) {
-                let _: () = unsafe { msg_send![&**web, _setDrawsBackground: !clear] };
+        for i in 0..self.w.tabs.len() {
+            let tone = self.tone_of(self.w.tabs[i].space);
+            let tab = &mut self.w.tabs[i];
+            let Some(web) = &tab.web else { continue };
+            let clear = matches!(tab.internal, Some("welcome" | "start"));
+            if std::mem::replace(&mut tab.clear, clear) != clear
+                // (Not public: without it these have a plain background.)
+                && web.respondsToSelector(sel!(_setDrawsBackground:)) {
+                    let _: () = unsafe { msg_send![&**web, _setDrawsBackground: !clear] };
+                }
+            if tab.internal == Some("start") && std::mem::replace(&mut tab.told, tone) != tone {
+                unsafe { web.evaluateJavaScript_completionHandler(&ns(&format!("tone('{tone}')")), None) };
             }
         }
+        let shown = self.on_screen();
+        let clear = [0, 1].map(|k| shown.get(k).is_some_and(|&i| self.w.tabs.get(i).is_some_and(|t| t.clear)));
         if self.w.clear != clear {
             self.w.clear = clear;
             self.ink_layout();
             self.paint_cards();
         }
+    }
+
+    /// A start page has loaded. Its ink may have changed on the way, when it
+    /// could not hear of it yet.
+    pub(super) fn start_page_loaded(&mut self, i: usize) {
+        if self.w.tabs[i].internal == Some("start") {
+            self.w.tabs[i].told = "";
+            self.sync_clear();
+        }
+    }
+
+    /// Does the window's ink show through this card?
+    pub(super) fn is_clear(&self, card: &NSView) -> bool {
+        self.cards().into_iter().zip(self.w.clear).any(|(c, clear)| clear && std::ptr::eq(c, card))
     }
 
     /// Tell a tour on screen whether the ink behind it is dark or bright.
@@ -127,6 +144,7 @@ impl App {
             (Some("history"), "dim://history-clear") => {
                 if self.confirm("Clear all browsing history?", "This cannot be undone.", "Clear History") {
                     self.history.clear();
+                    self.forget_site_icons();
                     self.forget_closed();
                     self.show_history(i);
                 }

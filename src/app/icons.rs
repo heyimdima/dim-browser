@@ -5,8 +5,31 @@ use super::*;
 
 /// In front of the address of a private tab's icon.
 const PRIVATE: &str = "private ";
+/// In front of the name of a file with a site's icon, for the start page.
+const SITE: &str = "site-";
 /// Larger than any icon: not worth keeping.
 const MAX_BYTES: usize = 2 << 20;
+/// How long the start page's icon of a site is good for, once seen.
+const SITE_ICON_AGE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+/// The start page's icons are this many pixels wide.
+const SITE_ICON_PX: isize = 64;
+
+/// An icon as a small PNG.
+fn small_png(icon: &NSImage) -> Option<Vec<u8>> {
+    let px = SITE_ICON_PX;
+    let rep = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(), std::ptr::null_mut(), px, px, 8, 4, true, false, NSDeviceRGBColorSpace, 0, 0,
+        )
+    }?;
+    let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
+    NSGraphicsContext::saveGraphicsState_class();
+    NSGraphicsContext::setCurrentContext(Some(&context));
+    icon.drawInRect(rect(0.0, 0.0, px as f64, px as f64));
+    NSGraphicsContext::restoreGraphicsState_class();
+    let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
+    Some(png.to_vec())
+}
 
 /// Fetches private tabs' icons: no cookies or cache of the ordinary ones,
 /// and nothing written to disk.
@@ -33,6 +56,7 @@ impl App {
         };
         self.w.tabs[i].icon_url = key.clone();
         if key.is_empty() || self.icons.contains_key(&key) {
+            self.keep_site_icon(i);
             self.paint_tabs();
             return;
         }
@@ -64,8 +88,50 @@ impl App {
                 let _ = std::fs::create_dir_all(dir);
                 let _ = std::fs::write(path, &bytes);
             }
+            let key = url.clone();
             self.icons.insert(url, img);
-            self.each_win(|a| a.paint_tabs());
+            self.each_win(|a| {
+                for i in (0..a.w.tabs.len()).filter(|&i| a.w.tabs[i].icon_url == key) {
+                    a.keep_site_icon(i);
+                }
+                a.paint_tabs();
+            });
+        }
+    }
+
+    /// Keep the icon of tab `i` as that of its site, for the start page.
+    fn keep_site_icon(&self, i: usize) {
+        let tab = &self.w.tabs[i];
+        let (false, Some(site), Some(icon)) = (self.w.private, store::site_of(&tab.url), self.icons.get(&tab.icon_url)) else { return };
+        let path = self.site_icon_file(site);
+        let fresh = std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() < SITE_ICON_AGE);
+        if !fresh && let Some(png) = small_png(icon) {
+            let _ = std::fs::write(path, png);
+        }
+    }
+
+    /// The icon the start page shows for a site.
+    pub(super) fn site_icon(&self, site: &store::Site) -> Option<Vec<u8>> {
+        let there = store::site_of(&site.url).into_iter().chain([site.name.as_str()]);
+        let kept = there.clone().filter_map(|s| std::fs::read(self.site_icon_file(s)).ok()).find(|b| !b.is_empty());
+        // Not visited since these are kept, but an open tab may have it.
+        kept.or_else(|| {
+            let open = |t: &&Tab| !t.icon_url.starts_with(PRIVATE) && store::site_of(&t.url).is_some_and(|s| there.clone().any(|it| it == s));
+            small_png(self.all_tabs().filter(open).find_map(|t| self.icons.get(&t.icon_url))?)
+        })
+    }
+
+    fn site_icon_file(&self, site: &str) -> std::path::PathBuf {
+        let file = self.icon_file(site);
+        file.with_file_name(format!("{SITE}{}", file.file_name().unwrap_or_default().display()))
+    }
+
+    /// The history was cleared, and which sites were visited goes with it.
+    pub(super) fn forget_site_icons(&self) {
+        for entry in std::fs::read_dir(self.data_dir.join("icons")).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with(SITE) {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 

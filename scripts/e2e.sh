@@ -1034,6 +1034,9 @@ check "a light page lies on its own color" 1.0 "$(under white)"
 check "and a dark one on its own" 0.0 "$(under black)"
 
 echo "start page and tour"
+SITE_ICONS() { find "$DIM_DATA_DIR/icons" -name 'site-*' 2>/dev/null | wc -l | tr -d ' '; }
+q open "$W/iconpage"; loaded; until_is "a['icon']" True 5; q cmd close-tab
+check "a site's icon is kept for the start page" 1 "$(SITE_ICONS)"
 BEFORE=$(j "len(T)"); WAS=$(j "s['layout']['vertical']")
 q cmd welcome; until_is "a['title']" "Welcome to Dim" 5
 check "the tour opens in a tab" "Welcome to Dim" "$(j "a['title']")"
@@ -1065,9 +1068,34 @@ check "a search engine can be chosen" "https://duckduckgo.com/?q=" "$(python3 -c
 ev 'document.querySelector("#engines [data-i=\"0\"]").click(),1' >/dev/null; sleep 0.3
 ev 'document.getElementById("skip").click(),1' >/dev/null; until_is "a['title']" "New Tab" 5
 check "skipping lands on the start page" true "$(ev 'document.getElementById("q") !== null')"
-check "which lists the sites visited most" true "$(ev 'document.querySelectorAll(".site").length > 0')"
+CLEAR="s['layout']['clear']"
+check "which lists the sites visited most" "\"127.0.0.1:$PORT\"" "$(ev 'document.querySelector(".site").title')"
+until_ev 'document.querySelector(".site img")?.naturalWidth' 64
+check "with their icons" 64 "$(ev 'document.querySelector(".site img")?.naturalWidth')"
+check "the ink shows through it" "[True, False] night rgba(0, 0, 0, 0)" "$(j "$CLEAR") $(ev 'document.documentElement.className+" "+getComputedStyle(document.documentElement).backgroundColor' | tr -d '"')"
+q open "$W/iconpage"; loaded; until_is "a['icon']" True 5; rm "$DIM_DATA_DIR"/icons/site-*
+q cmd prev-tab; until_is "a['title']" "New Tab" 3; q cmd reload; sleep 0.5; until_ev 'document.querySelector(".site img")?.naturalWidth' 64
+check "or that of an open tab" "0 64" "$(SITE_ICONS) $(ev 'document.querySelector(".site img")?.naturalWidth')"
+q click close "$(j "max(i for i,t in enumerate(T) if t['title']=='iconpage')")"; until_is "a['title']" "New Tab" 3
+q open "$W/two"; loaded
+check "but not through a site" "[False, False]" "$(j "$CLEAR")"
+q ink open; q ink drop 400 300; q ink knob 3 1; q ink close; q cmd prev-tab; until_ev 'document.documentElement.className' '"day"'
+check "one behind another tab hears of new ink too" '"New Tab" "day"' "$(ev document.title) $(ev 'document.documentElement.className')"
+q ink remove; until_ev 'document.documentElement.className' '"night"'
+check "and one on screen at once" '"night"' "$(ev 'document.documentElement.className')"
+q ink sight 1 0; until_ev 'document.documentElement.className' '"plain"'
+check "with Reduce Transparency it has a plain background" '"rgb(13, 15, 18)"' "$(ev 'getComputedStyle(document.documentElement).backgroundColor')"
+q ink sight 0 0; until_ev 'document.documentElement.className' '"night"'
+I=$(j "next(i for i,t in enumerate(T) if t['active'])"); q cmd next-tab; q drag-tab "$I" 1100 300; until_is "$CLEAR" "[False, True]" 4
+check "beside a site only its half is clear" "[False, True] New Tab" "$(j "$CLEAR") $(j "a['title']")"
+q cmd split-view; until_is "s['layout']['split']" None 3
+check "and alone again, the whole page" "[True, False] New Tab" "$(j "$CLEAR") $(j "a['title']")"
+q click close "$(j "max(i for i,t in enumerate(T) if t['title']=='two')")"
+until_is "a['title']" "New Tab" 3
 ev "location.href='dim://go?q='+encodeURIComponent('127.0.0.1:$PORT/two'),1" >/dev/null; until_is "a['title']" two 5
 check "its search box goes to an address" "$W/two" "$(j "a['url']")"
+check "and leaves the ink behind" "[False, False]" "$(j "$CLEAR")"
+q cmd clear-history; check "clearing the history forgets the sites' icons" 0 "$(SITE_ICONS)"
 q cmd close-tab
 check "nothing is left behind" "$BEFORE" "$(j "len(T)")"
 fi
@@ -1265,9 +1293,9 @@ q ink dye 0; q ink knob 1 1; for at in "60 80" "60 400" "300 60" "700 60" "60 70
 WHAT="s['shown'],s['page'],s['tone']"
 check "done keeps it, with dark text on bright ink" "True 1 day" "$(inkj close)"
 DAY='matchMedia("(prefers-color-scheme: light)").matches'
-check "pages are light on bright ink, Dim's own too" "true rgb(247, 247, 249)" "$(ev "$DAY+' '+getComputedStyle(document.body).backgroundColor" | tr -d '"')"
+check "pages are light on bright ink, Dim's own too" "true day" "$(ev "$DAY+' '+document.documentElement.className" | tr -d '"')"
 q space new Other
-until_ev "document.title" '"New Tab"'; check "and dark on dark ink" "false rgb(13, 15, 18)" "$(ev "$DAY+' '+getComputedStyle(document.body).backgroundColor" | tr -d '"')"
+until_ev "document.title" '"New Tab"'; check "and dark on dark ink" "false night" "$(ev "$DAY+' '+document.documentElement.className" | tr -d '"')"
 q space panel 1; q pick "Pages: Light"
 check "a space can have light pages on dark ink" "true [Pages: Light]" "$(ev "$DAY") $(j "' '.join(x for x in s['space_panel'] if x[:3]=='[Pa')")"
 q space switch 0; q space panel 0; q pick "Pages: Dark"

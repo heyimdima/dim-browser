@@ -289,6 +289,7 @@ impl App {
             }
             Command::ClearHistory => {
                 self.history.clear();
+                self.forget_site_icons();
                 self.forget_closed();
                 self.set_notice("history cleared");
             }

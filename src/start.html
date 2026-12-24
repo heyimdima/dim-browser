@@ -1,0 +1,56 @@
+<!doctype html><html lang="en" class="__TONE__"><meta charset="utf-8"><title>New Tab</title>
+<style>
+/* The page is clear and the window's own ink shows. The app says whether that
+   ink is dark (night) or bright (day), or absent (plain). */
+:root{color-scheme:dark;--text:#fff;--soft:#ffffffd9;--fill:#ffffff2e;--lit:#ffffff42;--line:#ffffff4d}
+:root.day{color-scheme:light;--text:#17182b;--soft:#17182bd9;--fill:#ffffff80;--lit:#ffffffb8;--line:#17182b33}
+:root.plain{color-scheme:light dark;background:light-dark(#f7f7f9,#0d0f12);--text:light-dark(#1b1d22,#e3e7ed);--soft:light-dark(#5a6270,#a3acba);--fill:light-dark(#fff,#16181d);--lit:light-dark(#fff,#1c1f26);--line:light-dark(#d5d9e0,#2f3541)}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;align-items:center;gap:26px;padding:24px 16px;overflow:auto;scrollbar-width:none;color:var(--text);font:13px/1.2 -apple-system,system-ui,sans-serif;-webkit-user-select:none;cursor:default}
+body::before,body::after{content:"";margin:auto}
+.find{position:relative;flex:none;width:min(540px,100%)}
+.find svg{position:absolute;left:17px;top:17px;pointer-events:none}
+input{display:block;width:100%;height:50px;padding:0 18px 0 43px;border:1px solid var(--line);border-radius:15px;background:var(--fill);color:var(--text);font:16px -apple-system,system-ui,sans-serif;outline:none}
+input:hover,input:focus{background:var(--lit)}
+input:focus{border-color:var(--text)}
+input::placeholder{color:var(--soft)}
+#sites{display:grid;grid-template-columns:repeat(min(var(--n),var(--most,8)),94px);justify-content:center;flex:none}
+#sites:empty{display:none}
+.site{display:flex;flex-direction:column;align-items:center;gap:9px;padding:11px 4px;border-radius:14px;color:inherit;text-decoration:none;font-size:12px;font-weight:500;outline:none}
+.site:hover{background:var(--fill)}
+.site:focus-visible{box-shadow:0 0 0 2px var(--text)}
+.site i{width:46px;height:46px;border-radius:13px;display:grid;place-items:center;background:#fff;color:#0d0f12;font:600 19px -apple-system,system-ui,sans-serif;box-shadow:0 1px 5px #0003}
+.site i img{display:block;width:28px;height:28px;object-fit:contain;border-radius:5px}
+.site span{max-width:88px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.private{margin:0;color:var(--soft)}
+@media(max-width:800px){#sites{--most:4}}
+@media(max-width:380px){#sites{--most:2}}
+</style>
+<body>
+<div class="find"><input id="q" placeholder="Search or enter address" aria-label="Search or enter address" autocomplete="off" spellcheck="false" autofocus><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="6.8" cy="6.8" r="4.8"/><path d="m10.5 10.5 4 4"/></svg></div>
+__NOTE__
+<div id="sites"></div>
+<script>
+const SITES = __SITES__;
+function tone(t) { document.documentElement.className = t; }
+const COLORS = ["#8db6ff","#f2777a","#8fd694","#f0c674","#b79cff","#6fd3d3","#f29e74","#e389b9"];
+const hue = n => { let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) >>> 0; return COLORS[h % COLORS.length]; };
+// Under its icon there is room for some 13 letters: the address is in full
+// when pointed at.
+const short = n => n.replace(/^(en|de|fr|es|it|pt|nl|pl|uk|ru|ja|zh)\.(?=[^.]+\.)/, "").replace(/^(.{10,})\.com$/, "$1");
+const box = document.getElementById("sites");
+box.style.setProperty("--n", SITES.length);
+for (const s of SITES) {
+  const a = document.createElement("a"), i = document.createElement("i"), name = document.createElement("span");
+  // Until its icon is known, a site has its first letter.
+  const letter = () => { i.textContent = short(s.n).charAt(0).toUpperCase(); i.style.background = hue(s.n); };
+  a.className = "site"; a.href = s.u; a.title = s.n; name.textContent = short(s.n);
+  if (s.i) { const pic = new Image(); pic.alt = ""; pic.onerror = letter; pic.src = "data:image/png;base64," + s.i; i.append(pic); } else letter();
+  a.append(i, name); box.append(a);
+}
+document.getElementById("q").addEventListener("keydown", e => {
+  const v = e.target.value.trim();
+  if (e.key === "Enter" && v) location.href = "dim://go?q=" + encodeURIComponent(v);
+});
+</script></html>

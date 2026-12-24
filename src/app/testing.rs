@@ -797,7 +797,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"not_secure":{},"info":{}}},"dialog":{},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"space_panel":{},"dragging":{},"naming":{},"folders":{},"spaces":{{"active":{},"drop":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{},"content_w":{},"split":{},"drop_side":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"ext_panel":{{"open":{},"rows":{}}},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"not_secure":{},"info":{}}},"dialog":{},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"space_panel":{},"dragging":{},"naming":{},"folders":{},"spaces":{{"active":{},"drop":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{},"content_w":{},"split":{},"clear":{:?},"drop_side":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"ext_panel":{{"open":{},"rows":{}}},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.w.palette.open,
             json(&self.w.palette.count.stringValue().to_string()),
@@ -845,6 +845,8 @@ impl App {
                 [l, r] => format!("[{l},{r},{},{}]", self.w.content.frame().size.width, self.w.aside.frame().size.width),
                 _ => "null".into(),
             },
+            // Which of the two show the ink behind them.
+            self.w.clear,
             match self.w.drop_side { None => "null", Some(true) => r#""right""#, Some(false) => r#""left""# },
             serde_json::to_string(&self.running().iter().map(|k| &self.downloading[k]).map(|d| (d.name.clone(), d.progress())).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(self.past_downloads().1).unwrap_or_else(|_| "[]".into()),

@@ -327,6 +327,8 @@ struct Tab {
     nav: Nav,
     /// Its page is see-through.
     clear: bool,
+    /// What its start page was last told of the ink behind it.
+    told: &'static str,
     /// Its page is asked to be light, not dark.
     light: bool,
     zoom: f64,
@@ -360,8 +362,9 @@ pub struct Win {
     /// This window as extensions see it.
     ext_win: Retained<ExtWindow>,
     window: Retained<NSWindow>,
-    /// The page area shows the window behind it (the tour's page is up).
-    clear: bool,
+    /// Which of the two cards show the window behind them, not a page's own
+    /// background.
+    clear: [bool; 2],
     root: Retained<DimView>,
     title: Retained<NSTextField>,
     tabbar: Retained<DimView>,

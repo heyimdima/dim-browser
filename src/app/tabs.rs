@@ -190,7 +190,7 @@ impl App {
 
     /// Color what is behind the pages, and the line around them.
     pub(super) fn paint_cards(&self) {
-        for (card, clear) in self.cards().into_iter().zip([self.w.clear, false]) {
+        for (card, clear) in self.cards().into_iter().zip(self.w.clear) {
             set_bg(card, &page_color(self.w.light).colorWithAlphaComponent(if clear { 0.0 } else { 1.0 }));
             let line = if self.w.light { rgb(0, 0.1) } else { white(0.08) };
             set_border(card, &line.colorWithAlphaComponent(if clear { 0.0 } else { line.alphaComponent() }), 1.0);
@@ -315,6 +315,7 @@ impl App {
             internal: None,
             nav: Nav::default(),
             clear: false,
+            told: "",
             light: self.light_pages(self.w.space),
             zoom: 1.0,
             playing: false,
@@ -710,6 +711,7 @@ impl App {
     pub(super) fn finished(&mut self, ptr: usize) {
         let Some(i) = self.index_of_web(ptr) else { return };
         let (id, title) = (self.w.tabs[i].id, self.w.tabs[i].title.clone());
+        self.start_page_loaded(i);
         // Not Dim's own pages.
         let (Some(url), Some(web)) = (self.w.tabs[i].site_showing(), self.w.tabs[i].web.clone()) else { return self.save_session() };
         if !self.w.private {

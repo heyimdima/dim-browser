@@ -296,7 +296,7 @@ impl App {
                 let color = self.w.spaces.get(self.w.space).map_or(ACCENT, |s| s.color);
                 set_border(card, &rgb(color, 1.0), 2.0);
             } else {
-                set_border(card, &white(if self.w.clear { 0.0 } else { 0.08 }), 1.0);
+                set_border(card, &white(if self.is_clear(card) { 0.0 } else { 0.08 }), 1.0);
             }
         }
     }

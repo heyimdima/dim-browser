@@ -199,6 +199,72 @@ fn once() -> u32 {
     1
 }
 
+/// A site on the start page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Site {
+    pub name: String,
+    pub url: String,
+}
+
+/// The site an address is of: its host, with the port so that a local server
+/// has its own, but without "www.".
+pub fn site_of(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    Some(host.strip_prefix("www.").unwrap_or(host)).filter(|h| !h.is_empty() && !h.contains('@'))
+}
+
+/// The sites visited most. Not where one only signs in, nor a local server
+/// that was not used in the last day: it is probably gone. A site and its
+/// languages ("en.") count as one, and open where one is most.
+pub fn top_sites(entries: &[Visit], now: u64, max: usize) -> Vec<Site> {
+    struct Seen<'a> {
+        rank: f64,
+        best: f64,
+        last: u64,
+        url: &'a str,
+    }
+    let mut sites: HashMap<&str, Seen> = HashMap::new();
+    for v in entries {
+        let Some(site) = site_of(&v.url) else { continue };
+        let rank = v.rank(now);
+        let e = sites.entry(site).or_insert(Seen { rank: 0.0, best: 0.0, last: 0, url: &v.url });
+        e.rank += rank;
+        e.last = e.last.max(v.last);
+        if rank > e.best {
+            (e.best, e.url) = (rank, &v.url);
+        }
+    }
+    let languages: Vec<&str> = sites.keys().copied().filter(|s| s.split_once('.').is_some_and(|(l, rest)| l.len() == 2 && sites.contains_key(rest))).collect();
+    for site in languages {
+        let (Some(it), Some(whole)) = (sites.remove(site), site.get(3..).and_then(|rest| sites.get_mut(rest))) else { continue };
+        if it.rank > whole.rank {
+            whole.url = it.url;
+        }
+        whole.rank += it.rank;
+        whole.last = whole.last.max(it.last);
+    }
+    sites.retain(|site, seen| {
+        let door = site.split_once('.').is_some_and(|(l, rest)| rest.contains('.') && ["accounts", "account", "login", "signin", "auth", "sso"].contains(&l));
+        !door && (!is_local(site) || now.saturating_sub(seen.last) < 24 * 3600)
+    });
+    let mut ranked: Vec<(&str, Seen)> = sites.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.rank.total_cmp(&a.1.rank).then(a.0.cmp(b.0)));
+    // (Its front page: the address up to the first slash after the host.)
+    let front = |url: &str| format!("{}/", &url[..url.find("://").and_then(|i| url[i + 3..].find(['/', '?', '#']).map(|j| i + 3 + j)).unwrap_or(url.len())]);
+    ranked.into_iter().take(max).map(|(site, seen)| Site { name: site.to_string(), url: front(seen.url) }).collect()
+}
+
+/// Is this host on this Mac or its own network?
+fn is_local(site: &str) -> bool {
+    let host = site.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(site, |(h, _)| h);
+    match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private(),
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback(),
+        Err(_) => !host.contains('.') || host.ends_with(".local") || host.ends_with(".localhost"),
+    }
+}
+
 impl Visit {
     /// Frecency: frequent + recent wins.
     pub fn rank(&self, now: u64) -> f64 {
@@ -440,6 +506,45 @@ mod tests {
     impl Drop for Temp {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_start_page_lists_sites_not_doors() {
+        let now = 1_000_000_000;
+        let visit = |url: &str, visits, hours: u64| Visit { url: url.into(), title: String::new(), visits, last: now - hours * 3600 };
+        let seen = [
+            visit("https://www.google.com/search?q=a", 9, 1),
+            visit("https://google.com/", 1, 1),
+            visit("https://accounts.google.com/signin", 30, 1),
+            visit("https://wikipedia.org/", 1, 1),
+            visit("https://en.wikipedia.org/wiki/Moth", 5, 1),
+            visit("https://x.com/home", 4, 1),
+            visit("http://127.0.0.1:8977/", 20, 30),
+            visit("http://localhost:3000/a?b", 3, 2),
+            visit("https://login.com/", 2, 1),
+            visit("https://me@evil.example/", 50, 1),
+            visit("dim://history", 50, 1),
+        ];
+        let names = |max| top_sites(&seen, now, max).into_iter().map(|s| (s.name, s.url)).collect::<Vec<_>>();
+        let want = [
+            ("google.com", "https://www.google.com/"),
+            ("wikipedia.org", "https://en.wikipedia.org/"),
+            ("x.com", "https://x.com/"),
+            ("localhost:3000", "http://localhost:3000/"),
+            ("login.com", "https://login.com/"),
+        ];
+        assert_eq!(names(8), want.map(|(n, u)| (n.to_string(), u.to_string())));
+        assert_eq!(names(2).len(), 2);
+    }
+
+    #[test]
+    fn knows_what_is_local() {
+        for s in ["localhost:3000", "127.0.0.1:80", "192.168.1.4", "[::1]:8080", "[::1]", "nas.local", "app.localhost:5173"] {
+            assert!(is_local(s), "{s}");
+        }
+        for s in ["x.com", "1.1.1.1", "claude.ai:443", "locals.com"] {
+            assert!(!is_local(s), "{s}");
         }
     }
 

@@ -5,7 +5,7 @@ use super::ink_store::{Inks, Picture};
 use super::*;
 use crate::ink::{self, Studio};
 use objc2::{DefinedClass, define_class};
-use objc2_core_graphics::CGMutablePath;
+use objc2_core_graphics::{CGMutablePath, CGPath};
 use objc2_quartz_core::{CADisplayLink, CAFrameRateRange, CALayer, CAShapeLayer, CATransaction, CATransform3D, NSValueCATransform3DAdditions};
 
 /// A space's ink, in `spaces.json`. The pictures are `ink/<id>.jpg` (as seen)
@@ -672,6 +672,11 @@ fn sight() -> Sight {
     s
 }
 
+/// Did the user ask macOS for less to see through? Then there is no ink.
+pub(super) fn plain() -> bool {
+    sight().plain
+}
+
 /// Follow those settings for as long as Dim runs.
 pub fn watch_sight() {
     let changed = RcBlock::new(|_: std::ptr::NonNull<NSNotification>| dispatch(Event::Sight));
@@ -1014,26 +1019,30 @@ impl App {
     pub(super) fn veil_shape(&self) {
         let (ui, size) = (&self.w.ink, self.w.root.bounds().size);
         let all = rect(0.0, 0.0, size.width, size.height);
+        let painting = self.painting_here() && !self.tour_pouring();
         let whole = CGMutablePath::new();
-        let around = CGMutablePath::new();
+        let bare = CGMutablePath::new();
         unsafe {
             CGMutablePath::add_rect(Some(&whole), std::ptr::null(), all);
-            CGMutablePath::add_rect(Some(&around), std::ptr::null(), all);
             // The layer's y runs up, the window's down.
-            for card in self.cards().into_iter().filter(|c| !c.isHidden()) {
+            for (card, clear) in self.cards().into_iter().zip(self.w.clear) {
                 let page = card.frame();
                 let hole = rect(page.origin.x, size.height - page.origin.y - page.size.height, page.size.width, page.size.height);
-                if hole.size.width > 2.0 * PAGE_RADIUS && hole.size.height > 2.0 * PAGE_RADIUS {
-                    CGMutablePath::add_rounded_rect(Some(&around), std::ptr::null(), hole, PAGE_RADIUS, PAGE_RADIUS);
+                if (clear || painting) && !card.isHidden() && hole.size.width > 2.0 * PAGE_RADIUS && hole.size.height > 2.0 * PAGE_RADIUS {
+                    CGMutablePath::add_rounded_rect(Some(&bare), std::ptr::null(), hole, PAGE_RADIUS, PAGE_RADIUS);
                 }
             }
-            if let Some(drawer) = self.drawer_shape(|x, y| (x, size.height - y)) {
-                CGMutablePath::add_path(Some(&around), std::ptr::null(), Some(&drawer));
-            }
         }
+        // A panel hanging into a page is calm too.
+        let drawer = self.drawer_shape(|x, y| (x, size.height - y));
+        let bare = match &drawer {
+            Some(d) => CGPath::new_copy_by_subtracting_path(Some(&bare), Some(d), false),
+            None => CGPath::new_copy(Some(&bare)),
+        };
+        let around = CGPath::new_copy_by_subtracting_path(Some(&whole), bare.as_deref(), false);
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        ui.veil.setPath(Some(if self.w.clear || (self.painting_here() && !self.tour_pouring()) { &around } else { &whole }));
+        ui.veil.setPath(Some(around.as_deref().unwrap_or(&whole)));
         ui.peek_veil.setPath(Some(&whole));
         ui.card.veil.setPath(Some(&whole));
         CATransaction::commit();

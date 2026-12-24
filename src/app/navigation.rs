@@ -322,9 +322,7 @@ impl App {
         }
         let id = tab.id;
         self.web_changed(id);
-        if i == self.w.active {
-            self.sync_clear();
-        }
+        self.sync_clear();
     }
 
     pub(super) fn failed(&mut self, ptr: usize, nav: usize, url: String, message: String, code: i64, leaf: Option<Leaf>) {

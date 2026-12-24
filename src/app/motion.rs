@@ -208,7 +208,7 @@ impl App {
         along.setAdditive(true);
         layer.addAnimation_forKey(&along, Some(ns_string!("dim-still")));
         // Where the page does not reach yet, the card has the page's color.
-        if let Some(card) = card.layer().filter(|_| !self.w.clear) {
+        if let Some(card) = card.layer().filter(|_| !self.is_clear(card)) {
             let color = unsafe { web.underPageBackgroundColor() }.CGColor();
             let color: &AnyObject = (*color).as_ref();
             let fill = objc2_quartz_core::CABasicAnimation::animationWithKeyPath(Some(ns_string!("backgroundColor")));
