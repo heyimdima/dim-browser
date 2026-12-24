@@ -10,7 +10,8 @@ cd "$(dirname "$0")/.." || exit 1
 # Sections in a group build on what the ones before them opened.
 GROUPS_=(
   "palette navigation links dialogs access"
-  "downloads tabs extras spaces folders extensions windows session"
+  "downloads tabs extras spaces folders"
+  "extensions windows session"
   "wheel sidebar settings blocker pages ink"
   "keeper lists"
   "addons"

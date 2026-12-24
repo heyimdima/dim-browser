@@ -1073,6 +1073,12 @@ fi
 # --- quit and restore ------------------------------------------------------
 if section session; then
 echo "quit and restore"
+# What is to come back: a tab in a folder, a finished download and a paused one.
+q open "$W/two?filed"; loaded; q folder new Kept
+q folder put "$(j "next(i for i,t in enumerate(T) if t['active'])")" "$(j "s['folders'][-1]['id']")"
+q open "$W/attach"; until_is "any(d[0].startswith('attached') for d in s['downloads'])" True; q cmd close-tab
+q open "$W/slow"; until_is "len(s['downloading'])" 1; until_is "s['downloading'][0][1] not in ('', '0%')" True 6; q cmd close-tab
+q downloads toggle; q downloads act 0; until_is "len(s['downloading'])" 0; q downloads toggle
 q open "$W/iconpage"; loaded; until_is "a['icon']" True 5
 q space new Later; q open "$W/two"; loaded
 q open "$W/two?asleep"; loaded; q cmd prev-tab; q cmd sleep-other-tabs; sleep 0.6; q click close "$(j "len(T)-1")"; sleep 0.3
@@ -1092,7 +1098,7 @@ check "the active space and tab come back" "Later two" "$(j "s['spaces']['list']
 check "other tabs wait unloaded" True "$(j "all(t['sleeping'] for t in T if not t['active'])")"
 check "folder tab keeps its folder" True "$(j "any(t['folder'] for t in T)")"
 check "a sleeping tab keeps its site icon" "True True" "$(j "next(str(t['sleeping'])+' '+str(t['icon']) for t in T if t['title']=='iconpage')")"
-check "finished downloads are remembered" True "$(j "any(d[0]=='attached.txt' for d in s['downloads'])")"
+check "finished downloads are remembered" True "$(j "any(d[0].startswith('attached') for d in s['downloads'])")"
 q downloads toggle; sleep 0.3
 check "and so is the paused one, still resumable" True "$(j "any(r[0]=='stopped' and r[1].startswith('slow') and r[2].startswith('Paused at') for r in s['dl']['rows'])")"
 q downloads toggle

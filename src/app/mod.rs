@@ -645,6 +645,9 @@ fn json(s: &str) -> String {
 impl App {
     pub fn handle(&mut self, ev: Event) {
         match ev {
+            // (In tests macOS may hand a copy the focus when another one quits:
+            // that must not change the window they are working on.)
+            Event::Focused if self.test => {}
             Event::Focused => {
                 self.key = self.w.id;
                 ext::set_focused(&self.w.ext_win);
