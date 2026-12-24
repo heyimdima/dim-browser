@@ -42,6 +42,36 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
+/// Is this the profile people use every day? Without DIM_DATA_DIR it always is:
+/// WebKit's own cookies and logins go with it. Else by the folder, whatever
+/// way leads there.
+fn everyday(given: Option<&Path>, usual: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(given) = given else { return true };
+    match (fs::metadata(given), fs::metadata(usual)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => given == usual,
+    }
+}
+
+/// Testing lets another program steer Dim and answers for the user when a site
+/// or an extension asks for something. Never where they are signed in: there,
+/// Dim starts as if none of it had been asked for. Call before anything else.
+pub fn no_tests_on_everyday_profile() {
+    let given = std::env::var_os("DIM_DATA_DIR").map(PathBuf::from);
+    let usual = PathBuf::from(objc2_foundation::NSHomeDirectory().to_string()).join("Library/Application Support/Dim");
+    if !everyday(given.as_deref(), &usual) {
+        return;
+    }
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(|n| n.starts_with("DIM_TEST") || n == "DIM_ALLOW_CONTROL") {
+            eprintln!("dim: {} is ignored: it needs a DIM_DATA_DIR of its own", name.display());
+            // SAFETY: at the very start of `main` there is no other thread.
+            unsafe { std::env::remove_var(&name) };
+        }
+    }
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -411,6 +441,23 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn tests_never_get_the_everyday_profile() {
+        let t = Temp::new("everyday");
+        let (usual, own, link) = (t.0.join("Dim"), t.0.join("own"), t.0.join("link"));
+        assert!(everyday(None, &usual), "no folder given: WebKit's own cookies");
+        assert!(everyday(Some(&usual), &usual), "also before it exists");
+        for d in [&usual, &own] {
+            fs::create_dir(d).unwrap();
+        }
+        std::os::unix::fs::symlink(&usual, &link).unwrap();
+        for way in [usual.clone(), link, own.join("../Dim"), usual.join(".")] {
+            assert!(everyday(Some(&way), &usual), "{way:?}");
+        }
+        assert!(!everyday(Some(&own), &usual));
+        assert!(!everyday(Some(&t.0.join("new")), &usual));
     }
 
     fn visit(url: &str, visits: u32, last: u64) -> Visit {

@@ -210,8 +210,10 @@ impl App {
             glide::listen(&controller, self.mtm);
             let prefs = config.preferences();
             prefs.setElementFullscreenEnabled(true);
-            // Web Inspector (right-click → Inspect Element, or ⌥⌘I).
-            let _: () = msg_send![&*prefs, setValue: &*NSNumber::new_bool(true), forKey: ns_string!("developerExtrasEnabled")];
+            // Web Inspector (right-click → Inspect Element, or ⌥⌘I). (Not public.)
+            if prefs.respondsToSelector(sel!(_setDeveloperExtrasEnabled:)) {
+                let _: () = msg_send![&*prefs, _setDeveloperExtrasEnabled: true];
+            }
             full_frame_rate(&prefs);
             // One pool for all tabs. Each would otherwise get its own, and
             // could not use the process WebKit warms up for the next page.

@@ -2,7 +2,8 @@
 //! Used for testing without touching the keyboard or mouse.
 //!
 //! It can run script in the active tab, so it is off unless Dim is started
-//! with DIM_TEST or DIM_ALLOW_CONTROL set.
+//! with DIM_TEST or DIM_ALLOW_CONTROL set, and always off in the everyday
+//! profile (`store::no_tests_on_everyday_profile`).
 
 use crate::app::{Event, dispatch};
 use dispatch2::DispatchQueue;

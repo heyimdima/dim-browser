@@ -74,8 +74,10 @@ impl App {
         let clear = tab.internal == Some("welcome");
         if let Some(web) = tab.web.as_ref().filter(|_| tab.clear != clear) {
             tab.clear = clear;
-            let solid = NSNumber::new_bool(!clear);
-            let _: () = unsafe { msg_send![&**web, setValue: &*solid, forKey: ns_string!("drawsBackground")] };
+            // (Not public: without it the tour has a plain background.)
+            if web.respondsToSelector(sel!(_setDrawsBackground:)) {
+                let _: () = unsafe { msg_send![&**web, _setDrawsBackground: !clear] };
+            }
         }
         if self.w.clear != clear {
             self.w.clear = clear;

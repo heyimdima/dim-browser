@@ -34,6 +34,7 @@ fn main() {
         println!("Dim {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    store::no_tests_on_everyday_profile();
     let mtm = MainThreadMarker::new().expect("main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);

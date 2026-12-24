@@ -117,6 +117,8 @@ scripts/check-app.sh  # a finished release: signed, notarized, starts on both ki
 server and drives it through a control socket. It uses no network and no
 keyboard or mouse input. The control socket is only opened when Dim is started
 with `DIM_TEST` or `DIM_ALLOW_CONTROL` set; `target/<build>/dimctl` talks to it.
+Both need a `DIM_DATA_DIR` of their own: in your everyday profile Dim ignores
+them, so that no other program can steer it where you are signed in.
 
 After a few random steps at a time, `scripts/stress.py` lets the window check
 itself: one page as large as its card, every tab in its place, nothing left
