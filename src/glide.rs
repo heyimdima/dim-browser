@@ -31,6 +31,9 @@ const LINE: f64 = 40.0;
 const EASE: f64 = 0.06;
 /// How many frames to wait for what a page has to say, the first time.
 const PATIENCE: u32 = 3;
+/// The same under test, where a dozen programs at once make pages slow to
+/// answer: that they are listened to is what counts there, not how soon.
+const TEST_PATIENCE: u32 = 60;
 
 struct Glide {
     web: Retained<WKWebView>,
@@ -193,7 +196,11 @@ pub fn wheel(web: &Retained<WKWebView>, dx: f64, dy: f64, at: NSPoint, flags: NS
         link.setPreferredFrameRateRange(CAFrameRateRange { minimum: top.min(60.0), maximum: top, preferred: top });
         // Common modes, so it keeps going while a menu or a drag is tracking.
         unsafe { link.addToRunLoop_forMode(&NSRunLoop::currentRunLoop(), NSRunLoopCommonModes) };
-        let wait = if spot.is_none() { PATIENCE } else { 0 };
+        let wait = match spot {
+            Some(_) => 0,
+            None if std::env::var_os("DIM_TEST").is_some() => TEST_PATIENCE,
+            None => PATIENCE,
+        };
         *slot = Some(Glide { web: web.clone(), left: (dx * LINE, dy * LINE), at, flags, gone: 0.0, first: 0.0, room: f64::INFINITY, last: now, wait: 0, link });
         Some((1.0 / top as f64, wait))
     });

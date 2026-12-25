@@ -4,16 +4,18 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.7.4</title>
-      <pubDate>Fri, 25 Dec 2026 05:45:01 +0000</pubDate>
-      <sparkle:version>0.7.4</sparkle:version>
-      <sparkle:shortVersionString>0.7.4</sparkle:shortVersionString>
+      <title>Dim 0.7.5</title>
+      <pubDate>Fri, 25 Dec 2026 09:36:30 +0000</pubDate>
+      <sparkle:version>0.7.5</sparkle:version>
+      <sparkle:shortVersionString>0.7.5</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul>
-<li><b>Pausing a download more than once is safe.</b> A download that was paused and resumed twice could end up with a piece missing. If you did that with a file, download it again.</li>
-<li><b>Progress stays true.</b> A resumed download no longer counts past the size of the file.</li>
+<li><b>Every window comes back.</b> If you quit with several windows open, those with only tabs in them could be gone the next time. The version you have now still does this as it quits: before you update, move the tabs you need into one window.</li>
+<li><b>Downloads keep what they have.</b> If a server is busy when you resume a download, the part you already have stays, and you can try again later.</li>
+<li><b>An error is not a file.</b> When a server refuses a download, Dim says so. It no longer saves the server’s message under the file’s name.</li>
+<li><b>No download gets stuck at its end.</b> One that was paused just as everything had arrived could stay unfinished or end up empty.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.7.4/Dim.dmg" sparkle:edSignature="aS5FHIVgXrIkd0R7pRL1jJRrxnIQmtQkCizsA2NdHu4U0Ubq9JB6Srss1iUYzD30zj5+b6LgHY6VRWz3PL8lAw==" length="6161650" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.7.5/Dim.dmg" sparkle:edSignature="mPFt6E8dkUNQhAWk3Jq07P3bGJ1JBY9Wc/RyU3yU/rakQOAz9ryXUB+I5ZvieNxau5W7iYEeDaegG8Qp5X8fCg==" length="6173351" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

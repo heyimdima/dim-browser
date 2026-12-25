@@ -2,6 +2,7 @@
 given as argv[3] / key argv[4]) HTTPS with that self-signed cert on argv[2]."""
 import base64, hashlib, http.server, ssl, sys, threading, time
 
+BUSY = []
 PAGES = sys.argv[5] if len(sys.argv) > 5 else "."
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -28,7 +29,7 @@ class H(http.server.BaseHTTPRequestHandler):
             return
         if path == "/attach":
             return self.send(200, b"attached", "text/plain", [("Content-Disposition", 'attachment; filename="attached.txt"')])
-        if path in ("/slow", "/whole"):
+        if path in ("/slow", "/whole", "/busy"):
             # A download that takes a few seconds, for progress and cancel.
             # Supports Range, so a cancelled download can be resumed.
             total, start = 200 * 20000, 0
@@ -36,6 +37,14 @@ class H(http.server.BaseHTTPRequestHandler):
             rng = self.headers.get("Range") if path == "/slow" else None
             if rng and rng.startswith("bytes="):
                 start = int(rng[6:].split("-")[0] or 0)
+            # (/busy has an excuse to give, the first time it is to go on.)
+            if path == "/busy":
+                rng = self.headers.get("Range")
+                if rng and not BUSY:
+                    BUSY.append(True)
+                    return self.send(503, b"busy, come back later", "text/plain")
+                if rng:
+                    start = int(rng[6:].split("-")[0] or 0)
             self.send_response(206 if rng else 200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Disposition", f'attachment; filename="{path[1:]}.bin"')
@@ -54,6 +63,24 @@ class H(http.server.BaseHTTPRequestHandler):
             except OSError:
                 pass
             return
+        if path == "/sizeless":
+            # Its size is not known, it is long in saying that it is over, and
+            # there is nothing after its end.
+            if self.headers.get("Range"):
+                return self.send(416, b"", extra=[("Content-Range", "bytes */900000")])
+            self.protocol_version = "HTTP/1.1"
+            self.send_response(200)
+            for k, v in (("Content-Type", "application/octet-stream"), ("Content-Disposition", 'attachment; filename="sizeless.bin"'), ("Accept-Ranges", "bytes"), ("ETag", '"s"'), ("Transfer-Encoding", "chunked")):
+                self.send_header(k, v)
+            self.end_headers()
+            try:
+                self.wfile.write(b"dbba0\r\n" + b"x" * 900000 + b"\r\n"); self.wfile.flush(); time.sleep(2); self.wfile.write(b"0\r\n\r\n")
+            except OSError:
+                pass
+            self.close_connection = True
+            return
+        if path == "/refused":
+            return self.send(503, b"no", "application/octet-stream", [("Content-Disposition", 'attachment; filename="refused.bin"')])
         if path == "/hang":
             # A site that never answers.
             time.sleep(60)

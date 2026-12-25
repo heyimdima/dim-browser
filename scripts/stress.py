@@ -153,27 +153,41 @@ def main(site):
     return bad
 
 
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
-threading.Thread(target=server.serve_forever, daemon=True).start()
-with open(f"{profile}/config.json", "w") as f:
-    json.dump({"vertical_tabs": True, "sidebar_visible": True}, f)
-env = dict(os.environ, DIM_DATA_DIR=profile, DIM_TEST="1", DIM_EPHEMERAL="1", DIM_MOTION="1")
-with open(f"{profile}/dim.log", "w") as log:
-    dim = subprocess.Popen([DIM], env=env, stdout=log, stderr=log)
-code = 1
-try:
+def serve(site=Site):
+    """Answer on a port of its own; where that is."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), site)
+    server.daemon_threads = True
+    # (Pages and downloads that are given up on are part of it.)
+    server.handle_error = lambda *_: None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_port}"
+
+
+def launch(**more):
+    """Start Dim in the throwaway profile, and wait until it answers."""
+    env = dict(os.environ, DIM_DATA_DIR=profile, DIM_TEST="1", DIM_EPHEMERAL="1", DIM_MOTION="1", **more)
+    with open(f"{profile}/dim.log", "a") as log:
+        dim = subprocess.Popen([DIM], env=env, stdout=log, stderr=log)
     for _ in range(200):
         try:
             ask("state")
             break
         except (OSError, ValueError):
             time.sleep(0.05)
-    code = 1 if main(f"http://127.0.0.1:{server.server_port}") else 0
-except (OSError, ValueError, KeyError) as e:
-    with open(f"{profile}/dim.log") as log:
-        print(f"  FAIL  Dim stopped answering (seed {SEED}, exit {dim.poll()}): {e!r}\n{log.read()[-2000:]}")
-finally:
-    dim.terminate()
-    dim.wait()
-    shutil.rmtree(profile, ignore_errors=True)
-sys.exit(code)
+    return dim
+
+
+if __name__ == "__main__":
+    with open(f"{profile}/config.json", "w") as f:
+        json.dump({"vertical_tabs": True, "sidebar_visible": True}, f)
+    dim, code = launch(), 1
+    try:
+        code = 1 if main(serve()) else 0
+    except (OSError, ValueError, KeyError) as e:
+        with open(f"{profile}/dim.log") as log:
+            print(f"  FAIL  Dim stopped answering (seed {SEED}, exit {dim.poll()}): {e!r}\n{log.read()[-2000:]}")
+    finally:
+        dim.terminate()
+        dim.wait()
+        shutil.rmtree(profile, ignore_errors=True)
+    sys.exit(code)

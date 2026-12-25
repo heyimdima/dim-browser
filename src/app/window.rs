@@ -647,6 +647,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         quitting: false,
         private_used: false,
         quit_answer: true,
+        over: false,
         context_menu: None,
         next_id: 1,
         icons: HashMap::new(),
@@ -720,6 +721,7 @@ pub fn shutdown() {
         app.close_ink();
         app.finish_inks();
         app.save_all();
+        app.over = true;
     });
     store::finish();
     control::remove_socket();
@@ -1073,7 +1075,9 @@ impl App {
     /// The current window is closing: save it, let go of its tabs and move
     /// on to another.
     pub(super) fn window_closing(&mut self) {
-        if self.w.gone {
+        // As Dim quits, macOS closes every window after all is saved. That
+        // is not the user closing them: they come back at the next launch.
+        if self.w.gone || self.over {
             return;
         }
         self.close_drawer();

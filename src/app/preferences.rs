@@ -52,7 +52,7 @@ impl App {
                 return;
             }
             settings::OPEN_FOLDER => {
-                NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&ns(&self.data_dir.to_string_lossy())));
+                self.show_outside(&self.data_dir, false);
                 return;
             }
             // Extensions pane: the same actions as the Extensions menu.
@@ -73,7 +73,7 @@ impl App {
             settings::OPEN_FILE => {
                 self.config.save(&self.data_dir);
                 let path = Config::path(&self.data_dir);
-                NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&ns(&path.to_string_lossy())));
+                self.show_outside(&path, false);
                 return;
             }
             _ => return,

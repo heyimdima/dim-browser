@@ -649,7 +649,14 @@ define_class!(
 
     unsafe impl WKDownloadDelegate for Handler {
         #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
-        fn download_destination(&self, download: &WKDownload, _response: &NSURLResponse, name: &NSString, done: &DynBlock<dyn Fn(*mut NSURL)>) {
+        fn download_destination(&self, download: &WKDownload, response: &NSURLResponse, name: &NSString, done: &DynBlock<dyn Fn(*mut NSURL)>) {
+            let status = response.downcast_ref::<NSHTTPURLResponse>().map_or(0, |r| r.statusCode());
+            if status >= 400 {
+                if let Some(keep) = unsafe { Retained::retain(download as *const WKDownload as *mut WKDownload) } {
+                    dispatch(Event::Download(download as *const WKDownload as usize, Download::Refused(keep, name.to_string(), status)));
+                }
+                return done.call((std::ptr::null_mut(),));
+            }
             let path = app::download_target(&name.to_string());
             let shown = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let text = path.to_string_lossy().to_string();

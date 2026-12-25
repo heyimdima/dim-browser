@@ -436,6 +436,20 @@ PAST=no; while [ "$(j "len(s['downloading'])")" = 1 ]; do
   [ "$(j "(lambda n: len(n)>1 and n[0]>n[1])([float(p.split()[0])*(1024 if 'MB' in p else 1) for p in s['dl']['rows'][0][2].split(' · ')[0].split(' of ')])")" = True ] && PAST=yes; sleep 0.1
 done
 check "a server that sends all of it again does not take it past its size" "no done 4000000" "$PAST $(j "s['dl']['rows'][0][0]") $(stat -f %z "$DIM_DOWNLOAD_DIR/whole.bin" 2>/dev/null)"
+q open "$W/busy"; until_is "s['downloading'][0][1] not in ('', '0%') and int(s['downloading'][0][1][:-1])>=30" True 6; q cmd close-tab
+q downloads act 0; until_is "s['dl']['rows'][0][0]" stopped 3; PART=$(stat -f %z "$DIM_DOWNLOAD_DIR/busy.bin"); q downloads act 0; sleep 1; until_is "s['dl']['rows'][0][0]" stopped 5
+check "a server's error does not take the place of the file" "stopped $PART" "$(j "s['dl']['rows'][0][0]") $(stat -f %z "$DIM_DOWNLOAD_DIR/busy.bin" 2>/dev/null)"
+q downloads act 0; until_is "s['dl']['rows'][0][0]" done 12
+q downloads act 0; sleep 0.3
+check "a finished one is shown in the Finder (not under test)" 1 "$(grep -c "would show .*/busy.bin" "$TMP/dim.log")"
+check "and it goes on from there" "done 4000000 1" "$(j "s['dl']['rows'][0][0]") $(python3 -c "b=open('$DIM_DOWNLOAD_DIR/busy.bin','rb').read(); print(len(b), len(set(b)))")"
+q open "$W/sizeless"; until_is "'879 KB' in s['dl']['rows'][0][2]" True 5; q cmd close-tab
+q downloads act 0; until_is "s['dl']['rows'][0][0]" stopped 3
+for i in 1 2; do q downloads act 0; sleep 1; until_is "s['dl']['rows'][0][0]" stopped 5; [ $i = 1 ] && KEPT=$(stat -f %z "$DIM_DOWNLOAD_DIR/sizeless.bin"); done
+q downloads act 0; until_is "s['dl']['rows'][0][0]" done 8
+check "one paused at its very end is not stuck there" "900000 done 900000" "$KEPT $(j "s['dl']['rows'][0][0]") $(stat -f %z "$DIM_DOWNLOAD_DIR/sizeless.bin" 2>/dev/null)"
+q open "$W/refused"; until_is "'refused.bin' in s['status']['info']" True 5
+check "an error is not saved as the file, and Dim says so" "True no" "$(j "'503' in s['status']['info']") $([ -e "$DIM_DOWNLOAD_DIR/refused.bin" ] && echo yes || echo no)"
 q open "$W/slow"; until_is "len(s['downloading'])" 1; q cmd close-tab
 q downloads act 0; sleep 0.5
 check "cancel from the panel" "stopped 0" "$(j "s['dl']['rows'][0][0]+' '+str(len(s['downloading']))")"
@@ -1178,6 +1192,10 @@ q window close; sleep 0.6; again
 check "at the next launch both are there" 2 "$(j "s['windows']['count']")"
 for n in $(j "' '.join(map(str, s['windows']['numbers']))"); do q window focus "$n"; [ "$(names)" = Home ] && q window close; done; sleep 0.6; again
 check "a plain window closed on purpose stays closed" "1 Home Work" "$(j "s['windows']['count']") $(names)"
+HAD=$DIM_DATA_DIR; q quit; wait "$APP_PID" 2>/dev/null; export DIM_DATA_DIR="$TMP/plain"; mkdir -p "$DIM_DATA_DIR"; launch
+q open "$W/two?one"; loaded; q window new; sleep 0.5; q open "$W/two?two"; loaded; q window new; sleep 0.5; q open "$W/two?three"; loaded; again
+check "windows with only tabs in them come back" "3 one three two" "$(j "s['windows']['count']") $(for n in $(j "' '.join(map(str, s['windows']['numbers']))"); do q window focus "$n"; j "a['url'].split('?')[1]"; done | sort | xargs)"
+q quit; wait "$APP_PID" 2>/dev/null; export DIM_DATA_DIR=$HAD; launch
 sleep 0.5; q open "$W/two?killed"; loaded; sleep 6
 kill -9 "$APP_PID"; wait "$APP_PID" 2>/dev/null; rm -f "$DIM_DATA_DIR/dim.sock"; launch; sleep 0.5
 check "tabs and history survive a crash" "True yes" "$(j "any('killed' in t['url'] for t in T)") $(grep -q "two?killed" "$DIM_DATA_DIR/history.json" && echo yes || echo no)"
@@ -1225,10 +1243,10 @@ publish 1.0; q ext bridge; until_is "a.get('url','').split('?')[-1]" "1.0+$RAN" 
 check "it is fetched and runs with what WebKit lacks" "1.0+$RAN" "$(j "a['url'].split('?')[-1]")"
 check "its download is saved" from-extension "$(cat "$DIM_DOWNLOAD_DIR/ext-saved.txt" 2>/dev/null)"
 # late.css is not there at first, as if loading it had failed.
-q eval "(()=>{const f=document.createElement('iframe');f.id='box';f.src='/inline/box/box.html';document.body.append(f);return 1})()" >/dev/null; sleep 0.4
+loaded; q eval "(()=>{const f=document.createElement('iframe');f.id='box';f.src='/inline/box/box.html';document.body.append(f);return 1})()" >/dev/null
 BOX="getComputedStyle(document.getElementById('box').contentDocument.body).display"
-BEFORE=$(ev "$BOX")
-echo 'body{display:flex}' > "$EXT/1password-app/inline/box/late.css"; sleep 3
+until_ev "$BOX" '"block"' 5; sleep 0.4; BEFORE=$(ev "$BOX")
+echo 'body{display:flex}' > "$EXT/1password-app/inline/box/late.css"; until_ev "$BOX" '"flex"' 8
 check "a stylesheet that did not load is loaded again" '"block" "flex"' "$BEFORE $(ev "$BOX")"
 publish 1.1; again; wait_for "$EXT/1password-app.next/dim-source"
 check "an update waits for the next launch" "1.0 firefox" "$(cut -d' ' -f1,2 "$EXT/1password-app/dim-source")"

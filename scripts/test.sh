@@ -1,7 +1,8 @@
 #!/bin/bash
 # Every check: lints, unit tests, and the end-to-end sections in groups that
 # run side by side (each with its own profile and server), next to half a
-# minute of random use. What they printed is kept in target/test-logs.
+# minute of random use, of random downloads and of random restarts (another
+# seed each time). What they printed is kept in target/test-logs.
 #
 #   scripts/test.sh                 debug build
 #   E2E_RELEASE=1 scripts/test.sh   release build
@@ -30,15 +31,22 @@ if ! { cargo clippy -q --all-targets -- -D warnings && build && cargo test -q "$
 fi
 grep "test result" "$OUT/unit.log" | head -1
 
+# Nothing scrolls or moves while the screen is off: keep it on till the end.
+caffeinate -d -w $$ &
+
 PIDS=()
 for i in "${!GROUPS_[@]}"; do
   E2E_ONLY="${GROUPS_[$i]}" scripts/e2e.sh > "$OUT/$i.log" 2>&1 & PIDS+=($!)
 done
-scripts/stress.py 30 > "$OUT/stress.log" 2>&1 & STRESS=$!
+RANDOM_=("stress.py" "keep.py downloads" "keep.py restarts"); RPIDS=()
+for r in "${RANDOM_[@]}"; do scripts/$r 30 > "$OUT/$r.log" 2>&1 & RPIDS+=($!); done
 for i in "${!GROUPS_[@]}"; do
   if wait "${PIDS[$i]}"; then echo "ok    ${GROUPS_[$i]}: $(grep " passed, " "$OUT/$i.log")"
   else BAD=1; echo "FAIL  ${GROUPS_[$i]}"; grep -A2 "FAIL" "$OUT/$i.log" || tail -20 "$OUT/$i.log"; fi
 done
-if wait "$STRESS"; then echo "ok    stress: $(tail -1 "$OUT/stress.log")"
-else BAD=1; echo "FAIL  stress"; cat "$OUT/stress.log"; fi
+for i in "${!RANDOM_[@]}"; do
+  r=${RANDOM_[$i]}
+  if wait "${RPIDS[$i]}"; then echo "ok    $r: $(tail -1 "$OUT/$r.log")"
+  else BAD=1; echo "FAIL  $r"; cat "$OUT/$r.log"; fi
+done
 exit $BAD

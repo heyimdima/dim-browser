@@ -125,6 +125,9 @@ pub enum Download {
     /// entry it had while it was paused)
     Started(String, String, Retained<WKDownload>, Option<Box<downloads::StoppedDownload>>),
     Finished,
+    /// The server had an error to give instead of the file (its name, and
+    /// what the server said).
+    Refused(Retained<WKDownload>, String, isize),
     /// With what WebKit needs to continue it later, when it offers that.
     Failed(Option<Vec<u8>>),
     /// Pausing it finished, with the same.
@@ -560,6 +563,8 @@ pub struct App {
     private_used: bool,
     /// Tests: quit while downloads run? And the last right-click menu.
     quit_answer: bool,
+    /// Everything is saved and Dim is about to be gone.
+    over: bool,
     context_menu: Option<Retained<NSMenu>>,
     next_id: u32,
     icons: HashMap<String, Retained<NSImage>>,

@@ -106,10 +106,11 @@ Website data (logins, site storage) is kept by WebKit under
 ## Testing
 
 ```
-scripts/test.sh     # everything: lints, unit tests, end-to-end checks, a stress test
+scripts/test.sh     # everything: lints, unit tests, end-to-end checks, random use
 cargo test          # unit tests only
 scripts/e2e.sh      # end-to-end checks only; E2E_ONLY="spaces folders" for some
 scripts/stress.py   # random use with animations on, for as many seconds as you say
+scripts/keep.py     # random downloads, or random restarts: is everything kept?
 scripts/check-app.sh  # a finished release: signed, notarized, starts on both kinds of Mac
 ```
 
@@ -123,6 +124,11 @@ them, so that no other program can steer it where you are signed in.
 After a few random steps at a time, `scripts/stress.py` lets the window check
 itself: one page as large as its card, every tab in its place, nothing left
 over from an animation.
+
+`scripts/keep.py downloads` pauses, resumes, quits and kills Dim at random,
+with a server that cuts off, refuses or starts over, and compares every
+finished file with the server's. `scripts/keep.py restarts` quits or kills Dim
+after random use, and compares all windows before and after.
 
 `scripts/bundle.sh --release` runs all of them on the program that ships, and
 writes the update entry only if they pass.

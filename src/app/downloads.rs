@@ -22,6 +22,10 @@ pub(super) struct ActiveDownload {
     pub(super) speed: f64,
     /// What it was resumed with.
     pub(super) resumed: Option<String>,
+    /// How large it is, as the server said at first (or 0).
+    pub(super) size: i64,
+    /// The server would not go on with it the last time.
+    pub(super) refused: bool,
 }
 
 /// A download that was cancelled or failed; it can be restarted.
@@ -36,6 +40,12 @@ pub struct StoppedDownload {
     pub(super) path: String,
     #[serde(default)]
     pub(super) resume: Option<String>,
+    /// How large all of it is, if that is known.
+    #[serde(default)]
+    pub(super) size: i64,
+    /// The server would not go on with it.
+    #[serde(default)]
+    pub(super) refused: bool,
 }
 
 impl StoppedDownload {
@@ -151,6 +161,43 @@ fn sane(done: i64, total: i64) -> (i64, i64) {
     (done, if done > total { 0 } else { total })
 }
 
+/// What came of resuming a download.
+#[derive(PartialEq, Debug)]
+enum Resumed {
+    Whole,
+    /// The server gave an error, which WebKit put in the place of the file.
+    Refused,
+    /// It is not the file it was.
+    Other,
+}
+
+/// WebKit does not tell what the server answered, but it shows in the sizes:
+/// of what there is now, was before, and should be (0: not known).
+fn came_of(now: i64, before: i64, size: i64) -> Resumed {
+    match () {
+        _ if size > 0 && now == size => Resumed::Whole,
+        // (No server's excuse is that long.)
+        _ if now < before && now < 1 << 20 => Resumed::Refused,
+        _ if size > 0 => Resumed::Other,
+        _ => Resumed::Whole,
+    }
+}
+
+unsafe extern "C" {
+    fn clonefile(from: *const std::ffi::c_char, to: *const std::ffi::c_char, flags: u32) -> i32;
+}
+
+/// Copy a file without its contents being copied, which takes no time or
+/// space, however large it is. Not every disk can.
+fn clone_file(from: &str, to: &std::path::Path) -> bool {
+    let (Ok(from), Ok(to)) = (std::ffi::CString::new(from), std::ffi::CString::new(to.as_os_str().as_encoded_bytes())) else { return false };
+    unsafe { clonefile(from.as_ptr(), to.as_ptr(), 0) == 0 }
+}
+
+fn length(path: impl AsRef<std::path::Path>) -> i64 {
+    std::fs::metadata(path).map_or(0, |m| m.len() as i64)
+}
+
 /// Where a download is saved: the Downloads folder, never overwriting.
 pub fn download_target(suggested: &str) -> std::path::PathBuf {
     let dir = std::env::var_os("DIM_DOWNLOAD_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| {
@@ -233,7 +280,18 @@ fn startable(url: &str) -> bool {
 }
 
 impl App {
+    /// Where what there was of a download is kept while it is resumed.
+    fn before(&self, path: &str) -> std::path::PathBuf {
+        use std::hash::{Hash, Hasher};
+        let mut of = std::hash::DefaultHasher::new();
+        self.data_dir.hash(&mut of);
+        std::env::temp_dir().join(format!("dim-partial-{:x}", of.finish())).join(std::path::Path::new(path).file_name().unwrap_or_default())
+    }
+
     pub(super) fn load_downloads(&mut self) {
+        if let Some(dir) = self.before("x").parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
         let file = match store::load(&self.data_dir.join("downloads.json")) {
             Some(AnyDownloads::Now(file)) => file,
             Some(AnyDownloads::Old(done)) => DownloadsFile { done, stopped: Vec::new() },
@@ -253,7 +311,7 @@ impl App {
     /// if Dim is killed they can at least be started again.
     pub(super) fn save_downloads(&self) {
         let running = self.downloading.values().filter(|d| !d.private && startable(&d.url));
-        let mut stopped: Vec<StoppedDownload> = running.map(|d| StoppedDownload { name: d.name.clone(), url: d.url.clone(), failed: true, path: String::new(), resume: None }).collect();
+        let mut stopped: Vec<StoppedDownload> = running.map(|d| StoppedDownload { name: d.name.clone(), url: d.url.clone(), failed: true, path: String::new(), resume: None, size: d.size, refused: false }).collect();
         stopped.sort_by(|a, b| a.name.cmp(&b.name));
         stopped.extend(self.stopped.iter().cloned());
         store::save(self.data_dir.join("downloads.json"), DownloadsFile { done: self.downloads.clone(), stopped });
@@ -342,9 +400,9 @@ impl App {
         match state {
             Download::Started(name, path, download, from) => {
                 // (A resumed one does not know its address.)
-                let (url, resumed) = match from {
-                    Some(entry) => (entry.url, entry.resume),
-                    None => (unsafe { download.originalRequest() }.and_then(|r| r.URL()).and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default(), None),
+                let (url, resumed, size, refused) = match from {
+                    Some(entry) => (entry.url, entry.resume, entry.size, entry.refused),
+                    None => (unsafe { download.originalRequest() }.and_then(|r| r.URL()).and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default(), None, 0, false),
                 };
                 let (window, private) = self.owner(&download);
                 // A restart replaces its stopped entry. (A resumed one reuses
@@ -352,15 +410,41 @@ impl App {
                 self.forget_stopped(&url, window, private, &path);
                 self.leave_download_address(&download);
                 let now = Instant::now();
-                self.downloading.insert(key, ActiveDownload { name, path, url, download, window, private, pausing: false, started: now, last_bytes: -1, last_at: now, speed: 0.0, resumed });
+                self.downloading.insert(key, ActiveDownload { name, path, url, download, window, private, pausing: false, started: now, last_bytes: -1, last_at: now, speed: 0.0, resumed, size, refused });
                 self.downloads_changed();
                 if !self.download_ticking {
                     self.download_ticking = true;
                     self.download_tick();
                 }
             }
+            Download::Refused(download, name, status) => {
+                let (window, _) = self.owner(&download);
+                self.leave_download_address(&download);
+                self.notice_in(window, &format!("could not download {name}: the server said {status}"));
+                self.downloads_changed();
+            }
             Download::Finished => {
-                let Some(d) = self.downloading.remove(&key) else { return };
+                let Some(mut d) = self.downloading.remove(&key) else { return };
+                let before = self.before(&d.path);
+                if d.resumed.is_some() {
+                    let came = came_of(length(&d.path), length(&before), d.size);
+                    // It may be busy, so what there is stays. But if it has
+                    // been asked twice, there may be nothing left to ask for:
+                    // all was there, and only its size not known. Then the
+                    // next time is from the start.
+                    let again = d.size > 0 || !d.refused;
+                    let back = came == Resumed::Refused && again && std::fs::rename(&before, &d.path).is_ok();
+                    let _ = std::fs::remove_file(&before);
+                    if came != Resumed::Whole {
+                        self.notice_in(d.window, &format!("the server did not go on with {}", d.name));
+                        if !back {
+                            d.resumed = None;
+                        }
+                        d.refused = back;
+                        self.stop_entry(d, back.then(Vec::new), true);
+                        return self.paused_all();
+                    }
+                }
                 if let Some((_, done)) = self.lists_for(d.window, d.private) {
                     done.retain(|e| e.1 != d.path);
                     done.insert(0, (d.name.clone(), d.path));
@@ -373,13 +457,15 @@ impl App {
             Download::Failed(resume) => {
                 // Also arrives after a pause; `Stopped` sees to that one.
                 if self.downloading.get(&key).is_some_and(|d| !d.pausing)
-                    && let Some(d) = self.downloading.remove(&key) {
+                    && let Some(mut d) = self.downloading.remove(&key) {
+                        d.refused = false;
                         self.notice_in(d.window, &format!("download failed: {}", d.name));
                         self.stop_entry(d, resume, true);
                     }
             }
             Download::Stopped(resume) => {
-                if let Some(d) = self.downloading.remove(&key) {
+                if let Some(mut d) = self.downloading.remove(&key) {
+                    d.refused = false;
                     self.stop_entry(d, resume, false);
                 }
                 self.paused_all();
@@ -397,7 +483,10 @@ impl App {
         }
         // Transfer rate, smoothed so it does not jump around.
         for d in self.downloading.values_mut() {
-            let (bytes, _) = d.bytes();
+            let (bytes, total) = d.bytes();
+            if d.resumed.is_none() && total > 0 {
+                d.size = total;
+            }
             let dt = d.last_at.elapsed().as_secs_f64();
             if d.last_bytes < 0 {
                 // First reading: a resumed download already has bytes, which
@@ -421,6 +510,8 @@ impl App {
 
     /// Remember a paused or failed download so it can be restarted.
     fn stop_entry(&mut self, d: ActiveDownload, resume: Option<Vec<u8>>, failed: bool) {
+        let _ = std::fs::remove_file(self.before(&d.path));
+        let size = if d.size > 0 || d.resumed.is_some() { d.size } else { d.bytes().1 };
         // One that was resumed before goes on with what it was first resumed
         // with. With what macOS gives the second time, it would ask for the
         // rest from too far on (by as much as there was the first time), and
@@ -441,7 +532,7 @@ impl App {
             self.forget_stopped(&d.url, d.window, d.private, &d.path);
             let mut dropped = Vec::new();
             if let Some((stopped, _)) = self.lists_for(d.window, d.private) {
-                stopped.insert(0, StoppedDownload { name: d.name, url: d.url, failed, path: d.path, resume });
+                stopped.insert(0, StoppedDownload { name: d.name, url: d.url, failed, path: d.path, resume, size, refused: d.refused });
                 dropped = stopped.split_off(stopped.len().min(20));
             }
             for old in dropped {
@@ -471,6 +562,7 @@ impl App {
         let kept = done(&self.downloads) || std::iter::once(&self.w).chain(&self.others).any(|w| done(&w.downloads)) || self.downloading.values().any(|d| d.path == path);
         if !kept && !path.is_empty() {
             let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(self.before(path));
         }
     }
 
@@ -534,7 +626,12 @@ impl App {
         let data = entry.resume.as_ref().filter(|_| entry.resumable()).and_then(|b64| NSData::initWithBase64EncodedString_options(NSData::alloc(), &ns(b64), NSDataBase64DecodingOptions(0)));
         if let Some(data) = data {
             // A resumed download keeps its file, so WebKit does not ask
-            // where to save it: announce it ourselves.
+            // where to save it: announce it ourselves. Nor does it tell when
+            // the server gives an error, which then takes the file's place.
+            let before = self.before(&entry.path);
+            let _ = before.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::remove_file(&before);
+            clone_file(&entry.path, &before);
             let from = entry.clone();
             let block = RcBlock::new(move |download: std::ptr::NonNull<WKDownload>| {
                 let download = unsafe { download.as_ref() };
@@ -667,13 +764,28 @@ impl App {
         self.w.dl.shown = shown;
     }
 
+    /// Open a file or folder in the app it belongs to, or point it out in the
+    /// Finder. Under test Dim only says so: nothing is to pop up on the screen
+    /// of whoever runs the tests.
+    pub(super) fn show_outside(&self, path: &std::path::Path, in_finder: bool) {
+        if self.test {
+            return eprintln!("dim: would show {}", path.display());
+        }
+        let (ws, path) = (NSWorkspace::sharedWorkspace(), ns(&path.to_string_lossy()));
+        if in_finder {
+            ws.selectFile_inFileViewerRootedAtPath(Some(&path), ns_string!(""));
+        } else {
+            ws.openURL(&NSURL::fileURLWithPath(&path));
+        }
+    }
+
     pub(super) fn download_action(&mut self, row: usize) {
         match self.w.dl.shown.get(row).copied() {
             Some(DownloadRow::Active(key)) => self.cancel_download(key),
             Some(DownloadRow::Stopped(i)) => self.restart_download(i),
             Some(DownloadRow::Done(i)) => {
-                if let Some((_, path)) = self.past_downloads().1.get(i) {
-                    NSWorkspace::sharedWorkspace().selectFile_inFileViewerRootedAtPath(Some(&ns(path)), ns_string!(""));
+                if let Some((_, path)) = self.past_downloads().1.get(i).cloned() {
+                    self.show_outside(path.as_ref(), true);
                 }
             }
             None => {}
@@ -699,5 +811,29 @@ mod tests {
         assert_eq!(sane(5, 10), (5, 10));
         assert_eq!(sane(10, 10), (10, 10));
         assert_eq!(sane(14, 10), (14, 0));
+    }
+
+    #[test]
+    fn an_error_is_not_the_rest_of_a_file() {
+        let mb = 1 << 20;
+        assert_eq!(came_of(9 * mb, 4 * mb, 9 * mb), Resumed::Whole);
+        assert_eq!(came_of(0, 4 * mb, 9 * mb), Resumed::Refused);
+        assert_eq!(came_of(700, 4 * mb, 0), Resumed::Refused);
+        assert_eq!(came_of(9 * mb, 4 * mb, 0), Resumed::Whole);
+        // Another file by now, or one with a piece missing.
+        assert_eq!(came_of(7 * mb, 4 * mb, 9 * mb), Resumed::Other);
+        assert_eq!(came_of(700, 300, 900), Resumed::Other);
+    }
+
+    #[test]
+    fn a_clone_is_a_file_of_its_own() {
+        let at = std::env::temp_dir().join(format!("dim-clone-{}", std::process::id()));
+        let (one, two) = (at.with_extension("one"), at.with_extension("two"));
+        std::fs::write(&one, "what there was").unwrap();
+        assert!(clone_file(one.to_str().unwrap(), &two));
+        std::fs::write(&one, "").unwrap();
+        assert_eq!(std::fs::read_to_string(&two).unwrap(), "what there was");
+        assert_eq!((length(&one), length(&two), length(at)), (0, 14, 0));
+        let _ = (std::fs::remove_file(one), std::fs::remove_file(two));
     }
 }

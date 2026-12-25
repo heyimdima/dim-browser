@@ -322,7 +322,7 @@ impl App {
             Command::ShowDownloads => {
                 let dir = download_target("x");
                 if let Some(dir) = dir.parent() {
-                    NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&ns(&dir.to_string_lossy())));
+                    self.show_outside(dir, false);
                 }
             }
             Command::OpenSettings => {

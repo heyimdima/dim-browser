@@ -339,7 +339,7 @@ impl App {
                     }
                     palette::Action::CancelDownload(key) => self.cancel_download(key),
                     palette::Action::Reveal(path) => {
-                        NSWorkspace::sharedWorkspace().selectFile_inFileViewerRootedAtPath(Some(&ns(&path)), ns_string!(""));
+                        self.show_outside(path.as_ref(), true);
                     }
                 }
             }
