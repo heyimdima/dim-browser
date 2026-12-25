@@ -69,6 +69,10 @@ impl App {
                 if web.isHidden() || web.alphaValue() < 1.0 {
                     out.push("page not visible".into());
                 }
+                // (Its fade out may outlast it, when it comes back before that is over.)
+                if let Some(seen) = web.layer().and_then(|l| unsafe { l.presentationLayer() }).filter(|l| w.window.isVisible() && l.opacity() < 0.99) {
+                    out.push(format!("page seen at {:.2}", seen.opacity()));
+                }
             }
             }
         }
@@ -121,6 +125,14 @@ impl App {
         out.extend(self.drawer_fault());
         if w.held.is_some() || w.drop_space.is_some() {
             out.push("a drag that never ended".into());
+        }
+        if !w.leaving.is_empty() || w.under.is_some() || w.fades.is_some() {
+            out.push(format!("left from a fade: {} pages, one under {}, still fading {}", w.leaving.len(), w.under.is_some(), w.fades.is_some()));
+        }
+        // Ink is bare behind the pages that show it, and only there.
+        let clear = [0, 1].map(|k| on_screen.get(k).is_some_and(|&i| matches!(w.tabs[i].internal, Some("welcome" | "start"))));
+        if w.clear != clear {
+            out.push(format!("bare ink {:?}, wanted {clear:?}", w.clear));
         }
         // Everything is on screen where it is meant to be, and still.
         let mut views: Vec<(Retained<NSView>, String)> = vec![(w.root.clone().into_super(), "root".into())];

@@ -157,6 +157,7 @@ impl App {
             self.close_drawer();
         }
         let forward = i > self.w.space;
+        self.leave_pages();
         self.w.space = i;
         let last = self.w.space_last.get(&i).and_then(|id| self.index_of(*id)).filter(|&t| self.w.tabs[t].space == i);
         match last.or_else(|| self.w.tabs.iter().position(|t| t.space == i)) {
@@ -175,11 +176,7 @@ impl App {
         self.layout();
         if self.motion() {
             let shift = if forward { 28.0 } else { -28.0 };
-            // (The cards, not the pages in them: those would be cut at one side
-            // and leave a gap at the other, twice with two pages.)
-            for card in self.cards().into_iter().filter(|c| !c.isHidden()) {
-                Self::glide(card, shift, true);
-            }
+            self.bring_pages(shift);
             let strip: &NSView = if self.config.vertical_tabs { &self.w.strip } else { &self.w.tabbar };
             Self::glide(strip, shift / 2.0, true);
         }

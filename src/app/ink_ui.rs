@@ -1352,6 +1352,8 @@ impl App {
         s.pad.removeFromSuperview();
         s.panel.removeFromSuperview();
         if !s.tour {
+            // It was bare, and is until the page is back.
+            self.w.clear = [true; 2];
             self.animated(|a| a.cards().into_iter().for_each(|c| c.setAlphaValue(1.0)));
             if let Some(web) = self.page() {
                 self.w.window.makeFirstResponder(Some(web));

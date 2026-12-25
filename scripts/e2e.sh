@@ -72,6 +72,8 @@ check() { # name expected actual
 # until '<python expression>' '<expected>' [seconds]
 until_is() { local n=$(( ${3:-8} * 10 )); while [ $n -gt 0 ]; do [ "$(j "$1")" = "$2" ] && return 0; sleep 0.1; n=$((n-1)); done; return 1; }
 until_ev() { local n=$(( ${3:-8} * 10 )); while [ $n -gt 0 ]; do [ "$(ev "$1")" = "$2" ] && return 0; sleep 0.1; n=$((n-1)); done; return 1; }
+# what Dim finds wrong with its window, once that had time to come to rest
+at_rest() { local n=25 f; while f=$(c check | python3 -c 'import json,sys; print(json.load(sys.stdin)["faults"])'); [ "$f" != "[]" ] && [ $n -gt 0 ]; do sleep 0.1; n=$((n-1)); done; echo "$f"; }
 loaded() { sleep 0.25; until_is "a.get('loading')" False "${1:-10}"; }
 # press ID [cmd]: click the element with that id, as the user would.
 press() { q press $(ev "(r=>(r.x+8)+' '+(r.y+r.height/2))(document.getElementById('$1').getBoundingClientRect())" | tr -d '"') $2; }
@@ -1422,6 +1424,14 @@ WHAT="s['id']"; until_named "$(inkj)"
 q space new A; q space new B; until_ink "s['stock'],s['ready']" "3 0"; q space switch 0; until_ink "s['stock'],s['ready']" "0 1"
 WHAT="s['stock'],s['glass'],s['ready']"
 check "jumping past a space brings its ink" "0 False 1" "$(inkj)"
+q space new Back; q open "$W/two"; loaded; until_is "a['title']" two 5; sleep 0.4
+q cmd prev-tab; q cmd next-tab; sleep 0.3
+check "a page left for a start page and back at once can be seen" "two []" "$(j "a['title']") $(at_rest)"
+q space delete "$(j "s['spaces']['active']")"; q space switch 0; sleep 0.4
+# (At once: the next layout would put it back.)
+q space switch 1; q space switch 0
+check "straight back in a space its page is there" 0 "$(c check | grep -c "0 pages")"
+sleep 0.3; check "and nothing is left of the ones that went" "[]" "$(at_rest)"
 q space switch 2; until_ink "s['stock'],s['ready']" "3 0"; rm "$DIM_DATA_DIR"/ink/*.jpg; q space switch 0; sleep 0.5
 WHAT="s['stock'],s['glass'],s['tone']"
 check "ink whose picture is gone leaves that of the color" "1 False night" "$(inkj)"

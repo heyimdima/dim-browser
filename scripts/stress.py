@@ -84,12 +84,16 @@ def step(site):
         (3, "cmd new-tab"), (2, "cmd find"), (3, "key escape"), (2, "type " + pick.choice(["page", "127", "set"])), (2, "key down"), (1, "key enter"), (2, "downloads toggle"),
         (2, "cmd back"), (2, "cmd forward"), (2, "cmd reload"), (2, "cmd zoom-in"), (1, "cmd zoom-reset"), (2, f"wheel {n(-9, 9)}"),
         (3, "cmd split-view"), (4, f"context tab {tab}"), (4, "pick " + pick.choice(["Open in Split View", "Close Split View", "Mute Tab"])), (3, f"drag-split {x}"), (2, f"mouse left {x} {y}"),
+        (2, "cmd history"), (1, "cmd welcome"),
         (1, "ink open"), (2, f"ink drop {x} {y}"), (1, "ink undo"), (2, "ink close"), (1, "ink remove"),
-        (1, f"window focus {pick.choice(windows['numbers'])}"), (1, f"tab move-window {tab} {pick.choice(windows['numbers'] + ['new'])}"), (2, "folder end"), (1, "folder cancel"), (2, f"space name {space}"), (3, f"space panel {space}"), (3, f"space click {space}"), (3, f"space opacity {n(101) / 100}"), (3, "pick " + pick.choice(["Teal", "Gray", "Dusk", "Paper", "Match the color", "Rename", "Paint Your Own…"])), (2, f"folder type {pick.choice(['A', 'A longer name', ' '])}"),
+        (1, f"window focus {pick.choice(windows['numbers'])}"), (1, f"tab move-window {tab} {pick.choice(windows['numbers'] + ['new'])}"), (2, "folder end"), (1, "folder cancel"), (2, f"space name {space}"), (3, f"space panel {space}"), (3, f"space click {space}"), (3, f"space opacity {n(101) / 100}"), (3, "pick " + pick.choice(["Teal", "Gray", "Dusk", "Paper", "Match the color", "Pages: Auto", "Pages: Light", "Pages: Dark", "Rename", "Paint Your Own…"])), (2, f"folder type {pick.choice(['A', 'A longer name', ' '])}"),
     ]
     if tabs:
         # (With the mouse, which goes to the tab before it is dragged.)
         can += [(5, f"mouse drag {s['tabs'][tab]['at']} {x} {y}")]
+        # (Or held for a while, with whatever comes next before it is let go.)
+        if not s["dragging"]:
+            can += [(3, f"mouse hold {s['tabs'][tab]['at']} {x} {y}")]
     if tabs < 40:
         can += [(6, f"open {site}/{n(999)}"), (2, f"open-bg {site}/{n(999)}"), (3, "cmd reopen-closed-tab"), (2, "cmd duplicate-tab")]
     if spaces < 7:
@@ -128,12 +132,19 @@ def main(site):
         print(f"  FAIL  macOS was asked to open one of Dim's own pages {asked} times")
     steps, last, end = 0, [], time.time() + SECONDS
     while time.time() < end and bad < 3:
+        held = False
         for _ in range(pick.randrange(1, 9)):
             what = step(site)
+            held = held or what.startswith("mouse hold")
             last = last[-14:] + [what]
             ask(what)
             steps += 1
             time.sleep(pick.choice([0, 0, 0.02, 0.05, 0.1, 0.2]))
+        # (A tab still held is let go: until then nothing has come to rest.)
+        if held:
+            time.sleep(0.05)
+            last = last[-14:] + ["mouse drop 700 300"]
+            ask("mouse drop 700 300")
         found = faults()
         if found:
             bad += 1

@@ -483,6 +483,8 @@ pub(super) fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, 
         notice_seq: 0,
         side_shown: false,
         side_leaves: None,
+        leaving: Vec::new(),
+        fades: None,
     }
 }
 

@@ -393,8 +393,15 @@ impl App {
             self.w.before = Some(old.id);
         }
         let from = self.w.active;
-        if from < self.w.tabs.len() && from != i && self.w.tabs[i].space == self.w.space {
-            self.keep_under();
+        let mut crosses = false;
+        if from < self.w.tabs.len() && from != i && self.w.tabs[from].space == self.w.tabs[i].space {
+            // One page for two, or two for one: the cards are not the same.
+            crosses = self.mate(i) != Some(from) && (self.mate(i).is_some() || self.mate(from).is_some()) && !self.w.dragging && !self.in_motion;
+            if crosses {
+                self.leave_pages();
+            } else {
+                self.keep_under();
+            }
         }
         self.w.active = i;
         self.w.space = self.w.tabs[i].space;
@@ -407,6 +414,9 @@ impl App {
         }
         if other_cards {
             self.layout();
+            if crosses {
+                self.bring_pages(0.0);
+            }
         } else if from != i && self.mate(i) == Some(from) && self.config.vertical_tabs {
             // The active one of two has more of their row.
             self.animated(|a| a.layout());

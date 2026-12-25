@@ -78,6 +78,7 @@ impl App {
     }
 
     pub(super) fn layout(&mut self) {
+        self.fades_done();
         let size = self.w.root.bounds().size;
         let (w, h) = (size.width, size.height);
         // The top bar stays in full screen too: the spaces are in it.

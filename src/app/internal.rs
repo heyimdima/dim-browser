@@ -82,7 +82,24 @@ impl App {
         }
         let shown = self.on_screen();
         let clear = [0, 1].map(|k| shown.get(k).is_some_and(|&i| self.w.tabs.get(i).is_some_and(|t| t.clear)));
+        // What fades in over bare ink does so while that stays as it is.
+        let covers = self.w.clear.iter().zip(clear).any(|(was, is)| *was && !is);
+        if covers && self.w.fades.is_none() && self.motion() && self.w.window.isVisible() {
+            self.start_fade();
+        }
+        let fading = self.w.fades.is_some_and(|t| Instant::now() < t);
+        if !fading {
+            self.w.fades = None;
+        }
+        // (In every card: two may be where one was.)
+        let bare = fading && self.w.clear.contains(&true);
+        let clear = [0, 1].map(|k| clear[k] || bare && k < shown.len());
         if self.w.clear != clear {
+            // A page of Dim's that has only now turned out to be clear: the
+            // one it came over is under it, and would show to the end.
+            if let Some(old) = self.w.under.as_ref().filter(|_| clear[0] && !self.w.clear[0]) {
+                Self::fade_out(old);
+            }
             self.w.clear = clear;
             self.ink_layout();
             self.paint_cards();

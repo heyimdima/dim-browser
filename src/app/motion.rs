@@ -189,7 +189,7 @@ impl App {
                 layer.addAnimation_forKey(&ease(path, from, to), Some(&ns(path)));
             }
         }
-        rect(was.origin.x + now.0.x - model.x, was.origin.y, now.1.width, now.1.height)
+        rect(was.origin.x + now.0.x - model.x, was.origin.y + now.0.y - model.y, now.1.width, now.1.height)
     }
 
     /// Give the page its new size while the card around it slides there from
@@ -198,15 +198,21 @@ impl App {
     /// the card's edge and catch up later.
     pub(super) fn settle_page(&self, web: &WKWebView, card: &NSView, from: NSRect) {
         let (to, size) = (card.frame(), card.bounds());
-        if !self.in_motion || from.size.width == to.size.width {
+        let (dx, dy) = (to.origin.x - from.origin.x, to.origin.y - from.origin.y);
+        if !self.in_motion || from.size.width == to.size.width && dy == 0.0 {
             return web.setFrame(size);
         }
         still(|| web.setFrame(size));
         let Some(layer) = web.layer() else { return };
-        let dx = to.origin.x - from.origin.x;
-        let along = ease("transform.translation.x", dx, 0.0);
-        along.setAdditive(true);
-        layer.addAnimation_forKey(&along, Some(ns_string!("dim-still")));
+        // (The card's top moves when tabs go to the top bar or leave it. A
+        // layer's y runs up, and the page hangs from the card's foot.)
+        for (path, d, key) in [("transform.translation.x", dx, ns_string!("dim-still")), ("transform.translation.y", dy, ns_string!("dim-still-y"))] {
+            if d != 0.0 {
+                let along = ease(path, d, 0.0);
+                along.setAdditive(true);
+                layer.addAnimation_forKey(&along, Some(key));
+            }
+        }
         // Where the page does not reach yet, the card has the page's color.
         if let Some(card) = card.layer().filter(|_| !self.is_clear(card)) {
             let color = unsafe { web.underPageBackgroundColor() }.CGColor();
@@ -269,20 +275,107 @@ impl App {
         unsafe { CATransaction::setCompletionBlock(Some(&done)) };
         Self::glide(new, 0.0, true);
         // Through a see-through page it would show until the end.
-        if let Some(layer) = old.layer().filter(|_| clear) {
-            let out = ease("opacity", 1.0, 0.0);
-            out.setFillMode(unsafe { objc2_quartz_core::kCAFillModeForwards });
-            out.setRemovedOnCompletion(false);
-            layer.addAnimation_forKey(&out, Some(ns_string!("dim-out")));
+        if clear {
+            Self::fade_out(old);
         }
         CATransaction::commit();
     }
 
-    pub(super) fn page_gone(&mut self, web: usize) {
-        let Some(old) = self.w.under.take_if(|w| Retained::as_ptr(w) as usize == web) else { return };
-        if let Some(layer) = old.layer() {
+    /// Until it is taken away.
+    pub(super) fn fade_out(view: &NSView) {
+        let Some(layer) = view.layer() else { return };
+        // (From where it is, if it was still coming.)
+        let now = unsafe { layer.presentationLayer() }.map_or(1.0, |seen| seen.opacity() as f64);
+        let out = ease("opacity", now, 0.0);
+        out.setFillMode(unsafe { objc2_quartz_core::kCAFillModeForwards });
+        out.setRemovedOnCompletion(false);
+        layer.addAnimation_forKey(&out, Some(ns_string!("dim-out")));
+    }
+
+    /// Undo `fade_out`.
+    pub(super) fn fade_in_again(view: &NSView) {
+        if let Some(layer) = view.layer() {
             layer.removeAnimationForKey(ns_string!("dim-out"));
         }
+    }
+
+    /// Something fades in over what was there, which `fades_done` clears away
+    /// afterwards, as part of a layout.
+    pub(super) fn start_fade(&mut self) {
+        self.w.fades = Some(Instant::now() + Duration::from_secs_f64(MOTION));
+        let id = self.w.id;
+        let when = dispatch2::DispatchTime::NOW.time((MOTION * 1.1e9) as i64);
+        let _ = dispatch2::DispatchQueue::main().after(when, move || dispatch_to(Some(id), Event::Layout));
+    }
+
+    pub(super) fn fades_done(&mut self) {
+        if self.w.fades.is_none_or(|t| Instant::now() >= t) {
+            self.drop_leaving();
+        }
+    }
+
+    /// (The page too: it may be about to come back into its card.)
+    fn drop_leaving(&mut self) {
+        for place in self.w.leaving.drain(..) {
+            place.subviews().iter().for_each(|page| page.removeFromSuperview());
+            place.removeFromSuperview();
+        }
+    }
+
+    /// Fade in the pages that take the place of those in `leave_pages`, from
+    /// `dx` to the side.
+    pub(super) fn bring_pages(&self, dx: f64) {
+        if !self.motion() {
+            return;
+        }
+        // (The cards, not the pages in them: those would be cut at one side
+        // and leave a gap at the other, twice with two pages.)
+        for card in self.cards().into_iter().filter(|c| !c.isHidden()) {
+            Self::glide(card, dx, true);
+        }
+        // Through a see-through page they would show until the end.
+        if self.on_screen().iter().any(|&t| self.w.tabs[t].clear) {
+            self.w.leaving.iter().for_each(|v| Self::fade_out(v));
+        }
+    }
+
+    /// The pages on screen make way for others, in other cards or of another
+    /// space. They stay where they are, under them: the new ones would fade in
+    /// from nothing, and two light pages would blink.
+    pub(super) fn leave_pages(&mut self) {
+        if let Some(old) = self.w.under.take() {
+            self.take_out(&old);
+        }
+        self.drop_leaving();
+        if !self.motion() || !self.w.window.isVisible() {
+            return;
+        }
+        let mut leaving = Vec::new();
+        let pages: Vec<_> = self.on_screen().into_iter().map(|i| self.w.tabs[i].web.clone()).collect();
+        for (web, card) in pages.into_iter().zip(self.cards()) {
+            // (One showing a video full screen is elsewhere.)
+            let Some(web) = web.filter(|w| unsafe { w.superview() }.is_some_and(|v| std::ptr::eq(&*v, card))) else { continue };
+            let place = NSView::new(self.mtm);
+            place.setWantsLayer(true);
+            still(|| {
+                place.setFrame(card.frame());
+                set_radius(&place, PAGE_RADIUS);
+                if let Some(layer) = place.layer() {
+                    layer.setMasksToBounds(true);
+                }
+                self.w.root.addSubview_positioned_relativeTo(&place, NSWindowOrderingMode::Below, Some(&self.w.content));
+                web.setFrame(place.bounds());
+                place.addSubview(&web);
+            });
+            leaving.push(place);
+        }
+        self.w.leaving = leaving;
+        self.start_fade();
+    }
+
+    pub(super) fn page_gone(&mut self, web: usize) {
+        let Some(old) = self.w.under.take_if(|w| Retained::as_ptr(w) as usize == web) else { return };
+        Self::fade_in_again(&old);
         self.take_out(&old);
     }
 

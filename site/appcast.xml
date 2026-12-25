@@ -4,15 +4,17 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.7.2</title>
-      <pubDate>Thu, 24 Dec 2026 23:19:57 +0000</pubDate>
-      <sparkle:version>0.7.2</sparkle:version>
-      <sparkle:shortVersionString>0.7.2</sparkle:shortVersionString>
+      <title>Dim 0.7.3</title>
+      <pubDate>Fri, 25 Dec 2026 04:43:19 +0000</pubDate>
+      <sparkle:version>0.7.3</sparkle:version>
+      <sparkle:shortVersionString>0.7.3</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul>
-<li><b>Dragging a tab to split view.</b> A sidebar that is not kept open now closes once the tab is past it, so both halves of the page are free. Drag to the window's left edge to bring it back.</li>
+<li><b>No more blank pages.</b> Going from a site to a new tab and straight back could leave the site blank.</li>
+<li><b>Smoother changes.</b> Changing spaces, opening a site from a new tab and closing the ink painter no longer flash dark. Going between a split and a single page fades, like other tabs.</li>
+<li><b>Tabs to the top bar and back.</b> The page now glides along instead of jumping.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.7.2/Dim.dmg" sparkle:edSignature="n0wXU2YNGB5JNycEFbFzzX6S9igrsLpgB1VEiaXFhVAC/H8xaAo0GmzZV9O7wc+eQMaqRvukAGgmxdf7V3JYCg==" length="6145632" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.7.3/Dim.dmg" sparkle:edSignature="LGZvyWtZv8hlEcNjrc1iGIDd2ggsNDXnr/5i5uiEh8tTHbURPKhTSoKLGOKOKZP2/gQSUBIBaQeKbft7x+7ZDw==" length="6158634" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

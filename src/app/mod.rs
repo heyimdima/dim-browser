@@ -489,6 +489,11 @@ pub struct Win {
     side_shown: bool,
     /// When it will have slid out of sight.
     side_leaves: Option<Instant>,
+    /// Pages that were just left, for another space or other cards: under the
+    /// ones that take their place, until those have faded in. So long, ink
+    /// that was bare stays bare too.
+    leaving: Vec<Retained<NSView>>,
+    fades: Option<Instant>,
 }
 
 /// Everything Dim knows. `w` is the window being worked on; the others

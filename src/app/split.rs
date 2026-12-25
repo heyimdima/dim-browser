@@ -179,7 +179,9 @@ impl App {
             self.take_out(&old);
         }
         for (i, tab) in self.w.tabs.iter().enumerate() {
-            if let Some(web) = tab.web.as_ref().filter(|w| !shown.contains(&i) && under.as_ref() != Some(*w)) {
+            // (Those in `leaving` go when the new ones have faded in.)
+            let leaves = |w: &WKWebView| unsafe { w.superview() }.is_some_and(|v| self.w.leaving.contains(&v));
+            if let Some(web) = tab.web.as_ref().filter(|w| !shown.contains(&i) && under.as_ref() != Some(*w) && !leaves(w)) {
                 web.removeFromSuperview();
             }
         }
@@ -189,10 +191,13 @@ impl App {
                 self.load(i, &url);
             }
             let web = self.wake(i);
+            // (Back before it had faded out: it would stay invisible.)
+            Self::fade_in_again(&web);
             let [card, other] = if k == 0 { self.cards() } else { [self.cards()[1], self.cards()[0]] };
             // (A page showing a video full screen is elsewhere, and stays.)
             let at = unsafe { web.superview() };
-            if at.is_none_or(|v| std::ptr::eq(&*v, other)) {
+            // (Or it had only just left.)
+            if at.is_none_or(|v| std::ptr::eq(&*v, other) || self.w.leaving.contains(&v)) {
                 // (Or it would fade in by itself, in the middle of a motion.)
                 // It has the size its card is about to get: at that of the
                 // pages before, it would be drawn wrong and then once more.

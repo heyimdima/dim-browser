@@ -1,6 +1,6 @@
 [package]
 name = "dim"
-version = "0.7.2"
+version = "0.7.3"
 edition = "2024"
 description = "Dim: a fast, minimal browser. Rust shell on AppKit, pages rendered by WebKit."
 license = "MIT"
