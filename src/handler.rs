@@ -655,7 +655,7 @@ define_class!(
             let text = path.to_string_lossy().to_string();
             let url = NSURL::fileURLWithPath(&NSString::from_str(&text));
             if let Some(keep) = unsafe { Retained::retain(download as *const WKDownload as *mut WKDownload) } {
-                dispatch(Event::Download(download as *const WKDownload as usize, Download::Started(shown, text, keep)));
+                dispatch(Event::Download(download as *const WKDownload as usize, Download::Started(shown, text, keep, None)));
             }
             done.call((Retained::as_ptr(&url) as *mut NSURL,));
         }

@@ -121,8 +121,9 @@ pub enum Key {
 }
 
 pub enum Download {
-    /// (file name, full path, the download itself)
-    Started(String, String, Retained<WKDownload>),
+    /// (file name, full path, the download itself, and if it was resumed the
+    /// entry it had while it was paused)
+    Started(String, String, Retained<WKDownload>, Option<Box<downloads::StoppedDownload>>),
     Finished,
     /// With what WebKit needs to continue it later, when it offers that.
     Failed(Option<Vec<u8>>),

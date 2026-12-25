@@ -4,17 +4,16 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.7.3</title>
-      <pubDate>Fri, 25 Dec 2026 04:43:19 +0000</pubDate>
-      <sparkle:version>0.7.3</sparkle:version>
-      <sparkle:shortVersionString>0.7.3</sparkle:shortVersionString>
+      <title>Dim 0.7.4</title>
+      <pubDate>Fri, 25 Dec 2026 05:45:01 +0000</pubDate>
+      <sparkle:version>0.7.4</sparkle:version>
+      <sparkle:shortVersionString>0.7.4</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul>
-<li><b>No more blank pages.</b> Going from a site to a new tab and straight back could leave the site blank.</li>
-<li><b>Smoother changes.</b> Changing spaces, opening a site from a new tab and closing the ink painter no longer flash dark. Going between a split and a single page fades, like other tabs.</li>
-<li><b>Tabs to the top bar and back.</b> The page now glides along instead of jumping.</li>
+<li><b>Pausing a download more than once is safe.</b> A download that was paused and resumed twice could end up with a piece missing. If you did that with a file, download it again.</li>
+<li><b>Progress stays true.</b> A resumed download no longer counts past the size of the file.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.7.3/Dim.dmg" sparkle:edSignature="LGZvyWtZv8hlEcNjrc1iGIDd2ggsNDXnr/5i5uiEh8tTHbURPKhTSoKLGOKOKZP2/gQSUBIBaQeKbft7x+7ZDw==" length="6158634" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.7.4/Dim.dmg" sparkle:edSignature="aS5FHIVgXrIkd0R7pRL1jJRrxnIQmtQkCizsA2NdHu4U0Ubq9JB6Srss1iUYzD30zj5+b6LgHY6VRWz3PL8lAw==" length="6161650" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

@@ -28,16 +28,17 @@ class H(http.server.BaseHTTPRequestHandler):
             return
         if path == "/attach":
             return self.send(200, b"attached", "text/plain", [("Content-Disposition", 'attachment; filename="attached.txt"')])
-        if path == "/slow":
+        if path in ("/slow", "/whole"):
             # A download that takes a few seconds, for progress and cancel.
             # Supports Range, so a cancelled download can be resumed.
             total, start = 200 * 20000, 0
-            rng = self.headers.get("Range")
+            # (/whole says so too, but then sends all of it again.)
+            rng = self.headers.get("Range") if path == "/slow" else None
             if rng and rng.startswith("bytes="):
                 start = int(rng[6:].split("-")[0] or 0)
             self.send_response(206 if rng else 200)
             self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Content-Disposition", 'attachment; filename="slow.bin"')
+            self.send_header("Content-Disposition", f'attachment; filename="{path[1:]}.bin"')
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("ETag", '"slow-v1"')
             self.send_header("Last-Modified", "Mon, 01 Jan 2024 00:00:00 GMT")

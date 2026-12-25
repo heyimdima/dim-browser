@@ -425,9 +425,17 @@ q downloads act 0; until_is "len(s['downloading'])" 1
 until_is "'/s' in s['dl']['rows'][0][2] and not s['dl']['rows'][0][2].endswith(' 0 bytes/s')" True 6
 check "resume continues it and shows the speed" "active slow.bin True" "$(j "s['dl']['rows'][0][0]+' '+s['dl']['rows'][0][1]+' '+str('/s' in s['dl']['rows'][0][2])")"
 check "the paused entry is gone while it runs" 0 "$(j "sum(1 for r in s['dl']['rows'] if r[0]=='stopped')")"
+# (macOS has it go on from too far the second time.)
+q downloads act 0; until_is "s['dl']['rows'][0][0]" stopped 3; q downloads act 0; until_is "len(s['downloading'])" 1
 until_is "len(s['downloading'])" 0 12
-check "the resumed file is complete" 4000000 "$(stat -f %z "$DIM_DOWNLOAD_DIR/slow.bin" 2>/dev/null)"
+check "the file is complete, though it was paused twice" 4000000 "$(stat -f %z "$DIM_DOWNLOAD_DIR/slow.bin" 2>/dev/null)"
 check "and is not padded or damaged" 1 "$(python3 -c "print(len(set(open('$DIM_DOWNLOAD_DIR/slow.bin','rb').read())))")"
+q open "$W/whole"; until_is "s['downloading'][0][1] not in ('', '0%') and int(s['downloading'][0][1][:-1])>=30" True 6; q cmd close-tab
+q downloads act 0; until_is "s['dl']['rows'][0][0]" stopped 3; q downloads act 0; until_is "len(s['downloading'])" 1
+PAST=no; while [ "$(j "len(s['downloading'])")" = 1 ]; do
+  [ "$(j "(lambda n: len(n)>1 and n[0]>n[1])([float(p.split()[0])*(1024 if 'MB' in p else 1) for p in s['dl']['rows'][0][2].split(' · ')[0].split(' of ')])")" = True ] && PAST=yes; sleep 0.1
+done
+check "a server that sends all of it again does not take it past its size" "no done 4000000" "$PAST $(j "s['dl']['rows'][0][0]") $(stat -f %z "$DIM_DOWNLOAD_DIR/whole.bin" 2>/dev/null)"
 q open "$W/slow"; until_is "len(s['downloading'])" 1; q cmd close-tab
 q downloads act 0; sleep 0.5
 check "cancel from the panel" "stopped 0" "$(j "s['dl']['rows'][0][0]+' '+str(len(s['downloading']))")"

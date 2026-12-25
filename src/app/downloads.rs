@@ -20,11 +20,13 @@ pub(super) struct ActiveDownload {
     pub(super) last_bytes: i64,
     pub(super) last_at: Instant,
     pub(super) speed: f64,
+    /// What it was resumed with.
+    pub(super) resumed: Option<String>,
 }
 
 /// A download that was cancelled or failed; it can be restarted.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct StoppedDownload {
+pub struct StoppedDownload {
     pub(super) name: String,
     pub(super) url: String,
     pub(super) failed: bool,
@@ -113,7 +115,11 @@ pub(super) fn bytes_text(n: f64) -> String {
 impl ActiveDownload {
     pub(super) fn bytes(&self) -> (i64, i64) {
         let progress: Option<Retained<NSProgress>> = unsafe { msg_send![&*self.download, progress] };
-        progress.map(|p| (p.completedUnitCount(), p.totalUnitCount())).unwrap_or((0, 0))
+        let (done, total) = progress.map(|p| (p.completedUnitCount(), p.totalUnitCount())).unwrap_or((0, 0));
+        // A server may send all of it again instead of the rest. macOS still
+        // adds that to what was there before; the file starts over.
+        let kept = self.resumed.as_ref().and_then(|_| std::fs::metadata(&self.path).ok()).map(|m| m.len() as i64);
+        sane(kept.unwrap_or(done), total)
     }
 
     /// "12.4 of 80.0 MB · 2.1 MB/s"
@@ -130,15 +136,19 @@ impl ActiveDownload {
 
     /// "42%" when the size is known, otherwise how much has arrived.
     pub(super) fn progress(&self) -> String {
-        let progress: Option<Retained<NSProgress>> = unsafe { msg_send![&*self.download, progress] };
-        let Some(p) = progress else { return String::new() };
-        let (done, total) = (p.completedUnitCount(), p.totalUnitCount());
+        let (done, total) = self.bytes();
         if total > 0 {
             format!("{:.0}%", (done as f64 / total as f64 * 100.0).clamp(0.0, 100.0))
         } else {
             format!("{:.1} MB", done as f64 / 1_048_576.0)
         }
     }
+}
+
+/// How much there is of how much. More than all of it means that the size the
+/// server gave is wrong: then it is as good as none.
+fn sane(done: i64, total: i64) -> (i64, i64) {
+    (done, if done > total { 0 } else { total })
 }
 
 /// Where a download is saved: the Downloads folder, never overwriting.
@@ -230,7 +240,13 @@ impl App {
             None => DownloadsFile::default(),
         };
         self.downloads = file.done.into_iter().filter(|d| std::path::Path::new(&d.1).exists()).collect();
-        self.stopped = file.stopped;
+        // (Up to 0.7.3 one that was paused twice lost its address, and going on
+        // would have damaged it. It cannot be saved.)
+        let (broken, kept): (Vec<_>, Vec<_>) = file.stopped.into_iter().partition(|s| s.url.is_empty() && s.resume.is_some());
+        self.stopped = kept;
+        for old in broken {
+            self.remove_partial(&old.path);
+        }
     }
 
     /// Save the lists. Running downloads are in there as failed ones, so that
@@ -324,15 +340,19 @@ impl App {
 
     pub(super) fn download_event(&mut self, key: usize, state: Download) {
         match state {
-            Download::Started(name, path, download) => {
-                let url = unsafe { download.originalRequest() }.and_then(|r| r.URL()).and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
+            Download::Started(name, path, download, from) => {
+                // (A resumed one does not know its address.)
+                let (url, resumed) = match from {
+                    Some(entry) => (entry.url, entry.resume),
+                    None => (unsafe { download.originalRequest() }.and_then(|r| r.URL()).and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default(), None),
+                };
                 let (window, private) = self.owner(&download);
                 // A restart replaces its stopped entry. (A resumed one reuses
                 // that entry's partial file, so keep the file.)
                 self.forget_stopped(&url, window, private, &path);
                 self.leave_download_address(&download);
                 let now = Instant::now();
-                self.downloading.insert(key, ActiveDownload { name, path, url, download, window, private, pausing: false, started: now, last_bytes: -1, last_at: now, speed: 0.0 });
+                self.downloading.insert(key, ActiveDownload { name, path, url, download, window, private, pausing: false, started: now, last_bytes: -1, last_at: now, speed: 0.0, resumed });
                 self.downloads_changed();
                 if !self.download_ticking {
                     self.download_ticking = true;
@@ -401,6 +421,16 @@ impl App {
 
     /// Remember a paused or failed download so it can be restarted.
     fn stop_entry(&mut self, d: ActiveDownload, resume: Option<Vec<u8>>, failed: bool) {
+        // One that was resumed before goes on with what it was first resumed
+        // with. With what macOS gives the second time, it would ask for the
+        // rest from too far on (by as much as there was the first time), and
+        // the file would miss a piece. Where to go on it sees from the file.
+        // Paused before the server answered, there may be nothing new at all.
+        let encoded = |bytes: Vec<u8>| NSData::with_bytes(&bytes).base64EncodedStringWithOptions(NSDataBase64EncodingOptions(0)).to_string();
+        let resume = match d.resumed {
+            Some(first) if resume.is_some() || !failed => Some(first),
+            _ => resume.map(encoded),
+        };
         // Without resume data the partial file is no use to anyone. Nor when
         // nothing is left that could resume it.
         let listed = self.lists_for(d.window, d.private).is_some() && (resume.is_some() || startable(&d.url));
@@ -409,7 +439,6 @@ impl App {
         }
         if listed {
             self.forget_stopped(&d.url, d.window, d.private, &d.path);
-            let resume = resume.map(|bytes| NSData::with_bytes(&bytes).base64EncodedStringWithOptions(NSDataBase64EncodingOptions(0)).to_string());
             let mut dropped = Vec::new();
             if let Some((stopped, _)) = self.lists_for(d.window, d.private) {
                 stopped.insert(0, StoppedDownload { name: d.name, url: d.url, failed, path: d.path, resume });
@@ -506,12 +535,12 @@ impl App {
         if let Some(data) = data {
             // A resumed download keeps its file, so WebKit does not ask
             // where to save it: announce it ourselves.
-            let (name, path) = (entry.name.clone(), entry.path.clone());
+            let from = entry.clone();
             let block = RcBlock::new(move |download: std::ptr::NonNull<WKDownload>| {
                 let download = unsafe { download.as_ref() };
                 unsafe { download.setDelegate(Some(ProtocolObject::from_ref(&*handler))) };
                 if let Some(keep) = unsafe { Retained::retain(download as *const WKDownload as *mut WKDownload) } {
-                    dispatch(Event::Download(download as *const WKDownload as usize, Download::Started(name.clone(), path.clone(), keep)));
+                    dispatch(Event::Download(download as *const WKDownload as usize, Download::Started(from.name.clone(), from.path.clone(), keep, Some(Box::new(from.clone())))));
                 }
             });
             unsafe { web.resumeDownloadFromResumeData_completionHandler(&data, &block) };
@@ -663,5 +692,12 @@ mod tests {
         let now = serde_json::from_str(r#"{"done":[["a.zip","/tmp/a.zip"]],"stopped":[{"name":"b","url":"https://b.test/","failed":true}],"later":1}"#).unwrap();
         assert!(matches!(now, AnyDownloads::Now(f) if f.done.len() == 1 && f.stopped[0].path.is_empty() && !f.stopped[0].resumable()));
         assert!(serde_json::from_str::<AnyDownloads>("7").is_err());
+    }
+
+    #[test]
+    fn never_more_than_all_of_it() {
+        assert_eq!(sane(5, 10), (5, 10));
+        assert_eq!(sane(10, 10), (10, 10));
+        assert_eq!(sane(14, 10), (14, 0));
     }
 }
