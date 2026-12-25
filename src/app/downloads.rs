@@ -363,7 +363,7 @@ impl App {
     /// whenever the tab is reloaded or restored.
     fn leave_download_address(&mut self, download: &WKDownload) {
         let Some(web) = (unsafe { download.webView() }) else { return };
-        let here = unsafe { web.backForwardList().currentItem() }.and_then(|item| unsafe { item.URL() }.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
+        let here = unsafe { web.backForwardList().currentItem() }.and_then(|item| unsafe { item.URL() }.absoluteString()).map(|s| omnibox::without_login(s.to_string())).unwrap_or_default();
         self.each_win(|a| {
             let Some(i) = a.index_of_web(Retained::as_ptr(&web) as usize) else { return };
             let tab = &mut a.w.tabs[i];
@@ -371,9 +371,6 @@ impl App {
                 return;
             }
             tab.url = here.clone();
-            if here.is_empty() && i == a.w.active {
-                a.show_start_page();
-            }
             a.refresh();
         });
     }
@@ -402,7 +399,7 @@ impl App {
                 // (A resumed one does not know its address.)
                 let (url, resumed, size, refused) = match from {
                     Some(entry) => (entry.url, entry.resume, entry.size, entry.refused),
-                    None => (unsafe { download.originalRequest() }.and_then(|r| r.URL()).and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default(), None, 0, false),
+                    None => (unsafe { download.originalRequest() }.and_then(|r| r.URL()).and_then(|u| u.absoluteString()).map(|s| omnibox::without_login(s.to_string())).unwrap_or_default(), None, 0, false),
                 };
                 let (window, private) = self.owner(&download);
                 // A restart replaces its stopped entry. (A resumed one reuses

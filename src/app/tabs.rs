@@ -41,6 +41,7 @@ pub fn popup_tab(opener: usize, config: &WKWebViewConfiguration) -> Option<Retai
         app.locate(|t| t.holds(opener));
         let i = app.insert_tab(Some(config));
         app.w.tabs[i].nav.popup = true;
+        app.w.tabs[i].nav.by_page = true;
         app.activate(i);
         app.layout();
         app.w.tabs[i].web.clone()
@@ -335,6 +336,7 @@ impl App {
     /// Open a tab. `restored` tabs keep their URL unloaded until shown.
     pub(super) fn add_tab(&mut self, url: Option<&str>, restored: Option<(String, String)>, background: bool) -> usize {
         if let Some((url, title)) = restored {
+            let url = omnibox::without_login(url);
             // Stays asleep until the user (or session restore) shows it.
             let i = self.insert(None);
             let tab = &mut self.w.tabs[i];
@@ -377,6 +379,7 @@ impl App {
             unsafe { config.setWebsiteDataStore(&web.configuration().websiteDataStore()) };
         }
         let i = self.insert_tab(Some(&config));
+        self.w.tabs[i].nav.by_page = true;
         self.load(i, url);
         if !background {
             self.activate(i);
@@ -429,12 +432,52 @@ impl App {
     /// closing it again while it sleeps (or when it has no page to come back
     /// to) takes it out for good.
     pub(super) fn close_tab(&mut self, i: usize) {
+        if let Some(id) = self.w.tabs.get(i).map(|t| t.id)
+            && !self.ask_first(Leaving::Tab(id)) {
+                self.close_tab_now(i);
+            }
+    }
+
+    pub(super) fn close_tab_now(&mut self, i: usize) {
         let sleeps = |t: &Tab| t.folder.is_some() && t.pending.is_none() && !t.url.is_empty() && t.internal.is_none();
         if self.w.tabs.get(i).map(sleeps).unwrap_or(false) {
             self.sleep_tab(i);
         } else {
             self.remove_tab(i);
         }
+    }
+
+    /// What was to come up in a tab went elsewhere: to a download, or another
+    /// app. If there is nothing else in it, and a page opened it, it goes
+    /// again, and one is back where one was.
+    pub(super) fn left_empty(&mut self, ptr: usize) {
+        let Some(i) = self.index_of_web(ptr).filter(|&i| self.w.tabs[i].is_empty()) else { return };
+        let Some(web) = &self.w.tabs[i].web else { return };
+        let block = RcBlock::new(move |value: *mut AnyObject, _err: *mut NSError| {
+            if unsafe { value.as_ref() }.and_then(|v| v.downcast_ref::<NSNumber>()).is_none_or(|n| n.boolValue()) {
+                dispatch(Event::Emptied(ptr));
+            }
+        });
+        unsafe { web.evaluateJavaScript_completionHandler(&ns("!document.body||!document.body.hasChildNodes()"), Some(&block)) };
+    }
+
+    /// And nothing is written there.
+    pub(super) fn emptied(&mut self, ptr: usize) {
+        let Some(i) = self.index_of_web(ptr).filter(|&i| self.w.tabs[i].is_empty()) else { return };
+        let shown = i == self.w.active;
+        if self.w.tabs[i].nav.by_page && self.w.tabs.len() > 1 {
+            let space = self.w.tabs[i].space;
+            let before = self.w.before.and_then(|id| self.index_of(id)).filter(|&b| b != i && self.w.tabs[b].space == space);
+            if let Some(b) = before.filter(|_| shown) {
+                self.activate(b);
+            }
+            return self.remove_tab(i);
+        }
+        self.w.tabs[i].url.clear();
+        if shown {
+            self.show_start_page();
+        }
+        self.refresh();
     }
 
     /// Mute a tab, or let it be heard again.
@@ -706,6 +749,12 @@ impl App {
                 self.history.set_title(&at, &tab.title);
             }
         }
+        if let Some((at, new)) = tab.moved_within() {
+            if new && !self.w.private {
+                self.history.record(&at, &self.w.tabs[i].title);
+            }
+            self.save_session();
+        }
         unsafe {
             self.ext_controller.didChangeTabProperties_forTab(
                 WKWebExtensionTabChangedProperties::Title | WKWebExtensionTabChangedProperties::URL | WKWebExtensionTabChangedProperties::Loading,
@@ -722,6 +771,7 @@ impl App {
         let Some(i) = self.index_of_web(ptr) else { return };
         let (id, title) = (self.w.tabs[i].id, self.w.tabs[i].title.clone());
         self.start_page_loaded(i);
+        self.w.tabs[i].arrived();
         // Not Dim's own pages.
         let (Some(url), Some(web)) = (self.w.tabs[i].site_showing(), self.w.tabs[i].web.clone()) else { return self.save_session() };
         if !self.w.private {

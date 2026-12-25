@@ -289,7 +289,11 @@ impl App {
                 }
             }
             (pick::MUTE_TAB, Some(t)) => self.toggle_mute(t),
-            (pick::CLOSE_TAB, Some(t)) => self.remove_tab(t),
+            (pick::CLOSE_TAB, Some(t)) => {
+                if !self.ask_first(Leaving::Remove(id)) {
+                    self.remove_tab(t);
+                }
+            }
             (pick::LEAVE_FOLDER, Some(t)) => {
                 self.set_folder(t, None);
                 self.layout();

@@ -167,6 +167,55 @@ fn page_dialog(web: &WKWebView, frame: &WKFrameInfo, text: &NSString, field: Opt
     dialogs::ask(web.mtm(), id, &host, web.window(), Question { title, text: text.to_string(), buttons, field, mute }, done);
 }
 
+/// Is this for another app rather than a page ("mailto:…", "zoommtg://…")?
+fn for_an_app(url: &str) -> bool {
+    let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+    let fine = scheme.len() < url.len() && scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
+    fine && !scheme.starts_with("webkit") && !["http", "https", "about", "blob", "data", "file", "javascript", "dim", "applewebdata"].contains(&scheme.as_str())
+}
+
+/// The name of the app that opens such an address, if there is one.
+fn app_for(url: &NSURL) -> Option<String> {
+    if std::env::var_os("DIM_TEST").is_some() {
+        return url.scheme().filter(|s| s.to_string() != "dim-nobody").map(|_| "Other App".to_string());
+    }
+    let path = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(url)?.path()?.to_string();
+    std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned())
+}
+
+/// A page wants to open another app. Writing a mail is what a click on an
+/// address is for; anything else is asked first.
+fn open_in_app(web: &WKWebView, target: &str, clicked: bool) {
+    let id = ptr(web);
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(target)) else { return dispatch(Event::LeftEmpty(id)) };
+    let Some(name) = app_for(&url) else {
+        dispatch(Event::Notice(format!("no app here opens “{}” links", target.split(':').next().unwrap_or(""))));
+        return dispatch(Event::LeftEmpty(id));
+    };
+    let open = move || {
+        if std::env::var_os("DIM_TEST").is_some() {
+            eprintln!("dim: would open {}", url.absoluteString().map(|s| s.to_string()).unwrap_or_default());
+        } else {
+            NSWorkspace::sharedWorkspace().openURL(&url);
+        }
+    };
+    if clicked && target.to_ascii_lowercase().starts_with("mailto:") {
+        open();
+        return dispatch(Event::LeftEmpty(id));
+    }
+    let Some(mute) = dialogs::turn(id) else { return dispatch(Event::LeftEmpty(id)) };
+    app::bring_to_front(id);
+    let host = app::page_host(web);
+    let who = if host.is_empty() { "This page" } else { &host };
+    let q = Question { title: format!("Open “{name}”?"), text: format!("{who} wants to open a link in it."), buttons: &["Open", "Cancel"], field: None, mute };
+    dialogs::ask(web.mtm(), id, &host, web.window(), q, move |a| {
+        if a.button == 0 {
+            open();
+        }
+        dispatch(Event::LeftEmpty(id));
+    });
+}
+
 /// The window and tag of the field a notification is about, if that is one
 /// naming a folder or a space.
 fn named(object: Option<Retained<AnyObject>>) -> Option<(Option<isize>, isize)> {
@@ -336,8 +385,8 @@ define_class!(
         }
 
         #[unsafe(method(windowShouldClose:))]
-        fn should_close(&self, _window: &NSWindow) -> bool {
-            app::should_close(self.mtm())
+        fn should_close(&self, window: &NSWindow) -> bool {
+            app::should_close(self.mtm(), window.windowNumber())
         }
 
         #[unsafe(method(windowWillClose:))]
@@ -471,6 +520,12 @@ define_class!(
                 // An extension's own page is going to a website (1Password's
                 // Sign in): WebKit would drop that without a word.
                 dispatch(Event::Open { url: target, background: false });
+            } else if for_an_app(&target) {
+                // A frame needs the user's click for it, or an ad could ask.
+                let clicked = by_user(action);
+                if clicked || main || unsafe { action.targetFrame() }.is_none() {
+                    open_in_app(web, &target, clicked);
+                }
             } else if wants_tab && !target.is_empty() {
                 // (A script can make up a ⌘-click too.)
                 dispatch(if by_user(action) {
@@ -563,7 +618,8 @@ define_class!(
         }
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
-        fn action_became_download(&self, _web: &WKWebView, _action: &WKNavigationAction, download: &WKDownload) {
+        fn action_became_download(&self, web: &WKWebView, _action: &WKNavigationAction, download: &WKDownload) {
+            dispatch(Event::LeftEmpty(ptr(web)));
             unsafe { download.setDelegate(Some(ProtocolObject::from_ref(self))) };
         }
 
@@ -577,7 +633,8 @@ define_class!(
         }
 
         #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
-        fn response_became_download(&self, _web: &WKWebView, _response: &WKNavigationResponse, download: &WKDownload) {
+        fn response_became_download(&self, web: &WKWebView, _response: &WKNavigationResponse, download: &WKDownload) {
+            dispatch(Event::LeftEmpty(ptr(web)));
             unsafe { download.setDelegate(Some(ProtocolObject::from_ref(self))) };
         }
     }

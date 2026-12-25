@@ -93,9 +93,13 @@ define_class!(
     unsafe impl WKScriptMessageHandlerWithReply for Ear {
         #[unsafe(method(userContentController:didReceiveScriptMessage:replyHandler:))]
         fn heard(&self, _c: &WKUserContentController, message: &WKScriptMessage, reply: &DynBlock<dyn Fn(*mut AnyObject, *mut NSString)>) {
-            let word = unsafe { message.body() }.downcast::<NSNumber>().map(|n| n.unsignedIntValue()).unwrap_or(0);
+            let word = unsafe { message.body() }.downcast::<NSNumber>().map(|n| n.intValue()).unwrap_or(0);
             if let Some(web) = unsafe { message.webView() } {
-                heard(&web, word);
+                match u32::try_from(word) {
+                    Ok(word) => heard(&web, word),
+                    // The user did something in it.
+                    Err(_) => crate::app::dispatch(crate::app::Event::Touched(Retained::as_ptr(&web) as usize)),
+                }
             }
             let mouse = NSNumber::new_bool(MOUSE.get());
             reply.call((Retained::as_ptr(&mouse) as *mut AnyObject, std::ptr::null_mut()));
@@ -114,11 +118,15 @@ fn ear(mtm: MainThreadMarker) -> Retained<Ear> {
     EAR.with(|e| e.get_or_init(|| unsafe { msg_send![Ear::alloc(mtm), init] }).clone())
 }
 
+/// Where Dim's own scripts run in a page, which neither sees nor hears them.
+pub fn world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
+    unsafe { WKContentWorld::worldWithName(ns_string!("dim-wheel"), mtm) }
+}
+
 /// Have the pages of this controller say what the wheel does in them.
 pub fn listen(controller: &WKUserContentController, mtm: MainThreadMarker) {
     unsafe {
-        // Its own world: the page neither sees nor hears any of this.
-        let world = WKContentWorld::worldWithName(ns_string!("dim-wheel"), mtm);
+        let world = world(mtm);
         let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
             WKUserScript::alloc(mtm),
             &NSString::from_str(include_str!("wheel.js")),

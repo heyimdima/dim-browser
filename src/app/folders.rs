@@ -55,8 +55,7 @@ impl App {
     pub(super) fn delete_folder(&mut self, id: u32) {
         for tab in &mut self.w.tabs {
             if tab.folder == Some(id) {
-                tab.folder = None;
-                tab.home = None;
+                (tab.folder, tab.home, tab.home_title) = (None, None, None);
             }
         }
         self.w.folders.retain(|f| f.id != id);

@@ -4,18 +4,21 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.7.5</title>
-      <pubDate>Fri, 25 Dec 2026 09:36:30 +0000</pubDate>
-      <sparkle:version>0.7.5</sparkle:version>
-      <sparkle:shortVersionString>0.7.5</sparkle:shortVersionString>
+      <title>Dim 0.7.6</title>
+      <pubDate>Fri, 25 Dec 2026 10:18:32 +0000</pubDate>
+      <sparkle:version>0.7.6</sparkle:version>
+      <sparkle:shortVersionString>0.7.6</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul>
-<li><b>Every window comes back.</b> If you quit with several windows open, those with only tabs in them could be gone the next time. The version you have now still does this as it quits: before you update, move the tabs you need into one window.</li>
-<li><b>Downloads keep what they have.</b> If a server is busy when you resume a download, the part you already have stays, and you can try again later.</li>
-<li><b>An error is not a file.</b> When a server refuses a download, Dim says so. It no longer saves the server’s message under the file’s name.</li>
-<li><b>No download gets stuck at its end.</b> One that was paused just as everything had arrived could stay unfinished or end up empty.</li>
+<li><b>Dim asks before you lose what you typed.</b> Closing a tab or a window, or quitting, asks first when a page has unsaved changes.</li>
+<li><b>Links to other apps work.</b> A click on a mail address opens your mail app. Zoom, phone and other links ask first, and the page stays where it is.</li>
+<li><b>Passwords in addresses are not kept.</b> An address like name:password@site signs you in, and the password is no longer shown or written to your history. One that is in your history already stays until you clear it.</li>
+<li><b>History knows every page.</b> Sites that go from page to page without loading one, like YouTube, are now in your history page by page, and come back where you were.</li>
+<li><b>More addresses open when you type them.</b> Such as münchen.de or [::1]:8080, which used to become a search.</li>
+<li><b>No empty tabs after downloads.</b> A download link that opens a new tab leaves none behind.</li>
+<li><b>Split view recovers both pages.</b> If the page beside the one you use crashes, it loads again.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.7.5/Dim.dmg" sparkle:edSignature="mPFt6E8dkUNQhAWk3Jq07P3bGJ1JBY9Wc/RyU3yU/rakQOAz9ryXUB+I5ZvieNxau5W7iYEeDaegG8Qp5X8fCg==" length="6173351" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.7.6/Dim.dmg" sparkle:edSignature="/0ib3RHZqgEh0b73QZ5k8J8czpMqdDQiyAuBLkMaWBTcH3KsIlYuBvQ5Mcqov9Or/6LTazrUIHqbqrw6Lqj6Cw==" length="6211225" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

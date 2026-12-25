@@ -72,6 +72,19 @@ pub fn classify(raw: &str) -> Input {
     }
     // host[:port][/path...]
     let host_port = s.split(['/', '?', '#']).next().unwrap_or("");
+    // name:password@host, which must not end up at a search engine. (An
+    // address with a name only is somebody's mail.)
+    if let Some((login, _)) = host_port.rsplit_once('@').filter(|(l, _)| l.contains(':') && !lower.starts_with("mailto:"))
+        && let Input::Url(url) = classify(&s[login.len() + 1..])
+        && let Some((scheme, rest)) = url.split_once("://") {
+            return Input::Url(format!("{scheme}://{login}@{rest}"));
+        }
+    // [::1]:8080
+    if let Some((ip, port)) = host_port.strip_prefix('[').and_then(|h| h.split_once(']'))
+        && ip.parse::<std::net::Ipv6Addr>().is_ok()
+        && (port.is_empty() || port.strip_prefix(':').is_some_and(|p| p.parse::<u16>().is_ok())) {
+            return Input::Url(format!("http://{s}"));
+        }
     let host = host_port.rsplit_once(':').map_or(host_port, |(h, port)| {
         if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
             h
@@ -83,11 +96,13 @@ pub fn classify(raw: &str) -> Input {
     if host_lower == "localhost" || host_lower.ends_with(".localhost") || is_ipv4(host) {
         return Input::Url(format!("http://{s}"));
     }
+    let host = host.strip_suffix('.').unwrap_or(host);
     if let Some((_, tld)) = host.rsplit_once('.') {
+        // (In any script: "münchen.de".)
         let labels_ok = host.split('.').all(|l| {
-            !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '-')
         });
-        if labels_ok && tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()) {
+        if labels_ok && tld.chars().count() >= 2 && (tld.chars().all(char::is_alphabetic) || tld.starts_with("xn--")) {
             return Input::Url(format!("https://{s}"));
         }
     }
@@ -150,6 +165,17 @@ pub fn without_site<'a>(title: &'a str, url: &str) -> &'a str {
     title
 }
 
+/// An address without the name and password that may be in it. They sign in
+/// once; nothing of Dim's shows or keeps them.
+pub fn without_login(url: String) -> String {
+    let Some((scheme, rest)) = url.split_once("://").filter(|(s, _)| ["http", "https"].contains(&s.to_ascii_lowercase().as_str())) else { return url };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    match rest[..end].rfind('@') {
+        Some(at) => format!("{scheme}://{}", &rest[at + 1..]),
+        None => url,
+    }
+}
+
 pub fn display_url(url: &str) -> String {
     short_url(url).to_string()
 }
@@ -182,6 +208,12 @@ mod tests {
         assert_eq!(classify("127.0.0.1:8080/x"), Input::Url("http://127.0.0.1:8080/x".into()));
         assert_eq!(classify("https://a.b/c d"), Input::Url("https://a.b/c d".into()));
         assert_eq!(classify("about:blank"), Input::Url("about:blank".into()));
+        for (typed, url) in [("münchen.de/a", "https://münchen.de/a"), ("пример.рф", "https://пример.рф"), ("a.xn--p1ai", "https://a.xn--p1ai"), ("example.com.", "https://example.com."), ("[::1]:80/x", "http://[::1]:80/x"), ("[::1]", "http://[::1]"), ("me:pw@example.com/x", "https://me:pw@example.com/x"), ("me:pw@localhost:3000", "http://me:pw@localhost:3000")] {
+            assert_eq!(classify(typed), Input::Url(url.into()));
+        }
+        for (with, without) in [("https://me:p@ss@a.example/x@y", "https://a.example/x@y"), ("http://a.example/@me?a=b@c", "http://a.example/@me?a=b@c"), ("http://me@a.example", "http://a.example"), ("mailto:me@a.example", "mailto:me@a.example")] {
+            assert_eq!(without_login(with.into()), without);
+        }
         assert_eq!(classify(":3000"), Input::Url("http://localhost:3000".into()));
         assert_eq!(classify(":8080/api?x=1"), Input::Url("http://localhost:8080/api?x=1".into()));
     }
@@ -191,6 +223,9 @@ mod tests {
         assert_eq!(classify("rust lifetimes"), Input::Search("rust lifetimes".into()));
         assert_eq!(classify("hello"), Input::Search("hello".into()));
         assert_eq!(classify("v1.2"), Input::Search("v1.2".into()));
+        for s in ["me@example.com", "mailto:me@example.com", "a:b@c", "[1]:2", "wow...", "etc.", "3.14"] {
+            assert_eq!(classify(s), Input::Search(s.into()));
+        }
         assert_eq!(
             Input::Search("a&b c".into()).to_url(),
             format!("{SEARCH_URL}a%26b+c")

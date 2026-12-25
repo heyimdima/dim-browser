@@ -96,4 +96,16 @@
   }, { capture: true, passive: true });
 
   if (top) tell(FRESH);
+
+  // Once the user has done something here, closing the page may lose that.
+  let touched = false;
+  const touch = e => {
+    // (Not the shortcut that closes it.)
+    if (!e.isTrusted || e.metaKey || touched) return;
+    touched = true;
+    port.postMessage(-1).catch(() => {});
+  };
+  for (const kind of ['pointerdown', 'keydown', 'input']) addEventListener(kind, touch, { capture: true, passive: true });
+  // Back again as it was left.
+  addEventListener('pageshow', e => { if (e.persisted && touched) port.postMessage(-1).catch(() => {}); });
 })();

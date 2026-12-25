@@ -18,6 +18,13 @@ pub(super) struct Nav {
     own: Option<Own>,
     /// A web page opened this tab and may still be able to script it.
     pub(super) popup: bool,
+    /// A page opened this tab, by script or by a link.
+    pub(super) by_page: bool,
+    /// The user clicked or typed in the page on screen.
+    pub(super) touched: bool,
+    /// Where it was when it had loaded, or went from there without loading
+    /// another: its place in the list of pages, and its address.
+    at: Option<(Retained<WKBackForwardListItem>, String)>,
     /// The bad certificate the error page offers to accept.
     offer: Option<Offer>,
     /// The user chose to stay on the page: WebKit goes on "loading" the one
@@ -89,7 +96,14 @@ fn showing(web: &WKWebView) -> String {
     let url: Option<Retained<NSURL>> = unsafe {
         if web.respondsToSelector(sel!(_committedURL)) { msg_send![web, _committedURL] } else { web.URL() }
     };
-    url.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default()
+    url.and_then(|u| u.absoluteString()).map(|s| omnibox::without_login(s.to_string())).unwrap_or_default()
+}
+
+/// Is it another part of the same page that this address leads to? (Not when
+/// a site keeps its pages apart that way: "#/inbox".)
+fn same_page(was: &str, now: &str) -> bool {
+    let (a, b) = (was.split_once('#').unwrap_or((was, "")), now.split_once('#').unwrap_or((now, "")));
+    a.0 == b.0 && !a.1.starts_with(['/', '!']) && !b.1.starts_with(['/', '!'])
 }
 
 /// The host of the page a web view is showing.
@@ -99,7 +113,7 @@ pub fn page_host(web: &WKWebView) -> String {
 
 /// Where a web view is going, or is.
 fn heading(web: &WKWebView) -> String {
-    unsafe { web.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default()
+    unsafe { web.URL() }.and_then(|u| u.absoluteString()).map(|s| omnibox::without_login(s.to_string())).unwrap_or_default()
 }
 
 fn is(nav: &Option<Retained<WKNavigation>>, ptr: usize) -> bool {
@@ -126,11 +140,37 @@ impl Tab {
         self.nav.asked = None;
         self.nav.blocked = 0;
         self.nav.blocked_url = None;
+        self.nav.touched = false;
+        self.nav.at = None;
     }
 
     /// The page on screen, unless it is blank or Dim's own.
     pub(super) fn site_showing(&self) -> Option<String> {
         self.web.as_ref().map(|web| showing(web)).filter(|u| !u.is_empty() && !u.starts_with("about:") && !u.starts_with("dim:"))
+    }
+
+    /// The page has loaded.
+    pub(super) fn arrived(&mut self) {
+        let item = self.web.as_ref().and_then(|web| unsafe { web.backForwardList().currentItem() });
+        self.nav.at = item.zip(self.site_showing());
+    }
+
+    /// The page went to another address without loading one, as many sites do
+    /// from page to page: that address, and whether it is another page rather
+    /// than a new address for this one.
+    pub(super) fn moved_within(&mut self) -> Option<(String, bool)> {
+        let (item, was) = self.nav.at.as_ref()?;
+        let now = self.site_showing().filter(|now| now != was)?;
+        let place = unsafe { self.web.as_ref()?.backForwardList().currentItem() }?;
+        let new = !std::ptr::eq(&*place, &**item) && !same_page(was, &now);
+        self.nav.at = Some((place, now.clone()));
+        Some((now, new))
+    }
+
+    /// Did no page ever come up in it? (A page that opened it may still have
+    /// written something there.)
+    pub(super) fn is_empty(&self) -> bool {
+        self.nav.own.is_none() && self.pending.is_none() && self.web.as_ref().is_some_and(|web| ["", "about:blank"].contains(&showing(web).as_str()) && unsafe { web.backForwardList().currentItem() }.is_none())
     }
 
     /// Should its address come with a warning?
@@ -227,7 +267,7 @@ impl App {
         let tab = &mut self.w.tabs[i];
         tab.pending = None;
         tab.nav.stayed = false;
-        tab.url = url.to_string();
+        tab.url = omnibox::without_login(url.to_string());
         if let Some(u) = NSURL::URLWithString(&ns(url)) {
             tab.nav.asked = unsafe { web.loadRequest(&NSURLRequest::requestWithURL(&u)) };
         }
@@ -311,6 +351,8 @@ impl App {
         }
         let at = tab.web.as_ref().map(|web| showing(web)).unwrap_or_default();
         crate::dialogs::unmute(ptr, Some(&host_of(&at)));
+        tab.nav.touched = false;
+        tab.nav.at = None;
         tab.nav.blocked = 0;
         tab.nav.blocked_url = None;
         match &mut tab.nav.own {
@@ -349,7 +391,7 @@ impl App {
         if tab.nav.asked.is_some() && !ours || tab.nav.own.as_ref().is_some_and(|o| o.coming.is_some()) {
             return;
         }
-        let shown = if url.is_empty() { tab.url.clone() } else { url };
+        let shown = if url.is_empty() { tab.url.clone() } else { omnibox::without_login(url) };
         // Bad date, untrusted, unknown root, not yet valid.
         let bad = (-1204..=-1201).contains(&code);
         tab.leave_own();
@@ -388,7 +430,8 @@ impl App {
     pub(super) fn crashed(&mut self, ptr: usize) {
         crate::dialogs::dismiss(ptr);
         let Some(i) = self.index_of_web(ptr) else { return };
-        let (shown, now) = (i == self.w.active, Instant::now());
+        // (Both pages of a split are on screen.)
+        let (shown, now) = (self.on_screen().contains(&i), Instant::now());
         let tab = &mut self.w.tabs[i];
         if tab.pending.is_some() {
             return;
@@ -459,6 +502,15 @@ mod tests {
         assert_eq!(secure_site("https://a.example:8443"), Some(("a.example".into(), 8443)));
         assert_eq!(secure_site("https://[::1]:8443/"), Some(("::1".into(), 8443)));
         assert_eq!(secure_site("http://a.example/"), None);
+    }
+
+    #[test]
+    fn parts_of_a_page_are_not_pages() {
+        assert!(same_page("https://a.example/x", "https://a.example/x#part"));
+        assert!(same_page("https://a.example/x#one", "https://a.example/x#two"));
+        assert!(!same_page("https://a.example/x", "https://a.example/y"));
+        assert!(!same_page("https://a.example/#/inbox", "https://a.example/#/sent"));
+        assert!(!same_page("https://a.example/", "https://a.example/#!/sent"));
     }
 
     #[test]

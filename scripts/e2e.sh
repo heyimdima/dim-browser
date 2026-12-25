@@ -203,6 +203,20 @@ check "a page that crashes behind another sleeps" "True $W/two?crash home" "$(j 
 q cmd close-tab; q cmd last-tab; until_is "a['title']+str(a['loading'])" twoFalse 5
 check "and wakes when it is shown" "two False" "$(j "a['title']+' '+str(a['sleeping'])")"
 q cmd close-tab
+# Beside another page it is on screen too.
+q open "$W/two?left"; loaded; q cmd split-view; q settext "$W/two?right"; q key enter; until_is "a['url']" "$W/two?right" 5; loaded
+left() { j "next(($1) for t in T if t['url']=='$W/two?left')"; }
+WAS=$(left "t['process']"); kill -9 "$WAS" 2>/dev/null; sleep 0.5; until_is "next((t['process'] not in (0,$WAS) and not t['loading']) for t in T if t['url']=='$W/two?left')" True 6
+check "the other page of a split loads again when it crashes" "True two $W/two?right" "$(left "str(t['process'] not in (0,$WAS) and not t['sleeping'])+' '+t['title']") $(j "a['url']")"
+q cmd close-tab; q cmd close-tab
+# Sites that go from page to page without loading one.
+q open "$W/two?app"; loaded; q eval "(history.pushState({},'','/inner?first'),document.title='inside',1)"; until_is "a['title']" inside 5
+q eval "(history.replaceState({},'','/inner?second'),history.pushState({},'','/inner?second#part'),1)"
+n=100; until grep -qs "inner?second#part" "$DIM_DATA_DIR/session.json" || [ $n -eq 0 ]; do sleep 0.1; n=$((n-1)); done
+check "where a site went by itself is saved" yes "$(grep -qs "inner?second#part" "$DIM_DATA_DIR/session.json" && echo yes || echo no)"
+n=100; until grep -qs "inner?first" "$DIM_DATA_DIR/history.json" || [ $n -eq 0 ]; do sleep 0.1; n=$((n-1)); done
+check "and is in the history, but not each new address for it" "1 0" "$(grep -o "inner?first" "$DIM_DATA_DIR/history.json" | wc -l | tr -d ' ') $(grep -o "inner?second#part" "$DIM_DATA_DIR/history.json" | wc -l | tr -d ' ')"
+q cmd close-tab
 fi
 
 if section links; then
@@ -256,6 +270,24 @@ q cmd prev-tab; check "the page that opened it cannot look inside" '"kept out"' 
 q eval "send('$W/two'), 1"; q cmd last-tab; until_is "a['title']" two 5
 check "what that page puts there comes with its own address" "$W/two 127.0.0.1:$PORT/two" "$(j "a['url']+' '+s['status']['address']")"
 q cmd close-tab; q cmd close-tab
+# Links for other apps. (In tests none is opened.)
+opened() { grep -c "would open $1" "$TMP/dim.log"; }
+q open "$W/links.html"; loaded; N=$(j "len(T)"); press mail; sleep 0.5
+check "a mail address goes to the mail app, and the page stays" "1 $N $W/links.html None" "$(opened mailto:someone@mail.test) $(j "str(len(T))+' '+a['url']+' '+str(s['dialog'])")"
+press app; until_is "bool(s['dialog'])" True 5
+check "another app is asked about first" "Open “Other App”? Open Cancel 0" "$(j "s['dialog']['title']+' '+' '.join(s['dialog']['buttons'])") $(opened dimtest-x:join)"
+q dialog 0; until_is "s['dialog']" None 5; until_is "len(T)" "$N" 5
+check "then it opens, and leaves no empty tab" "1 $N $W/links.html" "$(opened dimtest-x:join) $(j "str(len(T))+' '+a['url']")"
+q eval "setTimeout(()=>location.href='dimtest-x:itself',50), 1"; until_is "bool(s['dialog'])" True 5; q dialog 1; until_is "s['dialog']" None 5
+check "a page that sends you there has to ask" "0 $W/links.html" "$(opened dimtest-x:itself) $(j "a['url']")"
+press noapp; until_is "'no app here' in s['status']['info']" True 5
+check "without such an app the page stays too" "no app here opens “dim-nobody” links $W/links.html" "$(j "s['status']['info']+' '+a['url']")"
+q open "$W/attacker.html"; loaded
+q eval "later(()=>{const f=document.createElement('iframe');document.body.append(f);f.src='mailto:nobody@mail.test'}), 1"; sleep 2
+check "a frame cannot do it by itself" "0 None" "$(opened mailto:nobody@mail.test) $(j "s['dialog']")"
+q eval "(w=>{w.document.write('<p>written');w.location='$W/attach?written';window.w=w})(window.open('')), 1"; sleep 1.2
+check "a window with something written in it stays, whatever it downloads" '"written"' "$(ev "document.body.innerText.trim()")"
+q cmd close-tab; q cmd close-tab; q cmd close-tab
 fi
 
 if section wheel; then
@@ -319,6 +351,10 @@ q open "$W/upload.html"; loaded
 q eval "document.getElementById('f').click(), 1"; until_is "a['title']" "picked:upload-me.txt"
 check "file upload picks a file" "picked:upload-me.txt" "$(j "a['title']")"
 q cmd close-tab
+q open "http://dim:secret@localhost:$PORT/auth?named"; until_is "a['title']" "secret page"; q open "$W/two?kept"; loaded
+n=100; until grep -qs "two?kept" "$DIM_DATA_DIR/history.json" || [ $n -eq 0 ]; do sleep 0.1; n=$((n-1)); done
+check "a password in an address signs in, and is not kept or shown" "secret page http://localhost:$PORT/auth?named 0" "$(j "next(t['title']+' '+t['url'] for t in T if 'named' in t['url'])") $(cat "$DIM_DATA_DIR"/*.json | grep -c "dim:secret")"
+q cmd close-tab; q cmd close-tab
 q open "$W/auth"; until_is "a['title']" "secret page"
 check "HTTP sign-in" "secret page" "$(j "a['title']")"
 q cmd close-tab
@@ -389,6 +425,37 @@ check "Stay keeps it, and its address" "unsaved $W/unsaved.html False" "$(j "a['
 q cmd open-location; q settext "$W/two"; q key enter; until_is "bool(s['dialog'])" True 5; q dialog 0; until_is "a['title']" two 5
 check "Leave leaves" two "$(j "a['title']")"
 q cmd close-tab
+# Closing it asks as well.
+typed() { q open "$W/unsaved.html"; loaded; q eval "(document.getElementById('t').focus(),document.execCommand('insertText',false,'hi'),1)"; sleep 0.3; }
+q open "$W/unsaved.html"; loaded; N=$(j "len(T)"); q cmd close-tab; sleep 0.7
+check "a page nothing was typed in closes at once" "$((N-1)) None" "$(j "str(len(T))+' '+str(s['dialog'])")"
+typed; q cmd close-tab; until_is "bool(s['dialog'])" True 5
+check "closing a tab with unsaved changes asks" "$N Leave this page? Leave Stay" "$(j "str(len(T))+' '+s['dialog']['title']+' '+' '.join(s['dialog']['buttons'])")"
+q dialog 1; sleep 0.4
+check "Stay keeps the tab and what was typed" "$N unsaved \"hi\"" "$(j "str(len(T))+' '+a['title']") $(ev "document.getElementById('t').value")"
+q cmd new-tab; q settext "$W/two"; q key enter; until_is "a['title']" two 5; q cmd close-other-tabs; until_is "bool(s['dialog'])" True 5
+check "a tab behind is shown when it asks" "unsaved" "$(j "a['title']")"
+q dialog 1; sleep 0.3
+q quit; until_is "bool(s['dialog'])" True 5
+check "quitting asks" "Quit Dim? Quit Stay" "$(j "s['dialog']['title']+' '+' '.join(s['dialog']['buttons'])")"
+q dialog 1; sleep 0.5
+check "and Dim stays" unsaved "$(j "a['title']")"
+q cmd close-tab; until_is "bool(s['dialog'])" True 5; N=$(j "len(T)"); q dialog 0; until_is "len(T)" $((N-1)) 5
+check "Leave closes the tab" "$((N-1)) None" "$(j "str(len(T))+' '+str(s['dialog'])")"
+FIRST=$(j "s['window']['number']"); q window new; sleep 0.6; typed; q window close; until_is "bool(s['dialog'])" True 5
+check "closing a window asks" "2 Close this window?" "$(j "str(s['windows']['count'])+' '+s['dialog']['title']")"
+q dialog 0; until_is "s['windows']['count']" 1 5
+check "and closes it" 1 "$(j "s['windows']['count']")"
+q window focus "$FIRST"
+# Several are asked about one after another.
+typed; typed; q cmd new-tab; q settext "$W/two"; q key enter; until_is "a['title']" two 5; N=$(j "len(T)"); q cmd close-other-tabs; until_is "bool(s['dialog'])" True 5; sleep 0.6
+ONE=$(j "a['id']"); q dialog 0; until_is "a['id']!=$ONE and bool(s['dialog'])" True 5
+check "each question comes over its own page" "unsaved Leave this page?" "$(j "a['title']+' '+s['dialog']['title']")"
+q dialog 0; until_is "sum(t['title']=='unsaved' for t in T)" 0 5
+check "and both are closed" "0 None" "$(j "str(sum(t['title']=='unsaved' for t in T))+' '+str(s['dialog'])")"
+# A page that hangs cannot answer.
+typed; N=$(j "len(T)"); q eval "setTimeout(()=>{const t=Date.now();while(Date.now()-t<4000);},50), 1"; sleep 0.3; q cmd close-tab; until_is "len(T)" $((N-1)) 2
+check "a page that hangs closes all the same" $((N-1)) "$(j "len(T)")"
 fi
 
 if section downloads; then
@@ -405,6 +472,9 @@ n=40; until [ -f "$DIM_DOWNLOAD_DIR/attached.txt" ] || [ $n -eq 0 ]; do sleep 0.
 check "the tab does not stay at a download's address" "" "$(j "a['url']")"
 check "attachment response is saved" attached "$(cat "$DIM_DOWNLOAD_DIR/attached.txt" 2>/dev/null)"
 check "downloads are listed" True "$(j "any(d[0]=='attached.txt' for d in s['downloads'])")"
+q cmd close-tab
+q open "$W/links.html"; loaded; N=$(j "len(T)"); press dlblank; until_is "s['downloads'][0][0]" "attached (2).txt" 6; until_is "len(T)" "$N" 4
+check "a download from a link for a new tab leaves none behind" "attached (2).txt $N $W/links.html attached" "$(j "s['downloads'][0][0]+' '+str(len(T))+' '+a['url']") $(cat "$DIM_DOWNLOAD_DIR/attached (2).txt")"
 q cmd close-tab
 q open "$W/slow"; until_is "len(s['downloading'])" 1
 until_is "s['downloading'][0][1] not in ('', '0%')" True 6
@@ -858,6 +928,12 @@ ACTIVE=$(j "a['id']")
 q click close "$(two)"; sleep 0.3
 check "closing it again takes it out of the folder" "-1 $KEPT" "$(two) $(j "sum(1 for t in T if t['folder'])")"
 check "without leaving the page on show" "$ACTIVE" "$(j "a['id']")"
+# A tab that was in a folder has its own name again.
+q open "$W/two?named"; loaded; q folder new Gone; q folder put "$(j "next(i for i,t in enumerate(T) if t['active'])")" "$(j "s['folders'][-1]['id']")"
+q eval "location.href='/',1"; until_is "a['title']" home 5; loaded; q folder delete "$(j "s['folders'][-1]['id']")"
+AT=$(j "a['id']"); q cmd new-tab; q settext "$W/two?after"; q key enter; until_is "a['title']" two 5; q cmd sleep-other-tabs; sleep 0.6
+check "a tab asleep is called what it shows, not what its folder kept" "True home $W/" "$(j "next(str(t['sleeping'])+' '+t['title']+' '+t['url'] for t in T if t['id']==$AT)")"
+q cmd close-tab; q click close "$(j "next(i for i,t in enumerate(T) if t['id']==$AT)")"; sleep 0.3
 # Every tab of a space inside one closed folder: nothing to step through.
 q space new Filed; BLANK=$(j "a['id']")
 q open "$W/two?1"; loaded; q open "$W/two?2"; loaded

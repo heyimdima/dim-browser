@@ -295,6 +295,9 @@ impl App {
             }
             Command::CopyUrl | Command::CopyMarkdownLink => {
                 if let Some(tab) = self.w.tabs.get(self.w.active) {
+                    if tab.url.is_empty() {
+                        return self.set_notice("no address here to copy");
+                    }
                     let text = if cmd == Command::CopyUrl { tab.url.clone() } else { format!("[{}]({})", tab.title, tab.url) };
                     let pb = NSPasteboard::generalPasteboard();
                     pb.clearContents();
@@ -378,7 +381,9 @@ impl App {
                 for i in 0..self.w.tabs.len() {
                     let t = &self.w.tabs[i];
                     if !shown.contains(&i) && t.space == space && t.pending.is_none() && !t.url.is_empty() && t.internal.is_none() {
-                        self.unload(i);
+                        if !self.ask_first(Leaving::Sleep(self.w.tabs[i].id)) {
+                            self.unload(i);
+                        }
                         slept += 1;
                     }
                 }

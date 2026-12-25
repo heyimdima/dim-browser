@@ -52,6 +52,7 @@ mod spaces;
 mod split;
 mod tabs;
 mod testing;
+mod unsaved;
 mod window;
 
 use ink_ui::{Ink, InkDef, InkSession, InkUi};
@@ -76,6 +77,7 @@ pub use downloads::download_target;
 pub use naming::NAMING;
 pub use navigation::{cert_accepted_for, cert_allowed, own_page_expected, page_host};
 pub use spaces::pick;
+pub use unsaved::Leaving;
 pub use tabs::{bring_to_front, extension_tab, popup_tab, private_window};
 pub use window::{addresses, should_close, should_quit, shutdown, start};
 
@@ -235,6 +237,16 @@ pub enum Event {
     /// A page wanted a new tab (its address) without the user doing anything.
     PopupBlocked(usize, String),
     Closed(usize),
+    /// The user clicked or typed in a page.
+    Touched(usize),
+    /// Which tabs have something unsaved, of what is about to be closed; and
+    /// that it may be.
+    Unsaved(Leaving, Vec<u32>),
+    Leave(Leaving),
+    /// What a page asked for did not come up in it: it went to another app.
+    LeftEmpty(usize),
+    /// And there is nothing else in it.
+    Emptied(usize),
     Layout,
     /// What was seen to leave is out of sight: the palette; the page (its web
     /// view) that was there before; what a drop was falling on.
@@ -565,6 +577,8 @@ pub struct App {
     quit_answer: bool,
     /// Everything is saved and Dim is about to be gone.
     over: bool,
+    /// The user was asked about unsaved pages, or there are none.
+    may_quit: bool,
     context_menu: Option<Retained<NSMenu>>,
     next_id: u32,
     icons: HashMap<String, Retained<NSImage>>,
@@ -744,7 +758,7 @@ impl App {
             Event::ExtPopup(action, ctx) => self.show_ext_popup(action, &ctx),
             Event::ExtClose(id) => {
                 if let Some(i) = self.index_of(id) {
-                    self.close_tab(i);
+                    self.close_tab_now(i);
                 }
             }
             Event::Blocked(ptr) => {
@@ -837,9 +851,18 @@ impl App {
             Event::Stayed(ptr) => self.stayed(ptr),
             Event::Closed(ptr) => {
                 if let Some(i) = self.index_of_web(ptr) {
-                    self.close_tab(i);
+                    self.close_tab_now(i);
                 }
             }
+            Event::Touched(ptr) => {
+                if let Some(i) = self.index_of_web(ptr) {
+                    self.w.tabs[i].nav.touched = true;
+                }
+            }
+            Event::Unsaved(what, tabs) => self.unsaved(what, tabs),
+            Event::Leave(what) => self.leave(what),
+            Event::LeftEmpty(ptr) => self.left_empty(ptr),
+            Event::Emptied(ptr) => self.emptied(ptr),
             Event::Layout => self.layout(),
             Event::PaletteGone => self.palette_gone(),
             Event::PageGone(web) => self.page_gone(web),

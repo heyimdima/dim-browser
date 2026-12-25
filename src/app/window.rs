@@ -648,6 +648,7 @@ pub fn start(mtm: MainThreadMarker, app: &NSApplication, t0: Instant) {
         private_used: false,
         quit_answer: true,
         over: false,
+        may_quit: false,
         context_menu: None,
         next_id: 1,
         icons: HashMap::new(),
@@ -759,6 +760,10 @@ fn logging_out() -> bool {
 /// downloads would be lost, so ask first, and then stop them in a way that
 /// lets them go on next time.
 pub fn should_quit(mtm: MainThreadMarker) -> NSApplicationTerminateReply {
+    // (Not when the Mac shuts down: that would be off, and nobody there.)
+    if !logging_out() && with_app(|app| app.ask_first(Leaving::Quit)) == Some(true) {
+        return NSApplicationTerminateReply::TerminateCancel;
+    }
     let running = with_app(|app| app.running_count()).unwrap_or(0);
     if running == 0 {
         return NSApplicationTerminateReply::TerminateNow;
@@ -792,12 +797,13 @@ fn quit_anyway(mtm: MainThreadMarker, running: usize) -> bool {
 
 /// May the user close this window? Closing the last one quits Dim, and it
 /// must still be there if they would rather keep downloading.
-pub fn should_close(mtm: MainThreadMarker) -> bool {
+pub fn should_close(mtm: MainThreadMarker, window: isize) -> bool {
     let wait = with_app(|app| app.others.is_empty() && app.running_count() > 0).unwrap_or(false);
     if wait {
         request_quit(mtm);
+        return false;
     }
-    !wait
+    with_app(|app| app.ask_first(Leaving::Window(window))) != Some(true)
 }
 
 impl App {
@@ -903,7 +909,7 @@ impl App {
         let web = |ptr: usize| move |t: &Tab| t.holds(ptr);
         let tab = |id: u32| move |t: &Tab| t.id == id;
         let placed = match &ev {
-            Event::Finished(p) | Event::Crashed(p) | Event::Stayed(p) | Event::Closed(p) | Event::Blocked(p) => self.locate(web(*p)),
+            Event::Finished(p) | Event::Crashed(p) | Event::Stayed(p) | Event::Closed(p) | Event::Touched(p) | Event::LeftEmpty(p) | Event::Emptied(p) | Event::Blocked(p) => self.locate(web(*p)),
             Event::NavStarted(p, _) | Event::NavCommitted(p, _) | Event::PopupBlocked(p, _) => self.locate(web(*p)),
             Event::Internal { web: p, .. } | Event::Failed { web: p, .. } | Event::OpenFrom { web: p, .. } => self.locate(web(*p)),
             Event::Web(id) | Event::IconUrl(id, _) | Event::ExtLoad(id, _) | Event::ExtActivate(id) | Event::ExtClose(id) => self.locate(tab(*id)),
