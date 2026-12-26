@@ -33,6 +33,10 @@ pub(super) struct Drawer {
 /// the page.)
 const ROUND: f64 = 12.0;
 
+/// It takes the whole width of a page of which less than this would be left
+/// beside it.
+const SLIVER: f64 = 40.0;
+
 thread_local! {
     /// The windows with an open one, so that keys are only looked at then.
     static OPEN: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
@@ -90,6 +94,8 @@ struct Place {
     hangs: bool,
     /// Its right side is the page's: no edge there, it runs into the margin.
     flush: bool,
+    /// So is its left side: the page is hardly wider.
+    full: bool,
 }
 
 impl Place {
@@ -117,11 +123,16 @@ impl Place {
             unsafe { CGMutablePath::add_curve_to_point(p, none, ax, ay, bx, by, x, y) };
         };
         let (c, e) = (PAGE_RADIUS, ROUND - o);
-        let (x, d) = at(l - c, y(o));
-        unsafe { CGMutablePath::move_to_point(p, none, x, d) };
-        turn(l - c, o, l, o, l, o + c);
-        line(l, end - e);
-        turn(l, end - e, l, end, l + e, end);
+        let start = |x: f64, d: f64| { let (x, y) = at(x, y(d)); unsafe { CGMutablePath::move_to_point(p, none, x, y) } };
+        if self.full {
+            start(l, end + c);
+            turn(l, end + c, l, end, b.origin.x + c, end);
+        } else {
+            start(l - c, o);
+            turn(l - c, o, l, o, l, o + c);
+            line(l, end - e);
+            turn(l, end - e, l, end, l + e, end);
+        }
         if self.flush {
             // Round the page's own corner and off along the margin.
             let r = b.origin.x + b.size.width;
@@ -141,7 +152,12 @@ impl Place {
             }
         }
         if let Some(i) = into {
-            line(l - c, -i);
+            if self.full {
+                line(b.origin.x - i, -i);
+                line(b.origin.x - i, end + c);
+            } else {
+                line(l - c, -i);
+            }
             CGMutablePath::close_subpath(p);
         }
         path
@@ -276,7 +292,11 @@ impl App {
         }
         let hangs = matches!(panel, Panel::Space(_));
         let y = if hangs { page.origin.y } else { all.height - STATUS_H - size.height };
-        Some(Place { body: rect(x, y, size.width, size.height), hangs, flush })
+        let full = flush && x > page.origin.x && x - page.origin.x < SLIVER;
+        if full {
+            x = page.origin.x;
+        }
+        Some(Place { body: rect(x, y, if full { page_right - x } else { size.width }, size.height), hangs, flush, full })
     }
 
     /// Its shape over the page, where the ink needs calming under its words
@@ -293,7 +313,7 @@ impl App {
         }
         // A sliding sidebar would leave it behind.
         let Some(place) = self.drawer_place().filter(|_| !self.in_motion) else { return self.close_drawer() };
-        let (size, c) = (place.body.size, PAGE_RADIUS);
+        let (size, c, inner) = (place.body.size, PAGE_RADIUS, d.size.get().width);
         let (x, y) = (place.body.origin.x, place.body.origin.y);
         CATransaction::begin();
         CATransaction::setDisableActions(true);
@@ -301,7 +321,7 @@ impl App {
         d.view.setFrame(rect(origin.x, origin.y, size.width + 2.0 * c, size.height));
         d.view.setHidden(false);
         for v in d.view.subviews().iter() {
-            v.setFrame(rect(c, 0.0, size.width, size.height));
+            v.setFrame(rect(c + size.width - inner, 0.0, inner, size.height));
         }
         d.line.setPath(Some(&place.outline(0.5, None, |px, py| (px - origin.x, py - origin.y))));
         d.line.setStrokeColor(Some(&white(0.08).CGColor()));

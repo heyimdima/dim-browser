@@ -5,7 +5,7 @@ use super::ink_store::{Inks, Picture};
 use super::*;
 use crate::ink::{self, Studio};
 use objc2::{DefinedClass, define_class};
-use objc2_core_graphics::{CGMutablePath, CGPath};
+use objc2_core_graphics::{CGMutablePath, CGPath, CGPathElement};
 use objc2_quartz_core::{CADisplayLink, CAFrameRateRange, CALayer, CAShapeLayer, CATransaction, CATransform3D, NSValueCATransform3DAdditions};
 
 /// A space's ink, in `spaces.json`. The pictures are `ink/<id>.jpg` (as seen)
@@ -568,6 +568,7 @@ impl InkView {
             a.setFromValue(Some(&squash(0.8)));
             a.setToValue(Some(&squash(1.0)));
         }
+        motion::from_the_start(&a);
         a.setStiffness(420.0);
         a.setDamping(13.0);
         a.setDuration(a.settlingDuration());
@@ -684,12 +685,35 @@ pub fn watch_sight() {
     std::mem::forget(unsafe { center.addObserverForName_object_queue_usingBlock(Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification), None, None, &changed) });
 }
 
+/// The ink on a layer is about to be another: what is there now fades out over
+/// that, under any that still does so already.
+fn fade_from_ink(layer: &CALayer) {
+    let Some(was) = (unsafe { layer.contents() }) else { return };
+    let old = CALayer::new();
+    cover(&old);
+    old.setFrame(layer.bounds());
+    old.setOpacity(0.0);
+    unsafe { old.setContents(Some(&was)) };
+    layer.insertSublayer_atIndex(&old, 0);
+    let gone = old.clone();
+    let done = block2::RcBlock::new(move || gone.removeFromSuperlayer());
+    CATransaction::begin();
+    unsafe { CATransaction::setCompletionBlock(Some(&done)) };
+    old.addAnimation_forKey(&motion::ease("opacity", 1.0, 0.0), Some(ns_string!("dim-was")));
+    CATransaction::commit();
+}
+
 fn cover(layer: &CALayer) {
     layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityResizeAspectFill });
     layer.setMasksToBounds(true);
 }
 
 impl InkUi {
+    /// For tests: does the edge of the bare ink go along with the page's?
+    pub(super) fn edge_moves(&self) -> bool {
+        unsafe { self.veil.animationForKey(ns_string!("dim-veil")) }.is_some()
+    }
+
     pub fn new(mtm: MainThreadMarker, root: &NSView, below: &NSView, peek_shape: &NSView, glass: Vec<Retained<NSView>>) -> Self {
         let make = || {
             let v = NSView::new(mtm);
@@ -799,6 +823,18 @@ fn strength(base: u32) -> f64 {
 
 fn solid([r, g, b]: [f64; 3], alpha: f64) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, alpha)
+}
+
+/// What a path is made of, in order: only between two that are alike in this
+/// can one turn into the other.
+fn steps(path: &CGPath) -> Vec<i32> {
+    unsafe extern "C-unwind" fn note(all: *mut std::ffi::c_void, step: std::ptr::NonNull<CGPathElement>) {
+        // SAFETY: `all` is the list below.
+        unsafe { (*all.cast::<Vec<i32>>()).push(step.as_ref().r#type.0) };
+    }
+    let mut all = Vec::new();
+    unsafe { CGPath::apply(Some(path), (&raw mut all).cast(), Some(note)) };
+    all
 }
 
 impl App {
@@ -1042,7 +1078,25 @@ impl App {
         let around = CGPath::new_copy_by_subtracting_path(Some(&whole), bare.as_deref(), false);
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        ui.veil.setPath(Some(around.as_deref().unwrap_or(&whole)));
+        let around = around.as_deref().unwrap_or(&whole);
+        let was = ui.veil.path();
+        if !was.as_deref().is_some_and(|p| CGPath::equal_to_path(Some(p), Some(around))) {
+            let key = ns_string!("dim-veil");
+            // It goes along with the page's edge, if it is the same page's.
+            let seen = unsafe { ui.veil.presentationLayer() }.and_then(|l| l.downcast::<CAShapeLayer>().ok()).and_then(|l| l.path()).or(was);
+            match seen.filter(|p| self.in_motion && steps(p) == steps(around)) {
+                Some(from) => {
+                    let along = objc2_quartz_core::CABasicAnimation::animationWithKeyPath(Some(ns_string!("path")));
+                    unsafe { along.setFromValue(Some((*from).as_ref())) };
+                    motion::from_the_start(&along);
+                    along.setDuration(MOTION);
+                    along.setTimingFunction(Some(&objc2_quartz_core::CAMediaTimingFunction::functionWithName(unsafe { objc2_quartz_core::kCAMediaTimingFunctionEaseOut })));
+                    ui.veil.addAnimation_forKey(&along, Some(key));
+                }
+                None => ui.veil.removeAnimationForKey(key),
+            }
+            ui.veil.setPath(Some(around));
+        }
         ui.peek_veil.setPath(Some(&whole));
         ui.card.veil.setPath(Some(&whole));
         CATransaction::commit();
@@ -1070,11 +1124,13 @@ impl App {
         }
         let fresh = self.w.ink.shown.is_none();
         CATransaction::begin();
-        // From one ink to another it fades, as spaces slide; else it is just there.
-        CATransaction::setDisableActions(fresh || !self.motion());
-        CATransaction::setAnimationDuration(MOTION);
+        CATransaction::setDisableActions(true);
         let ui = &self.w.ink;
         for l in [&ui.pic, &ui.peek_pic, &ui.card.pic] {
+            // From one ink to another it fades, as spaces slide; else it is just there.
+            if !fresh && pic.is_some() && self.motion() {
+                fade_from_ink(l);
+            }
             unsafe { l.setContents(pic.as_ref().map(|p| p.sheet.contents())) };
         }
         CATransaction::commit();

@@ -4,21 +4,20 @@
     <title>Dim</title>
     <link>https://dimbrowser.com/</link>
     <item>
-      <title>Dim 0.7.6</title>
-      <pubDate>Fri, 25 Dec 2026 10:18:32 +0000</pubDate>
-      <sparkle:version>0.7.6</sparkle:version>
-      <sparkle:shortVersionString>0.7.6</sparkle:shortVersionString>
+      <title>Dim 0.7.7</title>
+      <pubDate>Sat, 26 Dec 2026 03:39:00 +0000</pubDate>
+      <sparkle:version>0.7.7</sparkle:version>
+      <sparkle:shortVersionString>0.7.7</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul>
-<li><b>Dim asks before you lose what you typed.</b> Closing a tab or a window, or quitting, asks first when a page has unsaved changes.</li>
-<li><b>Links to other apps work.</b> A click on a mail address opens your mail app. Zoom, phone and other links ask first, and the page stays where it is.</li>
-<li><b>Passwords in addresses are not kept.</b> An address like name:password@site signs you in, and the password is no longer shown or written to your history. One that is in your history already stays until you clear it.</li>
-<li><b>History knows every page.</b> Sites that go from page to page without loading one, like YouTube, are now in your history page by page, and come back where you were.</li>
-<li><b>More addresses open when you type them.</b> Such as münchen.de or [::1]:8080, which used to become a search.</li>
-<li><b>No empty tabs after downloads.</b> A download link that opens a new tab leaves none behind.</li>
-<li><b>Split view recovers both pages.</b> If the page beside the one you use crashes, it loads again.</li>
+<li><b>The page icon stays put.</b> When a page finished loading, its icon slid into place from off-center. Now it stays where it is.</li>
+<li><b>Switch as fast as you like.</b> If you change tab or space again while a page is still fading, the next fade carries on from what you see. Pages no longer flash, go dark or appear all at once.</li>
+<li><b>A calmer sidebar.</b> The page no longer jumps when the sidebar opens or closes, even if you change your mind halfway.</li>
+<li><b>Tabs change sides quietly.</b> Moving your tabs between the side and the top no longer sends them flying across the window.</li>
+<li><b>Slow pages fade in too.</b> A page that takes a while to answer fades in once there is something to show.</li>
+<li><b>Panels fit small windows.</b> In a small window a side panel takes the full width, with no thin strip of page left beside it.</li>
 </ul>]]></description>
-      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.7.6/Dim.dmg" sparkle:edSignature="/0ib3RHZqgEh0b73QZ5k8J8czpMqdDQiyAuBLkMaWBTcH3KsIlYuBvQ5Mcqov9Or/6LTazrUIHqbqrw6Lqj6Cw==" length="6211225" type="application/octet-stream"/>
+      <enclosure url="https://github.com/heyimdima/dim-browser/releases/download/v0.7.7/Dim.dmg" sparkle:edSignature="MDkHN0nQOtsxSKCJYU0mX/XNvT2YKKnPitualWpl/OeoDuy2Ai/yM+C+laO6BKekCaRDasj/ZBdfapINQn5PBQ==" length="6290614" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

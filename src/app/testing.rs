@@ -126,8 +126,8 @@ impl App {
         if w.held.is_some() || w.drop_space.is_some() {
             out.push("a drag that never ended".into());
         }
-        if !w.leaving.is_empty() || w.under.is_some() || w.fades.is_some() {
-            out.push(format!("left from a fade: {} pages, one under {}, still fading {}", w.leaving.len(), w.under.is_some(), w.fades.is_some()));
+        if !w.leaving.is_empty() || !w.deep.is_empty() || w.under.is_some() || w.fades.is_some() || w.awaited.is_some() {
+            out.push(format!("left from a fade: {} pages, one under {}, still fading {}, awaited {}", w.leaving.len(), w.under.is_some(), w.fades.is_some(), w.awaited.is_some()));
         }
         // Ink is bare behind the pages that show it, and only there.
         let clear = [0, 1].map(|k| on_screen.get(k).is_some_and(|&i| matches!(w.tabs[i].internal, Some("welcome" | "start"))));
@@ -695,6 +695,35 @@ impl App {
                 let color = self.page().and_then(|web| unsafe { web.underPageBackgroundColor() }.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()));
                 format!(r#"{{"ok":true,"value":{:.1}}}"#, color.map_or(-1.0, |c| c.brightnessComponent()))
             }
+            // What is on its way: whether a page is waited for, over the one
+            // before; how many pages of a split are still there under it; how much of it is seen; the color a page left in its
+            // card; how far aside the sidebar is, and if the ink's edge moves.
+            "moving" => {
+                let seen = |v: &NSView, path: &str| v.layer().and_then(|l| unsafe { l.presentationLayer() }).and_then(|l| l.valueForKeyPath(&ns(path))).and_then(|v| v.downcast::<NSNumber>().ok()).map_or(0.0, |n| n.as_f64());
+                let moves = |l: Option<Retained<objc2_quartz_core::CALayer>>, key: &str| l.is_some_and(|l| unsafe { l.animationForKey(&ns(key)) }.is_some());
+                format!(
+                    r#"{{"ok":true,"waiting":{},"under":{},"left":{},"page":{:.2},"card":{:.2},"fill":{},"side":{:.1},"names":{},"edge":{},"deep":{},"blank":{},"flies":{:.1},"old":{},"held":{}}}"#,
+                    self.w.awaited.is_some(),
+                    self.w.under.is_some(),
+                    self.w.leaving.iter().filter(|v| !v.subviews().is_empty()).count(),
+                    self.page().map_or(-1.0, |web| seen(web, "opacity")),
+                    seen(&self.w.content, "opacity"),
+                    moves(self.w.content.layer(), "dim-fill"),
+                    seen(&self.w.sidebar, "transform.translation.x"),
+                    self.w.tabs.iter().any(|t| t.view.title.visibleRect().size.width > 0.0),
+                    self.w.ink.edge_moves(),
+                    self.w.deep.len(),
+                    moves(self.page().and_then(|web| steady::host(web)), "dim-blank"),
+                    // How far a tab, or the icon in it, is from its place.
+                    self.w.tabs.iter().filter(|t| !t.view.pill.isHidden()).flat_map(|t| [t.view.pill.layer(), t.view.icon.layer()]).filter_map(|layer| {
+                        let layer = layer?;
+                        let (now, then) = (unsafe { layer.presentationLayer() }?.position(), layer.position());
+                        Some((now.x - then.x).abs() + (now.y - then.y).abs())
+                    }).fold(0.0, f64::max),
+                    self.w.changed.is_some(),
+                    steady::holds(),
+                )
+            }
             "display-rate" => format!(r#"{{"ok":true,"value":{}}}"#, self.w.window.screen().map(|s| s.maximumFramesPerSecond()).unwrap_or(60)),
             _ => return None,
         })
@@ -809,7 +838,7 @@ impl App {
         // screencapture wants a top-left origin on the main display.
         let screen_h = NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         format!(
-            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"not_secure":{},"info":{}}},"dialog":{},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"space_panel":{},"dragging":{},"naming":{},"folders":{},"spaces":{{"active":{},"drop":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{},"content_w":{},"split":{},"clear":{:?},"drop_side":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"ext_panel":{{"open":{},"rows":{}}},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
+            r#"{{"ok":true,"engine":"webkit","tabs":[{}],"palette":{{"open":{},"find":{},"mode":"{:?}","text":{},"selected":{},"items":[{}]}},"status":{{"address":{},"not_secure":{},"info":{},"cut":{}}},"dialog":{},"updater":{},"update":{},"extensions":{},"ext_items":{},"blocker":{{"on":{},"full_lists":{},"building":{}}},"space_panel":{},"dragging":{},"naming":{},"folders":{},"spaces":{{"active":{},"drop":{},"names":{},"chips":{},"list":{}}},"layout":{{"vertical":{},"sidebar":{},"floating":{},"content_x":{},"content_w":{},"split":{},"clear":{:?},"drop_side":{}}},"downloading":{},"downloads":{},"permissions":{},"app_menu":{},"settings":{{"open":{},"number":{},"pane":{},"panes":{},"extensions":{}}},"config":{},"ext_menu":{},"ext_panel":{{"open":{},"rows":{}}},"dl":{{"button":{},"open":{},"empty":{},"scroll":[{},{}],"rows":{}}},"windows":{{"count":{},"private":{},"numbers":{}}},"window":{{"title":{},"number":{},"bounds":{{"x":{},"y":{},"width":{},"height":{}}}}}}}"#,
             tabs.join(","),
             self.w.palette.open,
             json(&self.w.palette.count.stringValue().to_string()),
@@ -820,6 +849,7 @@ impl App {
             json(&self.w.address_text.stringValue().to_string()),
             self.w.tabs.get(self.w.active).is_some_and(|t| t.warns()),
             json(&self.w.info.stringValue().to_string()),
+            self.w.info.fittingSize().width > self.w.info.frame().size.width + 0.5,
             crate::dialogs::shown(&self.w.window).map_or("null".into(), |(title, text, buttons, mute)| {
                 serde_json::json!({"title": title, "text": text, "buttons": buttons, "mute": mute}).to_string()
             }),

@@ -178,10 +178,13 @@ impl App {
             // (Of a closed tab nothing else would take it out.)
             self.take_out(&old);
         }
+        if under.is_none() {
+            self.drop_deep();
+        }
         for (i, tab) in self.w.tabs.iter().enumerate() {
             // (Those in `leaving` go when the new ones have faded in.)
             let leaves = |w: &WKWebView| unsafe { w.superview() }.is_some_and(|v| self.w.leaving.contains(&v));
-            if let Some(web) = tab.web.as_ref().filter(|w| !shown.contains(&i) && under.as_ref() != Some(*w) && !leaves(w)) {
+            if let Some(web) = tab.web.as_ref().filter(|w| !shown.contains(&i) && under.as_ref() != Some(*w) && !self.w.deep.contains(w) && !leaves(w)) {
                 web.removeFromSuperview();
             }
         }
@@ -191,8 +194,15 @@ impl App {
                 self.load(i, &url);
             }
             let web = self.wake(i);
-            // (Back before it had faded out: it would stay invisible.)
-            Self::fade_in_again(&web);
+            match (&under, self.w.deep.iter().position(|w| *w == web)) {
+                // Back before it was covered.
+                (Some(old), Some(at)) => {
+                    self.w.deep.remove(at);
+                    self.fade_back(old, &self.w.deep[at..], &web, self.w.tabs[i].clear);
+                }
+                // (Or before it had faded out: it would stay invisible.)
+                _ => Self::fade_in_again(&web),
+            }
             let [card, other] = if k == 0 { self.cards() } else { [self.cards()[1], self.cards()[0]] };
             // (A page showing a video full screen is elsewhere, and stays.)
             let at = unsafe { web.superview() };
@@ -208,7 +218,12 @@ impl App {
                     card.addSubview(&web);
                 });
                 if let Some(old) = &under {
-                    self.fade_over(old, &web, self.w.tabs[i].clear);
+                    let tab = &self.w.tabs[i];
+                    if tab.drawn || tab.clear {
+                        self.fade_over(old, &web, tab.clear);
+                    } else {
+                        self.await_page(false);
+                    }
                 }
             }
         }

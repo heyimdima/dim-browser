@@ -92,6 +92,9 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(200, b"<title>iconpage</title><link rel=icon href='/icon.png'>icon")
         if path == "/":
             return self.send(200, b"<title>home</title><h1>home</h1><a id=next href='/two'>two</a>")
+        if path == "/late":
+            time.sleep(1.2)
+            return self.send(200, b"<title>late</title><h1>late</h1>")
         if path == "/two":
             return self.send(200, b"<title>two</title><h1>two</h1>")
         try:

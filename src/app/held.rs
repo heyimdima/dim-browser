@@ -49,6 +49,7 @@ impl Held {
         // SAFETY: an array of numbers is an array of objects.
         unsafe { anim.setValues(Some(angles.cast_unchecked::<AnyObject>())) };
         anim.setKeyTimes(Some(&numbers([0.0, 0.25, 1.0])));
+        super::motion::from_the_start(&anim);
         anim.setDuration(SWING);
         self.tab.addAnimation_forKey(&anim, Some(ns_string!("dim-lean")));
     }

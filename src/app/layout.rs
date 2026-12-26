@@ -100,7 +100,8 @@ impl App {
         let docked = vertical && self.config.sidebar_visible;
         let floating = vertical && !docked && self.w.peeking;
         let side_w = if docked { panel_w } else { 0.0 };
-        self.w.tabbar.setHidden(vertical);
+        let turns = self.change_sides(if docked || floating { panel_w } else { 0.0 });
+        still(|| self.w.tabbar.setHidden(vertical));
         self.w.tabbar.setFrame(rect(0.0, top, w, PILL_H));
         let content_y = if vertical { top } else { top + TAB_H };
         let content_h = h - content_y - STATUS_H;
@@ -109,13 +110,15 @@ impl App {
         let page_x = if docked { side_w } else { PAGE_GAP };
         self.layout_pages(rect(page_x, content_y, w - page_x - PAGE_GAP, content_h));
         self.layout_sidebar(docked, floating, rect(0.0, content_y, panel_w, content_h));
-        self.house_pills(vertical);
+        // (macOS would fade them in.)
+        still(|| self.house_pills(vertical));
         self.w.status.setFrame(rect(0.0, h - STATUS_H, w, STATUS_H));
 
-        self.w.rows.clear();
-        let end = if vertical { self.layout_side_tabs(panel_w, content_h) } else { self.layout_top_tabs(w) };
-        self.w.plus.setFrame(rect(end, 0.0, 28.0, PILL_H));
-        self.layout_naming();
+        if turns {
+            self.settle_tabs(w, panel_w, content_h);
+        } else {
+            self.layout_tabs(w, panel_w, content_h);
+        }
         self.layout_status(w);
         self.sync_ext();
         if self.w.palette.open {
@@ -147,14 +150,18 @@ impl App {
         let leaving = !shown && self.w.side_leaves.is_some_and(|t| Instant::now() < t);
         self.w.side_shown = shown;
         let peek = floating || leaving && !self.w.side_peek.isHidden();
-        for (view, visible) in [(&*self.w.sidebar as &NSView, shown || leaving), (&*self.w.side_peek, peek)] {
-            let at = |x: f64| rect(x, content_y, panel_w, content_h);
-            if visible && view.isHidden() {
-                still(|| view.setFrame(at(if self.in_motion { -panel_w } else { 0.0 })));
-                view.setHidden(false);
+        for (view, visible) in [(&*self.w.sidebar as &NSView, shown || leaving && self.config.vertical_tabs), (&*self.w.side_peek, peek)] {
+            // It stays where it is and only its picture moves: outside the
+            // window macOS stops drawing the names in it.
+            let (at, fresh) = (rect(0.0, content_y, panel_w, content_h), view.isHidden());
+            if fresh || !visible {
+                jump(view, at);
+            } else {
+                self.slide(view, at);
             }
-            self.slide(view, at(if shown { 0.0 } else { -panel_w }));
-            view.setHidden(!visible);
+            // (macOS would fade it in, and the page be seen through it.)
+            still(|| view.setHidden(!visible));
+            self.slide_aside(view, panel_w, fresh, visible.then_some(shown));
         }
         self.shape_peek(panel_w, content_h);
         self.w.side_resize.setHidden(!docked && !floating);
@@ -234,7 +241,7 @@ impl App {
 
     /// New Folder, the folders, a divider, New Tab and the loose tabs, from
     /// top to bottom. Returns where a row would start sideways.
-    fn layout_side_tabs(&mut self, panel_w: f64, content_h: f64) -> f64 {
+    pub(super) fn layout_side_tabs(&mut self, panel_w: f64, content_h: f64) -> f64 {
         let shown = self.shown_tabs();
         let pill_w = (panel_w - 16.0).max(40.0);
         let mut row_y = 8.0;
@@ -290,7 +297,7 @@ impl App {
 
     /// [new folder][folder chip][its tabs]… | loose tabs, from left to
     /// right. Returns where they end.
-    fn layout_top_tabs(&mut self, w: f64) -> f64 {
+    pub(super) fn layout_top_tabs(&mut self, w: f64) -> f64 {
         let shown = self.shown_tabs();
         let n = shown.len().max(1) as f64;
         // Folder chips take their room before the tabs.
@@ -367,11 +374,18 @@ impl App {
         self.w.dl.button.setFrame(rect(w - right, by, 26.0, 22.0));
         self.w.dl.button_icon.setFrame(rect(0.0, 0.0, 26.0, 22.0));
         place(&self.w.hint_text, 0.0, 11.0, 34.0);
-        let info_w = 230.0_f64.min((w - bx - right) * 0.4);
+        let info_w = self.info_width(w - bx - right);
         place(&self.w.info, w - right - 10.0 - info_w, cy, info_w);
         let addr_w = w - bx - right - info_w - 28.0;
         self.w.address.setFrame(rect(bx + 4.0, by, addr_w, 22.0));
         place(&self.w.address_text, 8.0, 11.0, addr_w - 16.0);
+    }
+
+    /// How much of the status line its right part has: more when it has more
+    /// to say, but some is always left for the address.
+    fn info_width(&self, room: f64) -> f64 {
+        let usual = 230.0_f64.min(room * 0.4);
+        self.w.info.fittingSize().width.ceil().min(room * 0.7).max(usual)
     }
 
     /// Paint the tabs that do not look as they should. Pages report progress
@@ -412,7 +426,9 @@ impl App {
             let load = (tab.loading && tab.progress < 1.0 && !(closes && look.compact)).then(|| tab.progress.max(0.08));
             let color = self.w.spaces.get(self.w.space).map_or(ACCENT, |s| s.color);
             if v.marks.set_load(load, &rgb(color, 1.0), self.motion()) {
-                self.slide_now(&v.icon, icon_place(v));
+                // (At once: macOS draws it at its new size right away, and it
+                // would only drift there from beside the ring's middle.)
+                motion::still(|| v.icon.setFrame(icon_place(v)));
             }
             if v.look.borrow().as_ref() == Some(&look) {
                 continue;
@@ -528,6 +544,10 @@ impl App {
             parts.push(format!("{n} tab{}", if n == 1 { "" } else { "s" }));
         }
         set_text(&self.w.info, &parts.join("  ·  "));
+        let (room, had) = (self.w.address.frame().size.width + self.w.info.frame().size.width + 28.0, self.w.info.frame().size.width);
+        if (self.info_width(room) - had).abs() > 1.0 {
+            still(|| self.layout_status(self.w.root.bounds().size.width));
+        }
 
         // How far the page is, along its top between its corners: only while
         // the ring in its tab is out of sight, as with the sidebar hidden.

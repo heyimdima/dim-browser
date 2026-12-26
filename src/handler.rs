@@ -105,6 +105,20 @@ fn ptr(web: &WKWebView) -> usize {
     web as *const WKWebView as usize
 }
 
+/// Of what WebKit tells about how far a page is drawn: its first layout that is
+/// not empty. (`_WKRenderingProgressEventFirstVisuallyNonEmptyLayout`)
+pub const WORTH_SEEING: usize = 1 << 1;
+
+/// Say so once what is laid out in a page is on screen too.
+fn once_drawn(web: &WKWebView) {
+    let ptr = ptr(web);
+    if !web.respondsToSelector(sel!(_doAfterNextPresentationUpdate:)) {
+        return dispatch(Event::Drawn(ptr));
+    }
+    let done = block2::RcBlock::new(move || dispatch(Event::Drawn(ptr)));
+    let _: () = unsafe { msg_send![web, _doAfterNextPresentationUpdate: &*done] };
+}
+
 fn nav_ptr(nav: Option<&WKNavigation>) -> usize {
     nav.map_or(0, |n| n as *const WKNavigation as usize)
 }
@@ -468,8 +482,18 @@ define_class!(
             dispatch(Event::NavCommitted(ptr(web), nav_ptr(nav)));
         }
 
+        // (Not public.)
+        #[unsafe(method(_webView:renderingProgressDidChange:))]
+        fn rendering_progress(&self, web: &WKWebView, events: usize) {
+            if events & WORTH_SEEING != 0 {
+                once_drawn(web);
+            }
+        }
+
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web: &WKWebView, _nav: Option<&WKNavigation>) {
+            // (A page with next to nothing on it.)
+            once_drawn(web);
             dispatch(Event::Finished(ptr(web)));
         }
 

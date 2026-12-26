@@ -369,6 +369,7 @@ impl App {
 
     pub(super) fn failed(&mut self, ptr: usize, nav: usize, url: String, message: String, code: i64, leaf: Option<Leaf>) {
         let Some(i) = self.index_of_web(ptr) else { return };
+        self.fill_blank(i);
         let tab = &mut self.w.tabs[i];
         let ours = is(&tab.nav.asked, nav);
         if tab.nav.own.as_ref().is_some_and(|o| is(&o.coming, nav)) {

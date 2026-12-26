@@ -47,9 +47,11 @@ mod pour;
 mod preferences;
 mod session;
 mod site_data;
+mod sides;
 mod space_panel;
 mod spaces;
 mod split;
+mod steady;
 mod tabs;
 mod testing;
 mod unsaved;
@@ -252,6 +254,11 @@ pub enum Event {
     /// view) that was there before; what a drop was falling on.
     PaletteGone,
     PageGone(usize),
+    /// The fade that was to last until then at most is over.
+    Faded(Instant),
+    /// Something is drawn in a page (its web view) by now; or it took too long.
+    Drawn(usize),
+    NotDrawn(usize),
     /// A page (its web view) is awake and can be put into the window.
     PageReady(usize),
     Poured,
@@ -343,6 +350,8 @@ struct Tab {
     nav: Nav,
     /// Its page is see-through.
     clear: bool,
+    /// There has been something to see in its web view.
+    drawn: bool,
     /// What its start page was last told of the ink behind it.
     told: &'static str,
     /// Its page is asked to be light, not dark.
@@ -460,6 +469,14 @@ pub struct Win {
     /// The page that was there before this one, still under it while this one
     /// fades in.
     under: Option<Retained<WKWebView>>,
+    /// Those before that one, if it had not covered them yet itself.
+    deep: Vec<Retained<WKWebView>>,
+    /// The page on screen (its web view), as long as nothing is drawn in it
+    /// yet: it stays unseen, over the one before.
+    awaited: Option<Awaited>,
+    /// The page that was awaited goes before anyone saw it: those in `leaving`
+    /// are still what is on screen.
+    unseen: bool,
     /// Pages that stay awake out of the window while a tab is held, as they may
     /// be back in a moment.
     awake: Vec<Retained<WKWebView>>,
@@ -505,10 +522,15 @@ pub struct Win {
     side_shown: bool,
     /// When it will have slid out of sight.
     side_leaves: Option<Instant>,
+    /// The tabs are changing sides.
+    changed: Option<sides::Changed>,
     /// Pages that were just left, for another space or other cards: under the
     /// ones that take their place, until those have faded in. So long, ink
     /// that was bare stays bare too.
     leaving: Vec<Retained<NSView>>,
+    /// The pages on screen come back out of `leaving`: how much of them is still
+    /// seen, and which of those there came after them.
+    way_back: Option<(f64, usize)>,
     fades: Option<Instant>,
 }
 
@@ -866,6 +888,9 @@ impl App {
             Event::Layout => self.layout(),
             Event::PaletteGone => self.palette_gone(),
             Event::PageGone(web) => self.page_gone(web),
+            Event::Faded(t) => self.faded(t),
+            Event::Drawn(web) => self.drawn(web, true),
+            Event::NotDrawn(web) => self.drawn(web, false),
             Event::PageReady(web) => self.page_ready(web),
             Event::Poured => self.poured(),
             Event::PaletteText => self.palette_changed(),

@@ -434,6 +434,9 @@ pub(super) fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, 
         lifted: None,
         area: rect(0.0, 0.0, 0.0, 0.0),
         under: None,
+        deep: Vec::new(),
+        awaited: None,
+        unseen: false,
         awake: Vec::new(),
         drop_place,
         drop_at: None,
@@ -483,7 +486,9 @@ pub(super) fn build_win(mtm: MainThreadMarker, handler_ref: &Retained<Handler>, 
         notice_seq: 0,
         side_shown: false,
         side_leaves: None,
+        changed: None,
         leaving: Vec::new(),
+        way_back: None,
         fades: None,
     }
 }
@@ -909,7 +914,7 @@ impl App {
         let web = |ptr: usize| move |t: &Tab| t.holds(ptr);
         let tab = |id: u32| move |t: &Tab| t.id == id;
         let placed = match &ev {
-            Event::Finished(p) | Event::Crashed(p) | Event::Stayed(p) | Event::Closed(p) | Event::Touched(p) | Event::LeftEmpty(p) | Event::Emptied(p) | Event::Blocked(p) => self.locate(web(*p)),
+            Event::Finished(p) | Event::Crashed(p) | Event::Stayed(p) | Event::Closed(p) | Event::Touched(p) | Event::LeftEmpty(p) | Event::Emptied(p) | Event::Blocked(p) | Event::Drawn(p) | Event::NotDrawn(p) => self.locate(web(*p)),
             Event::NavStarted(p, _) | Event::NavCommitted(p, _) | Event::PopupBlocked(p, _) => self.locate(web(*p)),
             Event::Internal { web: p, .. } | Event::Failed { web: p, .. } | Event::OpenFrom { web: p, .. } => self.locate(web(*p)),
             Event::Web(id) | Event::IconUrl(id, _) | Event::ExtLoad(id, _) | Event::ExtActivate(id) | Event::ExtClose(id) => self.locate(tab(*id)),
@@ -925,7 +930,7 @@ impl App {
             _ => window.map(|n| self.focus(n)).unwrap_or(false),
         };
         // About a window that is gone by now, or was never one of ours.
-        if !placed && window.is_some() && matches!(ev, Event::SpaceMenu { .. } | Event::WindowClosing | Event::Focused | Event::Layout | Event::PaletteGone | Event::PageGone(_) | Event::PageReady(_) | Event::Poured) {
+        if !placed && window.is_some() && matches!(ev, Event::SpaceMenu { .. } | Event::WindowClosing | Event::Focused | Event::Layout | Event::PaletteGone | Event::PageGone(_) | Event::Faded(_) | Event::PageReady(_) | Event::Poured) {
             return;
         }
         if !placed {

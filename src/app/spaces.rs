@@ -147,6 +147,10 @@ impl App {
     }
 
     pub(super) fn switch_space(&mut self, i: usize) {
+        motion::together(|| self.switch_space_now(i));
+    }
+
+    fn switch_space_now(&mut self, i: usize) {
         if i >= self.w.spaces.len() || i == self.w.space {
             return;
         }

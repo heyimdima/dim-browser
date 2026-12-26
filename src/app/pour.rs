@@ -68,6 +68,7 @@ impl App {
         let values: Vec<&AnyObject> = paths.iter().map(|p| { let p: &CGPath = p; p.as_ref() }).collect();
         let anim = CAKeyframeAnimation::animationWithKeyPath(Some(ns_string!("path")));
         unsafe { anim.setValues(Some(&NSArray::from_slice(&values))) };
+        super::motion::from_the_start(&anim);
         anim.setDuration(POUR);
         let mask = CAShapeLayer::new();
         mask.setPath(paths.last().map(|p| { let p: &CGPath = p; p }));

@@ -281,6 +281,7 @@ check "then it opens, and leaves no empty tab" "1 $N $W/links.html" "$(opened di
 q eval "setTimeout(()=>location.href='dimtest-x:itself',50), 1"; until_is "bool(s['dialog'])" True 5; q dialog 1; until_is "s['dialog']" None 5
 check "a page that sends you there has to ask" "0 $W/links.html" "$(opened dimtest-x:itself) $(j "a['url']")"
 press noapp; until_is "'no app here' in s['status']['info']" True 5
+check "what the status line says is not cut off" False "$(j "s['status']['cut']")"
 check "without such an app the page stays too" "no app here opens “dim-nobody” links $W/links.html" "$(j "s['status']['info']+' '+a['url']")"
 q open "$W/attacker.html"; loaded
 q eval "later(()=>{const f=document.createElement('iframe');document.body.append(f);f.src='mailto:nobody@mail.test'}), 1"; sleep 2
@@ -1537,6 +1538,74 @@ sleep 0.3; check "and nothing is left of the ones that went" "[]" "$(at_rest)"
 q space switch 2; until_ink "s['stock'],s['ready']" "3 0"; rm "$DIM_DATA_DIR"/ink/*.jpg; q space switch 0; sleep 0.5
 WHAT="s['stock'],s['glass'],s['tone']"
 check "ink whose picture is gone leaves that of the color" "1 False night" "$(inkj)"
+fi
+
+if section moves; then
+echo "on the way"
+q quit; wait "$APP_PID" 2>/dev/null; APP_PID=
+export DIM_DATA_DIR="$TMP/moves"; mkdir -p "$DIM_DATA_DIR"
+echo '{"vertical_tabs":true,"sidebar_visible":true,"onboarded":true}' > "$DIM_DATA_DIR/config.json"; DIM_MOTION=1 launch "$W/two"; loaded; at_rest >/dev/null
+# mv 'expr' -> python over m, what is on its way just now
+mv_() { c moving | python3 -c "import json,sys; m=json.load(sys.stdin); print($1)"; }
+q open "$W/hang"
+check "a new tab with nothing in it yet leaves the page before on screen" "True True 0.0" "$(mv_ "m['waiting'],m['under'],m['page']" | tr -d '(),')"
+sleep 0.7; check "but not for long" "False False 1.0 []" "$(mv_ "m['waiting'],m['under'],m['page']" | tr -d '(),') $(at_rest)"
+q cmd close-tab; q open "$W/hang"; q click tab 0; sleep 0.4
+check "back at once, the page is there" "two 1.0 []" "$(j "a['title']") $(mv_ "m['page']") $(at_rest)"
+q open "$W/hang"; q cmd close-tab; sleep 0.4
+check "and so it is when the empty one is closed" "[] 1.0" "$(at_rest) $(mv_ "m['page']")"
+q open "$W/"; loaded; sleep 0.4
+check "a page that comes takes its place" "home False 1.0 []" "$(j "a['title']") $(mv_ "m['waiting'],m['page']" | tr -d '(),') $(at_rest)"
+q drag-tab 0 900 300; sleep 0.6; PAIR=$(j "s['layout']['split'][:2]")
+check "two pages share the window" True "$(j "s['layout']['split'] is not None")"
+q open "$W/hang"; sleep 0.2
+check "over two pages too a new one is waited for" "True 0.0" "$(mv_ "m['waiting'],m['card']" | tr -d '(),')"
+sleep 0.6; check "and then has the window to itself" "1.0 []" "$(mv_ "m['card']") $(at_rest)"
+q cmd close-tab; sleep 0.4; q click tab "$(j "$PAIR[0]")"; sleep 0.5; q open "$W/hang"; q click tab "$(j "$PAIR[0]")"
+check "back at once, the two never left" "1.0 1.0" "$(mv_ "m['card'],m['page']" | tr -d '(),')"
+sleep 0.4; check "and are there to stay" "$PAIR []" "$(j "s['layout']['split'][:2]") $(at_rest)"
+q cmd close-tab; q cmd close-tab; sleep 0.4
+q cmd toggle-sidebar; GONE=$(mv_ "m['names']")
+check "a sidebar that leaves takes its tabs' names along" True "$GONE"
+check "and is gone then" "False []" "$(sleep 0.4; j "s['layout']['sidebar']") $(at_rest)"
+q cmd toggle-sidebar; q cmd toggle-sidebar; q cmd toggle-sidebar; sleep 0.4
+check "however often it turns back it ends in its place" "True 0.0 []" "$(j "s['layout']['sidebar']") $(mv_ "m['side']") $(at_rest)"
+q space new Start; sleep 0.5; q cmd toggle-sidebar
+check "the start page's ink goes along with its edge" True "$(mv_ "m['edge']")"
+sleep 0.4; q space switch 0; sleep 0.4; q cmd toggle-sidebar; FILL=$(mv_ "m['fill']"); q cmd welcome
+check "what a page leaves in its card is not in front of the ink" "True False" "$FILL $(mv_ "m['fill']")"
+sleep 0.6; check "all of it comes to rest" "[]" "$(at_rest)"
+q cmd next-space; q open "$W/hang"; sleep 0.8
+check "a tab opened while a space still fades in is alone in its card" "1.0 1.0 []" "$(mv_ "m['card'],m['page']" | tr -d '(),') $(at_rest)"
+# All that shows through a page that fades in stays there until it is covered.
+q cmd close-tab; q open "$W/"; loaded; q open "$W/two"; loaded; q open "$W/links.html"; loaded; sleep 0.6; N=$(j "len(s['tabs'])")
+q click tab $((N-2)); q click tab $((N-3)); DEEP=$(mv_ "m['deep']"); q click tab $((N-1))
+check "the page before the last stays while both fade" "1 True" "$DEEP $(mv_ "m['deep']>0")"
+sleep 0.5; check "and none of them after that" "0 1.0 []" "$(mv_ "m['deep'],m['page']" | tr -d '(),') $(at_rest)"
+# (To and fro, and then to the one from before that: all goes on from there.)
+q click tab $((N-2)); sleep 0.04; q click tab $((N-3)); sleep 0.04; q click tab $((N-2)); sleep 0.04; q click tab $((N-3)); sleep 0.04; q click tab $((N-1)); sleep 0.02
+check "pages turned back halfway do not go at a blow" True "$(mv_ "m['under']")"
+sleep 0.5; check "but they do go" "False 0 1.0 []" "$(mv_ "m['under'],m['deep'],m['page']" | tr -d '(),') $(at_rest)"
+q click tab $((N-2)); q click tab $((N-1)); q click tab $((N-2)); q click tab $((N-1)); sleep 0.5
+check "to and fro between two ends with the last" "links 1.0 []" "$(j "a['title']") $(mv_ "m['page']") $(at_rest)"
+q cmd next-space; q cmd next-space; q cmd next-space; sleep 0.7
+check "and so it does between spaces" "1.0 1.0 []" "$(mv_ "m['card'],m['page']" | tr -d '(),') $(at_rest)"
+# Tabs change sides without flying there.
+q cmd toggle-vertical-tabs
+check "tabs that go to the top are there at once" "0.0 True" "$(mv_ "m['flies'],m['old']" | tr -d '(),')"
+sleep 0.4; check "and the sidebar is gone" "False []" "$(mv_ "m['old']") $(at_rest)"
+q cmd toggle-vertical-tabs; q cmd toggle-vertical-tabs; q cmd toggle-vertical-tabs
+check "back at the side they do not fly either" "0.0 True" "$(mv_ "m['flies'],m['old']" | tr -d '(),')"
+sleep 1.2; check "however often, all is in its place" "False 0.0 True False []" "$(mv_ "m['old'],m['side']" | tr -d '(),') $(j "s['layout']['sidebar']") $(mv_ "m['held']") $(at_rest)"
+# A page that takes long.
+q open "$W/late"; sleep 0.6
+check "a page that takes long is not seen before it is there" True "$(mv_ "m['blank']")"
+loaded; check "its tab's icon is in its place at once" 0.0 "$(mv_ "m['flies']")"
+sleep 0.4; check "and then it is" "False 1.0 []" "$(mv_ "m['blank'],m['page']" | tr -d '(),') $(at_rest)"
+# No sliver of the page beside a panel in a small window.
+q resize 640 460; sleep 0.6; q downloads toggle; sleep 0.2
+check "a panel nearly as wide as the page is as wide" True "$(c drawer | python3 -c "import json,sys; x,y,w,h=json.load(sys.stdin)['frame']; print(abs(x-$(j "s['layout']['content_x']"))<1 and w>300)")"
+q downloads toggle
 fi
 
 if section keeper; then

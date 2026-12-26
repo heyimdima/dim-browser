@@ -15,7 +15,7 @@ GROUPS_=(
   "downloads tabs extras spaces folders"
   "extensions windows session"
   "wheel sidebar settings blocker pages ink"
-  "keeper lists"
+  "moves keeper lists"
   "addons"
 )
 # A section that is in no group would silently never run.

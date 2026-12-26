@@ -81,6 +81,14 @@ fn hush(web: &WKWebView, muted: bool) {
     }
 }
 
+/// Have WebKit say when a page is first worth seeing (`Event::Drawn`). (Not
+/// public.)
+fn tell_when_drawn(web: &WKWebView) {
+    if web.respondsToSelector(sel!(_setObservedRenderingProgressEvents:)) {
+        let _: () = unsafe { msg_send![web, _setObservedRenderingProgressEvents: crate::handler::WORTH_SEEING] };
+    }
+}
+
 /// Have a page be light or dark, if it can be both: this is what it hears as
 /// `prefers-color-scheme`. macOS's own setting would only reach it through the
 /// window, which is always dark.
@@ -119,6 +127,7 @@ impl Tab {
     pub(super) fn drop_web(&mut self, handler: &Handler, under: bool) {
         self.ext.set_web(None);
         self.clear = false;
+        self.drawn = false;
         self.playing = false;
         let Some(web) = self.web.take() else { return };
         crate::dialogs::forget(Retained::as_ptr(&web) as usize);
@@ -192,6 +201,10 @@ impl App {
     /// Color what is behind the pages, and the line around them.
     pub(super) fn paint_cards(&self) {
         for (card, clear) in self.cards().into_iter().zip(self.w.clear) {
+            // (What a page left there while it got its size.)
+            if clear && let Some(layer) = card.layer() {
+                layer.removeAnimationForKey(ns_string!("dim-fill"));
+            }
             set_bg(card, &page_color(self.w.light).colorWithAlphaComponent(if clear { 0.0 } else { 1.0 }));
             let line = if self.w.light { rgb(0, 0.1) } else { white(0.08) };
             set_border(card, &line.colorWithAlphaComponent(if clear { 0.0 } else { line.alphaComponent() }), 1.0);
@@ -246,6 +259,7 @@ impl App {
                 web.addObserver_forKeyPath_options_context(&self.handler, &ns(key), NSKeyValueObservingOptions::New, id as usize as *mut c_void);
             }
         }
+        tell_when_drawn(&web);
         ask_for(&web, light);
         web.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         web
@@ -316,6 +330,7 @@ impl App {
             internal: None,
             nav: Nav::default(),
             clear: false,
+            drawn: false,
             told: "",
             light: self.light_pages(self.w.space),
             zoom: 1.0,
@@ -388,6 +403,10 @@ impl App {
     }
 
     pub(super) fn activate(&mut self, i: usize) {
+        motion::together(|| self.activate_now(i));
+    }
+
+    fn activate_now(&mut self, i: usize) {
         if i >= self.w.tabs.len() {
             return;
         }
@@ -400,7 +419,9 @@ impl App {
         if from < self.w.tabs.len() && from != i && self.w.tabs[from].space == self.w.tabs[i].space {
             // One page for two, or two for one: the cards are not the same.
             crosses = self.mate(i) != Some(from) && (self.mate(i).is_some() || self.mate(from).is_some()) && !self.w.dragging && !self.in_motion;
-            if crosses {
+            if self.never_seen() {
+                crosses = false;
+            } else if crosses {
                 self.leave_pages();
             } else {
                 self.keep_under();
@@ -411,7 +432,11 @@ impl App {
         self.w.space_last.insert(self.w.space, self.w.tabs[i].id);
         self.sync_ext();
         unsafe { self.ext_controller.didActivateTab_previousActiveTab(&ExtTab::proto(&self.w.tabs[i].ext), previous.as_deref()) };
-        let other_cards = self.show_pages();
+        // (Nothing has to move or fade for those that never left the screen.)
+        let instead = std::mem::take(&mut self.w.unseen);
+        let crosses = crosses || instead && !self.comes_back();
+        self.w.way_back = self.way_back();
+        let other_cards = self.show_pages() || instead;
         if let Some(web) = self.page().filter(|_| !self.w.palette.open) {
             self.w.window.makeFirstResponder(Some(web));
         }
@@ -475,6 +500,8 @@ impl App {
         }
         self.w.tabs[i].url.clear();
         if shown {
+            // (WebKit drew something white there on the way.)
+            self.await_page(true);
             self.show_start_page();
         }
         self.refresh();
@@ -546,7 +573,7 @@ impl App {
         if !tab.url.is_empty() && !tab.url.starts_with("about:") {
             self.note_closed(tab.url.clone());
         }
-        let under = tab.web.clone().filter(|w| self.w.under.as_ref() == Some(w));
+        let under = tab.web.clone().filter(|w| self.w.under.as_ref() == Some(w) || self.w.deep.contains(w));
         tab.drop_web(&self.handler, under.is_some());
         tab.view.pill.removeFromSuperview();
         self.sync_ext();
